@@ -148,30 +148,33 @@ func RenderWorkflowYAML(cfg CIConfig) (string, error) {
 	}
 
 	var b strings.Builder
-	b.WriteString("# Сгенерировано workplace TUI (команда «ci»).\\n")
-	fmt.Fprintf(&b, "name: %s\\n", yamlScalar(cfg.Name))
+	b.WriteString("# Сгенерировано workplace TUI (команда «ci»).\n")
+	fmt.Fprintf(&b, "name: %s\n", yamlScalar(cfg.Name))
 
-	b.WriteString("on:\\n")
+	b.WriteString("on:\n")
 	for _, trigger := range cfg.Triggers {
-		fmt.Fprintf(&b, "  - %s\\n", yamlScalar(trigger))
+		fmt.Fprintf(&b, "  - %s\n", yamlScalar(trigger))
 	}
 
-	b.WriteString("jobs:\\n")
-	b.WriteString("  build:\\n")
-	b.WriteString("    runs-on: ubuntu-latest\\n")
-	b.WriteString("    steps:\\n")
-	b.WriteString("      - uses: actions/checkout@v4\\n")
+	b.WriteString("jobs:\n")
+	b.WriteString("  build:\n")
+	b.WriteString("    runs-on: ubuntu-latest\n")
+	b.WriteString("    steps:\n")
+	b.WriteString("      - uses: actions/checkout@v4\n")
 
 	if cfg.GoVersion != "" {
-		b.WriteString("      - name: Setup Go\\n")
-		b.WriteString("        uses: actions/setup-go@v5\\n")
-		b.WriteString("        with:\\n")
-		fmt.Fprintf(&b, "          go-version: %s\\n", yamlScalar(cfg.GoVersion))
+		b.WriteString("      - name: Setup Go\n")
+		b.WriteString("        uses: actions/setup-go@v5\n")
+		b.WriteString("        with:\n")
+		// Версия всегда в одинарных кавычках: без них YAML парсит
+		// «1.20» как число (float), а не строку.
+		fmt.Fprintf(&b, "          go-version: '%s'\n",
+			strings.ReplaceAll(cfg.GoVersion, "'", "''"))
 	}
 
 	for _, step := range cfg.Steps {
-		fmt.Fprintf(&b, "      - name: %s\\n", yamlScalar(step.Name))
-		fmt.Fprintf(&b, "        run: %s\\n", yamlScalar(step.Run))
+		fmt.Fprintf(&b, "      - name: %s\n", yamlScalar(step.Name))
+		fmt.Fprintf(&b, "        run: %s\n", yamlScalar(step.Run))
 	}
 
 	return b.String(), nil
@@ -185,7 +188,7 @@ func RenderWorkflowYAML(cfg CIConfig) (string, error) {
 // («Build: go build ./...»); пустое имя → «Step N».
 func ParseCISteps(input string) []CIStep {
 	parts := strings.FieldsFunc(input, func(r rune) bool {
-		return r == ';' || r == '\\n'
+		return r == ';' || r == '\n'
 	})
 
 	var steps []CIStep
@@ -232,7 +235,7 @@ func yamlNeedsQuote(s string) bool {
 	if s == "" || strings.TrimSpace(s) != s {
 		return true
 	}
-	if strings.ContainsAny(s, ":#{}[]&*!|>'\\"%@`,") || strings.Contains(s, "\\n") {
+	if strings.ContainsAny(s, ":#{}[]&*!|>'\"%@`,") || strings.Contains(s, "\n") {
 		return true
 	}
 	if strings.HasPrefix(s, "- ") {
