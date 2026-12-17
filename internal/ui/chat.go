@@ -10,6 +10,10 @@ import (
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 )
 
+// maxInputRunes — максимальная длина строки ввода (защита от
+// бесконечного набора; edge case с очень длинными сообщениями).
+const maxInputRunes = 1024
+
 var (
 	// chatBorderStyle — рамка чат-панели (серая, когда не в фокусе).
 	chatBorderStyle = lipgloss.NewStyle().
@@ -29,13 +33,13 @@ var (
 
 	// userLabelStyle — метка сообщения пользователя («Вы»).
 	userLabelStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(fgColor)
+					Bold(true).
+					Foreground(fgColor)
 
 	// assistantLabelStyle — метка сообщения ассистента («AI»).
 	assistantLabelStyle = lipgloss.NewStyle().
-				Bold(true).
-				Foreground(accentColor)
+							Bold(true).
+							Foreground(accentColor)
 
 	// hintStyle — подсказки и индикаторы (тусклый текст).
 	hintStyle = lipgloss.NewStyle().Faint(true)
@@ -68,8 +72,15 @@ func (c ChatModel) InputText() string {
 	return c.input
 }
 
+// ClearInput очищает строку ввода. Вызывается App после обработки
+// chat-команды («утверждаю», «build …», «ci …», справка), чтобы
+// команда не оставалась в поле ввода.
+func (c *ChatModel) ClearInput() {
+	c.input = ""
+}
+
 // AddSystemMessage добавляет служебное сообщение в историю чата
-// (результат утверждения этапа, ошибки и т.п.).
+// (результат утверждения этапа, справки, ошибки и т.п.).
 func (c *ChatModel) AddSystemMessage(text string) {
 	c.messages = append(c.messages, llm.Message{Role: "assistant", Content: text})
 }
@@ -142,8 +153,9 @@ func (c *ChatModel) Update(msg tea.Msg) (ChatModel, tea.Cmd) {
 			}
 
 		default:
-			// Одиночный печатаемый символ — добавляем в строку ввода.
-			if s := msg.String(); len(s) == 1 {
+			// Одиночный печатаемый символ — добавляем в строку ввода,
+			// пока не достигнут лимит длины (edge case: бесконечный набор).
+			if s := msg.String(); len(s) == 1 && len([]rune(c.input)) < maxInputRunes {
 				c.input += s
 			}
 		}
@@ -229,7 +241,7 @@ func (c ChatModel) View(stage string, width, height int, focused bool) string {
 
 	// Пустая история — подсказка.
 	if len(c.messages) == 0 && !c.loading {
-		b.WriteString(hintStyle.Render("  Введите сообщение и нажмите Enter"))
+		b.WriteString(hintStyle.Render("  Введите сообщение и нажмите Enter (help — справка)"))
 		b.WriteString("\n")
 	} else {
 		// Берём последние сообщения, помещающиеся в область.

@@ -1,8 +1,8 @@
 # workplace
 
-TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubbletea) — рабочее место с навигацией по этапам жизненного цикла разработки, чат-панелью с LLM, хранилищем артефактов, git-менеджером, генерацией кода по историям и shell runner для сборки/деплоя.
+TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubbletea) — рабочее место с навигацией по этапам жизненного цикла разработки, чат-панелью с LLM, хранилищем артефактов, git-менеджером, генерацией кода по историям, shell runner для сборки и **генерацией CI/CD workflow**.
 
-> 📋 **Полный перечень требований:** [doc/requirements.md](doc/requirements.md) · [doc/shell-runner.md](doc/shell-runner.md)
+> 📋 **Полный перечень требований:** [doc/requirements.md](doc/requirements.md) · [doc/shell-runner.md](doc/shell-runner.md) · [doc/cicd.md](doc/cicd.md)
 
 ## Возможности
 
@@ -15,6 +15,7 @@ TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubb
 - **Stage Manager**: Draft → Review → Approved; команда «утверждаю» в чате
 - **Context Builder + Code Generator**: контекст из артефактов с лимитом токенов; генерация кода по истории (LLM → code blocks → файлы → git-коммит)
 - **Shell Runner**: команды сборки и деплоя (`b` в TUI) со стримингом stdout/stderr в code_view панель, таймаутами и отменой через context
+- **CI/CD генерация**: команда `ci` — диалог шагов → `.github/workflows/ci.yml` + git-коммит; справка `help`
 
 ## Управление
 
@@ -26,8 +27,11 @@ TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubb
 | `утверждаю` + `Enter` | Утверждение текущего этапа (git-коммит «Approve \\<stage\\>») |
 | `b` | Запуск сборки (`WORKPLACE_BUILD_CMD`, иначе `go build ./...`) |
 | `build <cmd>` / `:build <cmd>` / `собрать <cmd>` + `Enter` | Сборка своей командой из чата |
+| `ci` + `Enter` | Диалог генерации GitHub Actions workflow (шаги через `;`) |
+| `ci <шаги>` + `Enter` | Немедленная генерация ci.yml, например `ci Build: go build ./... ; Test: go test ./...` |
 | `c` | Закрыть панель сборки (вернуться в чат) |
-| `Esc` во время сборки | Отмена выполняющейся команды |
+| `h` / `help` / `?` / `справка` | Справка по управлению и командам |
+| `Esc` во время сборки / диалога CI | Отмена команды / отмена диалога |
 | `Esc` / `q` / `Ctrl+C` | Выход из приложения |
 
 ## Структура проекта
@@ -37,17 +41,20 @@ cmd/workplace/main.go              — точка входа TUI
 cmd/llmdemo/main.go                — демо LLM-клиента (потоковый вывод)
 doc/requirements.md                — документ требований к проекту
 doc/shell-runner.md                — требования Shell Runner (SR-01…SR-14)
+doc/cicd.md                        — CI/CD генерация и полировка (CD-01…CD-12)
 scripts/run.sh, scripts/test.sh    — скрипты локального запуска и тестов
-internal/ui/                       — TUI: app / sidebar / chat / build (+ интеграция LLM)
+internal/ui/                       — TUI: app / sidebar / chat / build / help
 internal/domain/                   — Artifact, Stage, статусы
 internal/app/stage_manager.go      — переходы и утверждение этапов
 internal/app/context_builder.go    — сборка промпта из артефактов + лимит токенов
 internal/app/code_generator.go     — генерация кода: LLM → файлы → git-коммит
+internal/app/ci_generator.go       — генерация GitHub Actions workflow + коммит
 internal/infrastructure/llm/       — LLM-клиент (provider/client/config)
 internal/infrastructure/shell/     — Shell Runner (provider/runner): Run + Stream
 internal/infrastructure/storage/   — Artifact Store (store/markdown/file_store)
 internal/infrastructure/git/       — Git Manager (provider/manager)
 configs/llm-studio.example.json    — пример конфига для LM Studio
+configs/workplace.example.env      — пример переменных окружения
 ```
 
 ## Быстрый старт
@@ -63,7 +70,47 @@ WORKPLACE_LLM_API_KEY=sk-... ./scripts/run.sh                    # OpenAI
 ./scripts/test.sh
 ```
 
-Скрипты сами выполняют `go mod tidy` при первом запуске и проверяют компиляцию.
+Скрипты сами выполняют `go mod tidy` при первом запуске и проверяют компиляцию. Примеры переменных окружения — [configs/workplace.example.env](configs/workplace.example.env).
+
+## CI/CD генерация
+
+Команда **`ci`** в чате открывает диалог: пользователь вводит шаги (через `;`, формат `[имя:] команда`) или принимает стандартный Go CI пустым вводом. Генерируется `.github/workflows/ci.yml` и делается git-коммит.
+
+```text
+Вы:  ci
+AI:  CI/CD: введите шаги через «;» … Пустой ввод — стандартный Go CI. Esc — отмена.
+Вы:  Lint: golangci-lint run ; Test: go test ./...
+AI:  ✓ CI сгенерирован: .github/workflows/ci.yml (2 шагов) + git-коммит
+```
+
+```go
+generator := app.NewCICDGenerator(gitManager)
+path, err := generator.Generate(app.DefaultCIConfig(), true)
+// → .github/workflows/ci.yml + коммит «ci: add GitHub Actions workflow»
+```
+
+Результат (дефолтная конфигурация):
+
+```yaml
+name: CI
+on:
+  - push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+      - name: Build
+        run: go build ./...
+      - name: Test
+        run: go test ./...
+```
+
+Подробности: [doc/cicd.md](doc/cicd.md).
 
 ## Shell Runner
 
@@ -182,4 +229,4 @@ type LLMProvider interface {
 ./scripts/test.sh        # или go test ./...
 ```
 
-Интеграционные тесты LLM требуют `OPENAI_API_KEY` (иначе skip); git-тесты — установленного git; shell-тесты используют `/bin/sh`; остальные работают на моках и `httptest`. Всего ~70 тестов в 6 пакетах.
+Интеграционные тесты LLM требуют `OPENAI_API_KEY` (иначе skip); git-тесты — установленного git; shell-тесты используют `/bin/sh`; остальные работают на моках и `httptest`. Сквозной сценарий `TestFullWorkflow` покрывает весь путь: этапы → код → сборка → CI. Всего ~80 тестов в 6 пакетах.

@@ -1,7 +1,7 @@
 // Package ui содержит компоненты пользовательского интерфейса
 // TUI-приложения workplace: корневой компонент, сайдбар этапов,
 // чат-панель с интеграцией LLM и Stage Manager, code_view панель
-// сборки (Shell Runner).
+// сборки (Shell Runner) и генерацию CI/CD workflow.
 package ui
 
 import (
@@ -30,6 +30,10 @@ const (
 // approvalCommand — команда утверждения текущего этапа,
 // отправляемая из чата.
 const approvalCommand = "утверждаю"
+
+// ciDialogPrompt — сообщение-приглашение диалога генерации CI/CD.
+const ciDialogPrompt = "CI/CD: введите шаги через «;» в формате [имя:] команда.\n" +
+	"Пустой ввод — стандартный Go CI (build + test). Esc — отмена."
 
 // --- Стили тёмной темы -------------------------------------------------
 
@@ -62,11 +66,13 @@ type App struct {
 	focus             Focus    // активная панель
 	width, height     int      // размеры терминала
 
-	sidebar      SidebarModel        // левый сайдбар со списком этапов
-	chat         ChatModel           // правая чат-панель (внутри — LLM-клиент)
-	build        BuildModel          // code_view панель сборки (Shell Runner)
-	showBuild    bool                // показывать панель сборки вместо чата
+	sidebar      SidebarModel          // левый сайдбар со списком этапов
+	chat         ChatModel             // правая чат-панель (внутри — LLM-клиент)
+	build        BuildModel            // code_view панель сборки (Shell Runner)
+	showBuild    bool                  // показывать панель сборки вместо чата
+	ciDialog     bool                  // идёт диалог генерации CI/CD workflow
 	stageManager *workapp.StageManager // менеджер этапов и их утверждения
+	ciGenerator  *workapp.CICDGenerator // генератор GitHub Actions workflow
 }
 
 // NewApp создаёт приложение с LLM-клиентом из конфигурации по умолчанию:
@@ -97,12 +103,14 @@ func NewAppWithClient(client llm.LLMProvider) *App {
 	// Shell Runner для панели сборки: стандартный раннер с таймаутом.
 	a.build = NewBuildModel(shell.NewShellRunner())
 
-	// Stage Manager: артефакты в .workplace/, git-репозиторий —
+	// Stage Manager и CI-генератор: артефакты в .workplace/, git-репозиторий —
 	// текущая директория запуска (корень проекта).
+	gitMgr := gitmanager.NewGitManager(".")
 	a.stageManager = workapp.NewStageManager(
 		storage.NewFileStore(storage.DefaultDir),
-		gitmanager.NewGitManager("."),
+		gitMgr,
 	)
+	a.ciGenerator = workapp.NewCICDGenerator(gitMgr)
 
 	return a
 }
@@ -139,6 +147,34 @@ func (a *App) startBuild(command string) tea.Cmd {
 	return a.build.Start(command, ".")
 }
 
+// runCIGenerate генерирует GitHub Actions workflow из ввода диалога:
+// пустой ввод — стандартная Go-конфигурация, иначе шаги разбираются
+// ParseCISteps. Результат (путь к файлу или ошибка) показывается в чате.
+func (a *App) runCIGenerate(input string) tea.Cmd {
+	cfg := workapp.DefaultCIConfig()
+
+	if input = strings.TrimSpace(input); input != "" {
+		steps := workapp.ParseCISteps(input)
+		if len(steps) == 0 {
+			a.chat.AddSystemMessage("⚠ CI: не удалось разобрать шаги")
+			return nil
+		}
+		cfg.Steps = steps
+	}
+
+	path, err := a.ciGenerator.Generate(cfg, true)
+	if err != nil {
+		a.chat.AddSystemMessage("⚠ Ошибка генерации CI: " + err.Error())
+		return nil
+	}
+
+	a.chat.ClearInput()
+	a.chat.AddSystemMessage(fmt.Sprintf(
+		"✓ CI сгенерирован: %s (%d шагов) + git-коммит", path, len(cfg.Steps),
+	))
+	return nil
+}
+
 // approveCurrentStage утверждает текущий этап через Stage Manager:
 // обновляет статусы артефактов в хранилище, делает git-коммит
 // «Approve <stage>» и продвигает этап. Результат показывается в чате.
@@ -157,7 +193,7 @@ func (a *App) approveCurrentStage() {
 
 	message := fmt.Sprintf("✓ Этап «%s» утверждён", stage)
 	if a.currentStageIndex < len(a.stages)-1 {
-		message += fmt.Sprintf(" → %s", a.stages[a.currentStageIndex+1])
+		message += fmt.Sprintf(" → %s", a.currentStageIndex+1-1, a.stages[a.currentStageIndex+1])
 	}
 	a.chat.AddSystemMessage(message)
 }
@@ -199,9 +235,15 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, tea.Quit
 
 		case "esc":
-			// Esc во время сборки — отмена команды; иначе выход.
+			// Esc: во время сборки — отмена команды; в диалоге CI —
+			// отмена диалога; иначе выход из приложения.
 			if a.build.Running() {
 				a.build.Cancel()
+				return a, nil
+			}
+			if a.ciDialog {
+				a.ciDialog = false
+				a.chat.AddSystemMessage("ci: диалог отменён")
 				return a, nil
 			}
 			return a, tea.Quit
@@ -238,17 +280,50 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, a.startBuild(defaultBuildCommand())
 		}
 
-		// Команды чата на Enter: «утверждаю» и «build [команда]».
+		// Клавиша «h» на сайдбаре: справка в чате.
+		if msg.String() == "h" && a.focus == FocusSidebar {
+			a.chat.ClearInput()
+			a.chat.AddSystemMessage(helpText())
+			return a, nil
+		}
+
+		// Команды чата на Enter: диалог CI, «утверждаю», справка,
+		// «build [команда]» и «ci [шаги]».
 		if a.focus == FocusChat && msg.String() == "enter" {
 			input := strings.TrimSpace(a.chat.InputText())
 
-			if strings.EqualFold(input, approvalCommand) {
+			// Диалог CI/CD: любой следующий ввод — шаги workflow.
+			if a.ciDialog {
+				a.ciDialog = false
+				return a, a.runCIGenerate(input)
+			}
+
+			switch {
+			case strings.EqualFold(input, approvalCommand):
 				a.approveCurrentStage()
+				a.chat.ClearInput()
+				return a, nil
+
+			case isHelpCommand(input):
+				a.chat.ClearInput()
+				a.chat.AddSystemMessage(helpText())
 				return a, nil
 			}
 
 			if command, ok := parseBuildCommand(input); ok {
+				a.chat.ClearInput()
 				return a, a.startBuild(command)
+			}
+
+			if steps, ok := parseCICommand(input); ok {
+				a.chat.ClearInput()
+				if steps == "" {
+					// «ci» без аргументов — диалог выбора команд.
+					a.ciDialog = true
+					a.chat.AddSystemMessage(ciDialogPrompt)
+					return a, nil
+				}
+				return a, a.runCIGenerate(steps)
 			}
 		}
 	}
