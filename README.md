@@ -160,7 +160,22 @@ messages, err := builder.BuildForStage(domain.StageRequirements)
 messages, err := builder.BuildForStory("story_001")
 ```
 
-**Лимит токенов:** если контекст превышает `maxTokens`, секции обрезаются по приоритету **Story > Architecture > Requirements > Source** (оценка — консервативная эвристика: 1 руна ≈ 1 токен).
+**Умная обрезка (`ContextOptions`):**
+
+```go
+builder := app.NewContextBuilder(fileStore, app.RuneTokenizer{}) // токенизатор опционален
+messages, err := builder.BuildForStory("story_001", app.ContextOptions{
+    MaxTokens: 4000,
+    Priority:  []app.ContextPriority{app.Story, app.Architecture, app.Requirements, app.Code},
+})
+if errors.Is(err, app.ErrStoryTooLarge) { /* история сама не помещается в лимит */ }
+
+builder.LastReport()                         // режим каждой секции и файла: full/summary/truncated/partial/omitted
+builder.GetRelevantFiles(story, fileList)    // файлы, упомянутые в истории
+builder.CacheStats(); builder.InvalidateCache("") // кэш числа токенов файлов
+```
+
+Алгоритм предсказуем: бюджет раздаётся сверху вниз по приоритету. История никогда не обрезается (если она с системным промптом больше лимита — `ErrStoryTooLarge`). Архитектура и требования включаются целиком, иначе заменяются кратким содержанием (заголовки + первый абзац), иначе жёстко обрезаются. Файлы кода: сначала упомянутые в истории (в порядке упоминания), затем остальные по алфавиту; файл включается целиком, при нехватке места — частично (если осталось ≥ 32 токенов), иначе пропускается. Итог перепроверяется токенизатором и при превышении бюджет уменьшается, поэтому лимит не превышается. Число токенов файлов кэшируется по (mtime, размер) и сбрасывается при изменении файла. По умолчанию 1 руна ≈ 1 токен.
 
 ### Code Generator
 
