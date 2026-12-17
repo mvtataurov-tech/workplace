@@ -1,6 +1,6 @@
 # Требования к проекту workplace
 
-> **Версия:** 1.0 · **Дата:** День 4 (TUI + LLM + Domain + Artifact Store)
+> **Версия:** 1.1 · **Дата:** День 5 (TUI + LLM + Domain + Artifact Store + Git Manager)
 > **Статусы требований:** ✅ реализовано · 🚧 в работе · ⏳ запланировано
 
 ---
@@ -11,7 +11,8 @@
 
 - навигируется по **7 этапам жизненного цикла разработки**: Epic → Requirements → Architecture → Features → Stories → Implementation → Build;
 - имеет **чат-панель с LLM** (OpenAI-совместимый API: OpenAI, LM Studio, Ollama) для работы с артефактами каждого этапа;
-- хранит **артефакты проекта** (эпики, требования, архитектура, функции, истории) в виде Markdown-файлов с YAML front-matter в папке `.workplace/`.
+- хранит **артефакты проекта** (эпики, требования, архитектура, функции, истории) в виде Markdown-файлов с YAML front-matter в папке `.workplace/`;
+- управляет **git-репозиторием** проекта через CLI: ветки по этапам, коммиты артефактов, pull request'ы.
 
 ### Глоссарий
 
@@ -21,6 +22,7 @@
 | **Артефакт (Artifact)** | Единица знания проекта: документ одного типа на одном из этапов |
 | **Провайдер (LLMProvider)** | Абстракция источника LLM: Chat (целиком) или Stream (по фрагментам) |
 | **Front-matter** | YAML-блок `--- ... ---` в начале Markdown-файла с метаданными артефакта |
+| **Git Provider (GitProvider)** | Абстракция работы с git-репозиторием поверх CLI (`os/exec`) |
 
 ---
 
@@ -80,16 +82,31 @@
 | STR-07 | `ListByStage`: фильтр по этапу через тип артефакта, сортировка по ID; пустое хранилище → пустой список | ✅ |
 | STR-08 | Защита от path traversal в ID (`sanitizeID`) | ✅ |
 
+### 2.5. Git Manager (пакет `internal/infrastructure/git`)
+
+| ID | Требование | Статус |
+|---|---|---|
+| GIT-01 | Интерфейс `GitProvider`: Init, CreateBranch, Checkout, Commit, CreatePullRequest, GetCurrentBranch | ✅ |
+| GIT-02 | Реализация через git CLI (`os/exec`), все команды выполняются в директории репозитория | ✅ |
+| GIT-03 | `Init()` — инициализация репозитория (идемпотентна) + настройка автора коммитов | ✅ |
+| GIT-04 | `CreateBranch(name)` — создание ветки с переключением (`git checkout -b`) | ✅ |
+| GIT-05 | `Checkout(branch)` — переключение на существующую ветку | ✅ |
+| GIT-06 | `Commit(message, files)` — `git add -- <files>` + `git commit -m`; валидация пустого сообщения; `--` защита от файлов с дефисом | ✅ |
+| GIT-07 | `CreatePullRequest(title, body, source, target)` — через GitHub CLI (`gh pr create`), парсинг номера и URL из ответа | ✅ |
+| GIT-08 | `GetCurrentBranch()` — имя текущей ветки (`git rev-parse --abbrev-ref HEAD`) | ✅ |
+| GIT-09 | Классификация ошибок: `ErrGitNotFound` (нет в PATH), `ErrNothingToCommit`, конфликт слияния, `ErrGHNotFound`; stderr включается в сообщение | ✅ |
+| GIT-10 | Логирование команд через хук `SetLogger(func(cmd string))` — все git/gh-команды видны для отладки и TUI | ✅ |
+
 ---
 
 ## 3. Нефункциональные требования
 
 | ID | Требование | Статус |
 |---|---|---|
-| NFR-01 | Язык: Go ≥ 1.21; минимальные зависимости (bubbletea, lipgloss, go-openai, testify) | ✅ |
-| NFR-02 | Слоистая архитектура: `domain` не зависит от инфраструктуры; UI зависит от интерфейса `LLMProvider`, а не от конкретной реализации | ✅ |
-| NFR-03 | Тестируемость: моки через интерфейсы (`mockLLMClient`), HTTP-моки через `httptest`, файловые тесты через `t.TempDir()` | ✅ |
-| NFR-04 | Интеграционные тесты LLM пропускаются без `OPENAI_API_KEY` (`t.Skip`) | ✅ |
+| NFR-01 | Язык: Go ≥ 1.21; минимальные зависимости (bubbletea, lipgloss, go-openai, testify); git — только через CLI, без библиотек | ✅ |
+| NFR-02 | Слоистая архитектура: `domain` не зависит от инфраструктуры; UI зависит от интерфейсов (`LLMProvider`, `GitProvider`), а не реализаций | ✅ |
+| NFR-03 | Тестируемость: моки через интерфейсы (`mockLLMClient`), HTTP-моки через `httptest`, файловые/git-тесты через `t.TempDir()` | ✅ |
+| NFR-04 | Интеграционные тесты LLM пропускаются без `OPENAI_API_KEY`; git-тесты — без установленного git (`t.Skip`) | ✅ |
 | NFR-05 | Комментарии в коде и документации — на русском языке | ✅ |
 | NFR-06 | Корректная работа с UTF-8 (обработка рун при backspace) | ✅ |
 
@@ -115,16 +132,20 @@ internal/
     │   ├── provider.go      — интерфейс LLMProvider + типы
     │   ├── client.go        — реализация поверх go-openai, классификация ошибок
     │   └── config.go        — Config: JSON + env + дефолты
-    └── storage/             — хранилище артефактов
-        ├── store.go         — интерфейс ArtifactStore + ErrNotFound
-        ├── markdown.go      — сериализация/парсинг Markdown + YAML front-matter
-        └── file_store.go    — файловая реализация (.workplace/<id>.md)
+    ├── storage/             — хранилище артефактов
+    │   ├── store.go         — интерфейс ArtifactStore + ErrNotFound
+    │   ├── markdown.go      — сериализация/парсинг Markdown + YAML front-matter
+    │   └── file_store.go    — файловая реализация (.workplace/<id>.md)
+    └── git/                 — менеджер репозитория
+        ├── provider.go      — интерфейс GitProvider + PullRequest
+        └── manager.go       — реализация через os/exec, классификация ошибок, логирование
 ```
 
 ### Ключевые точки интеграции
 
 - **UI → LLM:** `ChatModel.SendMessage` возвращает `tea.Cmd`, который открывает стрим и доставляет по одному `llmChunkMsg` на фрагмент; `App.Update` маршрутизирует чанки в чат независимо от фокуса.
 - **Storage → Domain:** `FileStore.ListByStage` фильтрует артефакты через `domain.StageForType`; этап из сайдбара — естественный ключ выборки.
+- **Git → Storage:** `.workplace/` лежит внутри репозитория, поэтому каждый коммит артефакта (`Commit("Add epic", [".workplace/epic_001.md"])`) версионирует знание проекта; ветка может соответствовать этапу (например, `epic/auth`).
 
 ---
 
@@ -157,6 +178,14 @@ internal/
 | Модель | `gpt-3.5-turbo` |
 | Таймаут | 60 секунд |
 
+### Git Manager
+
+| Параметр | Значение |
+|---|---|
+| Путь к репозиторию | передаётся в `NewGitManager(path)` |
+| Автор коммитов (если не задан) | `workplace <workplace@localhost>` — локально в репозитории |
+| Зависимость для PR | GitHub CLI (`gh`), авторизованный через `gh auth login` |
+
 ---
 
 ## 6. Тесты и критерии приёмки
@@ -165,7 +194,8 @@ internal/
 
 ```bash
 go test ./...                                  # все тесты (без реального API)
-OPENAI_API_KEY=sk-... go test -v ./internal/infrastructure/llm/   # + интеграционные
+OPENAI_API_KEY=sk-... go test -v ./internal/infrastructure/llm/   # + интеграционные LLM
+go test -v ./internal/infrastructure/git/      # git-тесты (нужен git в PATH, иначе skip)
 ```
 
 ### Покрытие тестами
@@ -175,6 +205,7 @@ OPENAI_API_KEY=sk-... go test -v ./internal/infrastructure/llm/   # + интег
 | `internal/ui` | 7 | инициализация App, навигация по этапам, отправка сообщений, стриминг на моке, ошибки LLM в чате, пустое сообщение, история сессии |
 | `internal/infrastructure/llm` | 8 | Chat/Stream на httptest-моках (JSON + SSE), таймаут → `ErrTimeout`, 401 → код API, конфиг: дефолты/файл/env/битый JSON; 2 интеграционных (со skip) |
 | `internal/infrastructure/storage` | 9 | Save/Load, формат файла с front-matter, парсинг YAML (кавычки, метадата, ошибки), UpdateStatus (+невалидный), ListByStage (+пустое хранилище), ErrNotFound, валидация |
+| `internal/infrastructure/git` | 9 | init (+идемпотентность), ветки и коммиты с проверкой через `git log`, переключение веток, несуществующая ветка → ошибка, nothing-to-commit → `ErrNothingToCommit`, пустое сообщение, git not found → `ErrGitNotFound`, логирование команд, парсинг URL PR |
 | `internal/domain` | — | покрывается косвенно через storage/ui-тесты |
 
 ### Критерии успеха (сводно)
@@ -186,6 +217,10 @@ OPENAI_API_KEY=sk-... go test -v ./internal/infrastructure/llm/   # + интег
 - [x] Клиент работает с OpenAI и локальными LM Studio / Ollama
 - [x] Артефакты сохраняются/загружаются как Markdown + YAML front-matter
 - [x] Статусы артефактов обновляются, список по этапу получается
+- [x] `git init` работает; `.git` создаётся в целевой директории
+- [x] Создание и переключение веток работают
+- [x] Коммиты работают (проверка через `git log`)
+- [x] Ошибки git классифицируются (not found, conflicts, nothing to commit)
 
 ---
 
@@ -195,11 +230,12 @@ OPENAI_API_KEY=sk-... go test -v ./internal/infrastructure/llm/   # + интег
 |---|---|---|
 | ROAD-01 | Интеграция Artifact Store с TUI: создание/редактирование артефактов этапа из чата | высокий |
 | ROAD-02 | Отображение списка артефактов этапа в сайдбаре (вложенный список под этапом) | высокий |
-| ROAD-03 | Системные промпты на каждый этап (роль LLM: «архитектор», «аналитик» и т.д.) | средний |
-| ROAD-04 | Отмена стриминга (`Ctrl+C` в чате) через context cancellation | средний |
-| ROAD-05 | Непоточный режим Chat как альтернатива Stream (флаг/настройка) | низкий |
-| ROAD-06 | Связи между артефактами (story → feature → epic) через Metadata | низкий |
-| ROAD-07 | CI: `go build` + `go test` + `golangci-lint` на каждый пуш | средний |
+| ROAD-03 | Интеграция Git Manager с TUI: ветка на этап, коммит и PR артефактов из чата | высокий |
+| ROAD-04 | Системные промпты на каждый этап (роль LLM: «архитектор», «аналитик» и т.д.) | средний |
+| ROAD-05 | Отмена стриминга (`Ctrl+C` в чате) через context cancellation | средний |
+| ROAD-06 | Непоточный режим Chat как альтернатива Stream (флаг/настройка) | низкий |
+| ROAD-07 | Связи между артефактами (story → feature → epic) через Metadata | низкий |
+| ROAD-08 | CI: `go build` + `go test` + `golangci-lint` на каждый пуш | средний |
 
 ---
 
@@ -211,3 +247,4 @@ OPENAI_API_KEY=sk-... go test -v ./internal/infrastructure/llm/   # + интег
 | **2** | LLM-клиент: `LLMProvider`, реализация на go-openai, Chat + Stream, конфиг JSON/env, обработка ошибок |
 | **3** | Интеграция LLM в TUI: отправка сообщений, стриминг, индикатор загрузки, ошибки в чате, история сессии |
 | **4** | Domain-модели (Artifact, Stage) и Artifact Store (Markdown + YAML front-matter, `.workplace/`) |
+| **5** | Git Manager: `GitProvider`, реализация через git CLI, ветки/коммиты/PR, классификация ошибок, логирование команд |
