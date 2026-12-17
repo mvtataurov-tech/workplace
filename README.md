@@ -1,13 +1,14 @@
 # workplace
 
-TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubbletea) — рабочее место с навигацией по этапам жизненного цикла разработки и чат-панелью.
+TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubbletea) — рабочее место с навигацией по этапам жизненного цикла разработки, чат-панелью с LLM и хранилищем артефактов проекта.
 
 ## Возможности
 
 - **Сайдбар** со списком этапов: Epic, Requirements, Architecture, Features, Stories, Implementation, Build
-- **Чат-панель** с полем ввода и историей сообщений
+- **Чат-панель** с полем ввода, историей сообщений и стриминговым ответом LLM
 - Тёмная тема (тёмно-серый фон `#2b2b2b`, белый текст)
 - **LLM-клиент** через OpenAI-совместимый API: Chat + Stream, поддержка LM Studio и Ollama
+- **Domain-модели и Artifact Store**: артефакты (эпики, требования, архитектура, функции, истории) хранятся как Markdown с YAML front-matter в папке `.workplace/`
 
 ## Управление
 
@@ -26,19 +27,70 @@ cmd/workplace/main.go              — точка входа TUI
 cmd/llmdemo/main.go                — демо LLM-клиента (потоковый вывод)
 internal/ui/app.go                 — корневой компонент (модель bubbletea)
 internal/ui/sidebar.go             — левый сайдбар со списком этапов
-internal/ui/chat.go                — правая панель для чата
-internal/infrastructure/llm/
-    provider.go                    — интерфейс LLMProvider и типы
-    client.go                      — клиент поверх go-openai (Chat + Stream)
-    config.go                      — конфигурация (JSON-файл + env)
+internal/ui/chat.go                — правая панель для чата + интеграция LLM
+internal/domain/artifact.go        — сущность Artifact, типы и статусы
+internal/domain/stage.go           — этапы жизненного цикла
+internal/infrastructure/llm/       — LLM-клиент (provider/client/config)
+internal/infrastructure/storage/   — Artifact Store (store/markdown/file_store)
 configs/llm-studio.example.json    — пример конфига для LM Studio
 ```
 
-## Запуск TUI
+## Domain-модели и Artifact Store
 
-```bash
-go mod tidy
-go run ./cmd/workplace
+### Сущности
+
+- **Artifact** — `ID`, `Type` (epic/requirement/architecture/feature/story), `Title`, `Status` (draft/review/approved), `Metadata map[string]string`, `Content` (Markdown)
+- **Stage** — 7 этапов: epic → requirements → architecture → features → stories → implementation → build; тип артефакта сопоставляется с этапом через `domain.StageForType`
+
+### Формат хранения
+
+Каждый артефакт — файл `.workplace/<id>.md`:
+
+```markdown
+---
+id: epic_001
+type: epic
+status: draft
+title: Система авторизации
+author: tataurov
+---
+
+# Эпик
+
+Описание эпика...
+```
+
+Известные поля (`id`, `type`, `status`, `title`) заполняют структуру, остальные попадают в `Metadata`.
+
+### ArtifactStore
+
+```go
+type ArtifactStore interface {
+	Save(artifact *domain.Artifact) error
+	Load(id string) (*domain.Artifact, error)
+	UpdateStatus(id string, status domain.Status) error
+	ListByStage(stage domain.Stage) ([]*domain.Artifact, error)
+}
+```
+
+### Пример использования
+
+```go
+store := storage.NewFileStore(".workplace")
+
+// Сохранить эпик
+err := store.Save(&domain.Artifact{
+	ID: "epic_001", Type: domain.Epic,
+	Title: "Система авторизации", Content: "# Эпик\n...",
+	Status: domain.Draft,
+})
+
+// Загрузить и отправить на ревью
+a, _ := store.Load("epic_001")
+store.UpdateStatus(a.ID, domain.Review)
+
+// Список артефактов этапа
+reqs, _ := store.ListByStage(domain.StageRequirements)
 ```
 
 ## LLM-клиент
@@ -49,31 +101,6 @@ go run ./cmd/workplace
 type LLMProvider interface {
 	Chat(ctx context.Context, messages []Message, opts ChatOptions) (*Response, error)
 	Stream(ctx context.Context, messages []Message, opts ChatOptions) (<-chan StreamChunk, error)
-}
-```
-
-### Пример использования
-
-```go
-client := llm.NewLLMClient(llm.Config{
-	Endpoint: "https://api.openai.com/v1",
-	APIKey:   "sk-...",
-	Model:    "gpt-3.5-turbo",
-})
-
-response, err := client.Chat(ctx, []llm.Message{
-	{Role: "user", Content: "Привет"},
-}, llm.ChatOptions{Model: "gpt-3.5-turbo"})
-```
-
-Стриминг (построчный вывод):
-
-```go
-chunks, err := client.Stream(ctx, messages, opts)
-for chunk := range chunks {
-	if chunk.Err != nil { /* обработка ошибки */ }
-	fmt.Print(chunk.Content)
-	if chunk.Done { break }
 }
 ```
 
@@ -96,23 +123,23 @@ for chunk := range chunks {
 
 Для Ollama: `WORKPLACE_LLM_ENDPOINT=http://localhost:11434/v1`.
 
-### Демо
-
-```bash
-# OpenAI
-WORKPLACE_LLM_API_KEY=sk-... go run ./cmd/llmdemo -prompt "Привет!"
-
-# LM Studio (конфиг из файла)
-go run ./cmd/llmdemo -config configs/llm-studio.example.json
-```
-
 ### Обработка ошибок
-
-Клиент классифицирует ошибки через `errors.Is`:
 
 - `llm.ErrTimeout` — таймаут запроса (контекст или сеть)
 - `llm.ErrNetwork` — сетевая ошибка (соединение, DNS)
 - Ошибки API (`invalid_api_key`, лимиты и т.п.) оборачиваются с кодом из ответа
+
+## Запуск TUI
+
+```bash
+go mod tidy
+
+# OpenAI (ключ из переменной окружения)
+WORKPLACE_LLM_API_KEY=sk-... go run ./cmd/workplace
+
+# LM Studio / Ollama (конфиг из файла)
+go run ./cmd/workplace -config configs/llm-studio.example.json
+```
 
 ## Тесты
 
@@ -120,4 +147,4 @@ go run ./cmd/llmdemo -config configs/llm-studio.example.json
 go test ./...
 ```
 
-Интеграционные тесты (`TestLLMClientChat`, `TestLLMClientStream`) требуют `OPENAI_API_KEY` и пропускаются без него; юнит-тесты работают на mock-сервере через `httptest`.
+Интеграционные тесты LLM-клиента (`TestLLMClientChat`, `TestLLMClientStream`) требуют `OPENAI_API_KEY` и пропускаются без него; остальные тесты (UI, storage, конфиг) работают на моках и `httptest`.
