@@ -2,21 +2,38 @@
 //
 // Запуск:
 //
-//	go run ./cmd/workplace
+//	# OpenAI (ключ из переменной окружения)
+//	WORKPLACE_LLM_API_KEY=sk-... go run ./cmd/workplace
+//
+//	# LM Studio / Ollama (конфиг из JSON-файла)
+//	go run ./cmd/workplace -config configs/llm-studio.example.json
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 	"github.com/mvtataurov-tech/workplace/internal/ui"
 )
 
 func main() {
-	// Создаём корневой компонент приложения.
-	app := ui.NewApp()
+	configPath := flag.String("config", "", "путь к JSON-конфигурации LLM (endpoint, apiKey, model)")
+	flag.Parse()
+
+	// Загружаем конфигурацию LLM: JSON-файл + переменные окружения.
+	cfg, err := llm.LoadConfig(*configPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ошибка загрузки конфига LLM: %v\n", err)
+		os.Exit(1)
+	}
+
+	// Создаём LLM-клиент и передаём его в TUI.
+	client := llm.NewLLMClient(cfg)
+	app := ui.NewAppWithClient(client)
 
 	// tea.WithAltScreen — работаем в альтернативном буфере экрана,
 	// чтобы интерфейс не смешивался с выводом терминала.
