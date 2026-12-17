@@ -1,6 +1,6 @@
 # workplace
 
-TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubbletea) — рабочее место с навигацией по этапам жизненного цикла разработки, чат-панелью с LLM и хранилищем артефактов проекта.
+TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubbletea) — рабочее место с навигацией по этапам жизненного цикла разработки, чат-панелью с LLM, хранилищем артефактов проекта и git-менеджером.
 
 > 📋 **Полный перечень требований:** [doc/requirements.md](doc/requirements.md)
 
@@ -11,6 +11,7 @@ TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubb
 - Тёмная тема (тёмно-серый фон `#2b2b2b`, белый текст)
 - **LLM-клиент** через OpenAI-совместимый API: Chat + Stream, поддержка LM Studio и Ollama
 - **Domain-модели и Artifact Store**: артефакты (эпики, требования, архитектура, функции, истории) хранятся как Markdown с YAML front-matter в папке `.workplace/`
+- **Git Manager**: инициализация репозитория, ветки, коммиты, pull request'ы — через git CLI
 
 ## Управление
 
@@ -35,6 +36,7 @@ internal/domain/artifact.go        — сущность Artifact, типы и с
 internal/domain/stage.go           — этапы жизненного цикла
 internal/infrastructure/llm/       — LLM-клиент (provider/client/config)
 internal/infrastructure/storage/   — Artifact Store (store/markdown/file_store)
+internal/infrastructure/git/       — Git Manager (provider/manager)
 configs/llm-studio.example.json    — пример конфига для LM Studio
 ```
 
@@ -96,6 +98,37 @@ store.UpdateStatus(a.ID, domain.Review)
 reqs, _ := store.ListByStage(domain.StageRequirements)
 ```
 
+## Git Manager
+
+Интерфейс `GitProvider` — работа с репозиторием через git CLI (`os/exec`):
+
+```go
+type GitProvider interface {
+	Init() error
+	CreateBranch(name string) error
+	Checkout(branch string) error
+	Commit(message string, files []string) error
+	CreatePullRequest(title, body, source, target string) (*PullRequest, error)
+	GetCurrentBranch() (string, error)
+}
+```
+
+### Пример использования
+
+```go
+g := git.NewGitManager("/path/to/repo")
+
+_ = g.Init()                              // git init + автор коммитов
+_ = g.CreateBranch("epic/auth")           // создание ветки с переключением
+_ = g.Commit("Add epic", []string{".workplace/epic_001.md"})
+branch, _ := g.GetCurrentBranch()         // epic/auth
+
+// PR через GitHub CLI (gh) — из epic/auth в main
+pr, err := g.CreatePullRequest("Эпик: авторизация", "Описание", "epic/auth", "main")
+```
+
+Классификация ошибок: `git.ErrGitNotFound`, `git.ErrNothingToCommit`, конфликты слияния, `git.ErrGHNotFound`. Логирование команд — через `g.SetLogger(func(cmd string) { ... })`.
+
 ## LLM-клиент
 
 Интерфейс `LLMProvider`:
@@ -150,4 +183,4 @@ go run ./cmd/workplace -config configs/llm-studio.example.json
 go test ./...
 ```
 
-Интеграционные тесты LLM-клиента (`TestLLMClientChat`, `TestLLMClientStream`) требуют `OPENAI_API_KEY` и пропускаются без него; остальные тесты (UI, storage, конфиг) работают на моках и `httptest`.
+Интеграционные тесты LLM-клиента (`TestLLMClientChat`, `TestLLMClientStream`) требуют `OPENAI_API_KEY` и пропускаются без него; git-тесты пропускаются без установленного git; остальные (UI, storage, конфиг) работают на моках и `httptest`.
