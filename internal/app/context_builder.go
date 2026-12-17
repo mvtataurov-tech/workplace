@@ -41,8 +41,8 @@ type contextPart struct {
 // с учётом лимита токенов.
 type ContextBuilder struct {
 	store     contextSource
-	maxTokens int      // суммарный лимит токенов контекста
-	sourceDir string   // директория с исходным кодом (опционально)
+	maxTokens int    // суммарный лимит токенов контекста
+	sourceDir string // директория с исходным кодом (опционально)
 }
 
 // NewContextBuilder создаёт сборщик контекста с дефолтным лимитом токенов.
@@ -158,8 +158,88 @@ func assembleMessages(system string, parts []contextPart, maxTokens int) []llm.M
 	return messages
 }
 
-// truncateParts обрезает секции с наименьшим приоритетом (удваивая)
+// truncateParts обрезает секции с наименьшим приоритетом (удваивая длину)
 // до тех пор, пока суммарная оценка токенов не станет ≤ maxTokens.
-func truncateParts(parts []contextPart, maxTokens int) []llm.Message {
-	return nil // заглушка — реализация ниже
+func truncateParts(parts []contextPart, maxTokens int) []contextPart {
+	if maxTokens <= 0 {
+		return parts
+	}
+
+	total := func() int {
+		sum := 0
+		for _, p := range parts {
+			sum += estimateTokens(p.title) + estimateTokens(p.content)
+		}
+		return sum
+	}
+
+	for total() > maxTokens {
+		// Ищем непустую секцию с наименьшим приоритетом.
+		idx, minPriority := -1, 0
+		for i := range parts {
+			if strings.TrimSpace(parts[i].content) == "" {
+				continue
+			}
+			if idx == -1 || parts[i].priority < minPriority {
+				idx, minPriority = i, parts[i].priority
+			}
+		}
+		if idx == -1 {
+			break // все секции пустые — дальше обрезать нечего
+		}
+
+		runes := []rune(parts[idx].content)
+		if len(runes) <= 8 {
+			parts[idx].content = "" // совсем маленькая — удаляем
+			continue
+		}
+		// Усекаем секцию вдвое с пометкой.
+		parts[idx].content = string(runes[:len(runes)/2]) + "\n…(обрезано)"
+	}
+
+	return parts
+}
+
+// estimateTokens — грубая оценка количества токенов: один руна ≈ один токен
+// (консервативная эвристика без токенизатора).
+func estimateTokens(s string) int {
+	return utf8.RuneCountInString(s)
+}
+
+// joinArtifactContents склеивает содержимое нескольких артефактов
+// с заголовками.
+func joinArtifactContents(artifacts []*domain.Artifact) string {
+	var b strings.Builder
+	for _, a := range artifacts {
+		fmt.Fprintf(&b, "## %s\n\n%s\n\n", a.Title, a.Content)
+	}
+	return b.String()
+}
+
+// readSourceFiles читает *.go файлы из sourceDir (плоский обзор,
+// максимум 20 файлов). Пустая директория или ошибка — пустая строка.
+func (b *ContextBuilder) readSourceFiles() string {
+	if b.sourceDir == "" {
+		return ""
+	}
+
+	matches, err := filepath.Glob(filepath.Join(b.sourceDir, "*.go"))
+	if err != nil {
+		return ""
+	}
+
+	var sb strings.Builder
+	count := 0
+	for _, path := range matches {
+		if count >= 20 {
+			break // ограничение на объём кода в контексте
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		fmt.Fprintf(&sb, "// filename: %s\n%s\n\n", filepath.Base(path), string(data))
+		count++
+	}
+	return sb.String()
 }
