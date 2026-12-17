@@ -1,0 +1,232 @@
+package git
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strconv"
+	"strings"
+)
+
+// Классифицированные ошибки менеджера.
+var (
+	// ErrGitNotFound — исполняемый файл git не найден в PATH.
+	ErrGitNotFound = errors.New("git: исполняемый файл git не найден в PATH")
+
+	// ErrNothingToCommit — в рабочем дереве нечего коммитить.
+	ErrNothingToCommit = errors.New("git: нечего коммитить")
+
+	// ErrGHNotFound — GitHub CLI (gh) не установлен; нужен для pull request'ов.
+	ErrGHNotFound = errors.New("git: GitHub CLI (gh) не найден — нужен для создания pull request")
+)
+
+// GitManager — реализация GitProvider через git CLI (os/exec).
+type GitManager struct {
+	path string            // директория репозитория
+	bin  string            // имя/путь бинарника git (поле открыто для тестов)
+	logger func(cmd string) // хук логирования команд (опционально)
+}
+
+// Проверка реализации интерфейса на этапе компиляции.
+var _ GitProvider = (*GitManager)(nil)
+
+// NewGitManager создаёт менеджер репозитория в указанной директории.
+func NewGitManager(path string) *GitManager {
+	return &GitManager{
+		path: path,
+		bin:  "git",
+	}
+}
+
+// Path возвращает директорию репозитория.
+func (g *GitManager) Path() string {
+	return g.path
+}
+
+// SetLogger устанавливает хук логирования: функция вызывается
+// перед каждой выполнением git-команды (удобно для отладки и TUI).
+func (g *GitManager) SetLogger(logger func(cmd string)) {
+	g.logger = logger
+}
+
+// Init инициализирует репозиторий (git init, идемпотентен —
+// повторный вызов не повреждает существующий .git) и настраивает
+// автора коммитов.
+func (g *GitManager) Init() error {
+	if _, err := g.run("init"); err != nil {
+		return err
+	}
+	return g.ensureIdentity()
+}
+
+// CreateBranch создаёт новую ветку и переключается на неё
+// (git checkout -b <name>).
+func (g *GitManager) CreateBranch(name string) error {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("git: пустое имя ветки")
+	}
+	_, err := g.run("checkout", "-b", name)
+	return err
+}
+
+// Checkout переключается на существующую ветку.
+func (g *GitManager) Checkout(branch string) error {
+	if strings.TrimSpace(branch) == "" {
+		return fmt.Errorf("git: пустое имя ветки")
+	}
+	_, err := g.run("checkout", branch)
+	return err
+}
+
+// Commit добавляет файлы в индекс и создаёт коммит.
+func (g *GitManager) Commit(message string, files []string) error {
+	if strings.TrimSpace(message) == "" {
+		return fmt.Errorf("git: пустое сообщение коммита")
+	}
+
+	// Автор коммита должен быть настроен (локально в репозитории).
+	if err := g.ensureIdentity(); err != nil {
+		return err
+	}
+
+	// git add -- <files...> (-- защищает от файлов, начинающихся с дефиса).
+	if len(files) > 0 {
+		args := append([]string{"add", "--"}, files...)
+		if _, err := g.run(args...); err != nil {
+			return err
+		}
+	}
+
+	_, err := g.run("commit", "-m", message)
+	return err
+}
+
+// GetCurrentBranch возвращает имя текущей ветки.
+func (g *GitManager) GetCurrentBranch() (string, error) {
+	return g.run("rev-parse", "--abbrev-ref", "HEAD")
+}
+
+// CreatePullRequest создаёт pull request через GitHub CLI (gh):
+// из ветки source в ветку target. gh печатает URL созданного PR —
+// извлекаем его и номер.
+func (g *GitManager) CreatePullRequest(title, body, source, target string) (*PullRequest, error) {
+	if strings.TrimSpace(title) == "" || source == "" || target == "" {
+		return nil, fmt.Errorf("git: для pull request нужны title, source и target")
+	}
+
+	g.logCommand(fmt.Sprintf("gh pr create --title %q --base %s --head %s", title, target, source))
+
+	cmd := exec.Command("gh", "pr", "create",
+		"--title", title,
+		"--body", body,
+		"--base", target,
+		"--head", source,
+	)
+	cmd.Dir = g.path
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		// gh не установлен.
+		var execErr *exec.Error
+		if errors.As(err, &execErr) && errors.Is(execErr.Err, exec.ErrNotFound) {
+			return nil, ErrGHNotFound
+		}
+		return nil, classifyError("pr create", err, stderr.String())
+	}
+
+	// gh печатает URL созданного pull request'а.
+	url := strings.TrimSpace(stdout.String())
+	return parsePullRequestURL(url, title), nil
+}
+
+// parsePullRequestURL извлекает номер и URL из ссылки вида
+// https://github.com/owner/repo/pull/42.
+func parsePullRequestURL(rawURL, title string) *PullRequest {
+	pr := &PullRequest{
+		Title: title,
+		URL:   rawURL,
+		State: "open",
+	}
+
+	segments := strings.Split(strings.TrimRight(rawURL, "/"), "/")
+	if last := segments[len(segments)-1]; last != "" {
+		if n, err := strconv.Atoi(last); err == nil {
+			pr.Number = n
+		}
+	}
+	return pr
+}
+
+// ensureIdentity гарантирует, что автор коммитов настроен.
+// Проверяет локальный user.email; если не задан — выставляет
+// значения по умолчанию только для этого репозитория.
+func (g *GitManager) ensureIdentity() error {
+	out, err := g.run("config", "user.email")
+	if err == nil && strings.TrimSpace(out) != "" {
+		return nil // автор уже настроен
+	}
+
+	if _, err := g.run("config", "user.name", "workplace"); err != nil {
+		return err
+	}
+	_, err = g.run("config", "user.email", "workplace@localhost")
+	return err
+}
+
+// run выполняет git-команду в директории репозитория и возвращает
+// trimmed stdout. Ошибки классифицируются через classifyError.
+func (g *GitManager) run(args ...string) (string, error) {
+	g.logCommand("git " + strings.Join(args, " "))
+
+	cmd := exec.Command(g.bin, args...)
+	cmd.Dir = g.path
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	if err != nil {
+		return stdout.String(), classifyError(strings.Join(args, " "), err, stderr.String())
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+// logCommand отправляет описание команды в хук логирования.
+func (g *GitManager) logCommand(cmd string) {
+	if g.logger != nil {
+		g.logger(cmd)
+	}
+}
+
+// classifyError классифицирует ошибку выполнения git-команды:
+// бинарник не найден, конфликт слияния, нечего коммитить, прочее.
+func classifyError(op string, err error, stderr string) error {
+	// Бинарник git (или gh) не найден в PATH.
+	if errors.Is(err, exec.ErrNotFound) {
+		return fmt.Errorf("%w (%v)", ErrGitNotFound, err)
+	}
+
+	stderr = strings.TrimSpace(stderr)
+
+	// Конфликт слияния / переключения веток.
+	lower := strings.ToLower(stderr)
+	if strings.Contains(lower, "conflict") {
+		return fmt.Errorf("git %s: конфликт слияния: %s", op, stderr)
+	}
+
+	// Нечего коммитить.
+	if strings.Contains(lower, "nothing to commit") {
+		return fmt.Errorf("%w (%s)", ErrNothingToCommit, stderr)
+	}
+
+	// Прочие ошибки — с stderr для диагностики.
+	if stderr != "" {
+		return fmt.Errorf("git %s: %w: %s", op, err, stderr)
+	}
+	return fmt.Errorf("git %s: %w", op, err)
+}
