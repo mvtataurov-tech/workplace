@@ -119,5 +119,6 @@ func TestFullWorkflow(t *testing.T) {
 	// Статусы этапов для сайдбара.
 	statuses := manager.Statuses()
 	assert.Equal(t, domain.Approved, statuses[0]) // Epic
-	assert.Equal(t, domain.StageBuild, manager.GetCurrentStage())
+	// Утверждены Epic…Features → текущий этап Stories (этапы нельзя пропустить).
+	assert.Equal(t, domain.StageStories, manager.GetCurrentStage())
 }

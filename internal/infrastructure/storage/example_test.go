@@ -15,11 +15,11 @@ func ExampleFileStore() {
 
 	// Сохраняем эпик (файл .workplace/epic_001.md).
 	err := store.Save(&domain.Artifact{
-		ID:      "epic_001",
-		Type:    domain.Epic,
-		Title:   "Система авторизации",
-		Content: "# Эпик\n\nОписание эпика авторизации.",
-		Status:  domain.Draft,
+		ID:       "epic_001",
+		Type:     domain.Epic,
+		Title:    "Система авторизации",
+		Content:  "# Эпик\n\nОписание эпика авторизации.",
+		Status:   domain.Draft,
 		Metadata: map[string]string{"author": "tataurov"},
 	})
 	if err != nil {

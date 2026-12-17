@@ -122,20 +122,22 @@ func (b *BuildModel) Start(command, workDir string) tea.Cmd {
 	b.running = true
 	b.startedAt = time.Now()
 
+	// Состояние модели меняем синхронно (в горутине Update), а команда
+	// bubbletea работает только с локальными копиями — без гонок.
 	runner := b.runner
-	return func() tea.Msg {
-		ctx, cancel := context.WithCancel(context.Background())
+	startedAt := b.startedAt
+	ctx, cancel := context.WithCancel(context.Background())
+	pump := make(chan tea.Msg, pumpBuffer)
+	b.pump = pump
+	b.cancel = cancel
 
+	return func() tea.Msg {
 		stdoutCh, stderrCh, doneCh, err := runner.StreamEx(ctx, command, workDir)
 		if err != nil {
 			// Процесс даже не запустился (команда не найдена и т.п.).
 			cancel()
-			return buildDoneMsg{err: err, duration: time.Since(b.startedAt)}
+			return buildDoneMsg{err: err, duration: time.Since(startedAt)}
 		}
-
-		pump := make(chan tea.Msg, pumpBuffer)
-		b.pump = pump
-		b.cancel = cancel
 
 		// Насос: две горутины-читателя пишут строки в pump; после их
 		// завершения внешняя горутина отправляет buildDoneMsg и закрывает
@@ -161,7 +163,7 @@ func (b *BuildModel) Start(command, workDir string) tea.Cmd {
 			}()
 
 			readers.Wait()
-			pump <- buildDoneMsg{err: <-doneCh, duration: time.Since(b.startedAt)}
+			pump <- buildDoneMsg{err: <-doneCh, duration: time.Since(startedAt)}
 		}()
 
 		// Первое сообщение доставляем сразу из команды bubbletea.
@@ -269,7 +271,7 @@ func (b BuildModel) View(width, height int, focused bool) string {
 	var sb strings.Builder
 
 	// Заголовок: команда + индикатор выполнения / итог.
-	sb.WriteString(titleStyle.Render("Build — "+b.command))
+	sb.WriteString(titleStyle.Render("Build — " + b.command))
 	switch {
 	case b.running:
 		sb.WriteString("  " + runningLineStyle.Render("● выполняется…"))
@@ -310,7 +312,7 @@ func (b BuildModel) View(width, height int, focused bool) string {
 
 	// Итог: ошибка завершения.
 	if !b.running && b.exitErr != nil {
-		sb.WriteString(failLineStyle.Render("  ✗ "+b.exitErr.Error()))
+		sb.WriteString(failLineStyle.Render("  ✗ " + b.exitErr.Error()))
 	}
 
 	// Подсказка управления после завершения.

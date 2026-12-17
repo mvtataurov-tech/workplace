@@ -65,20 +65,20 @@ func joinMessageContents(messages []llm.Message) string {
 // =====================================================================
 
 func TestContextBuilderForStory(t *testing.T) {
-    builder := NewContextBuilder(newStoryStore())
+	builder := NewContextBuilder(newStoryStore())
 
-    messages, err := builder.BuildForStory("story_001")
-    require.NoError(t, err)
-    assert.NotEmpty(t, messages)
+	messages, err := builder.BuildForStory("story_001")
+	require.NoError(t, err)
+	assert.NotEmpty(t, messages)
 
-    // Первое сообщение — системный промпт.
-    assert.Equal(t, "system", messages[0].Role)
+	// Первое сообщение — системный промпт.
+	assert.Equal(t, "system", messages[0].Role)
 
-    // В контексте есть история, требования и архитектура.
-    all := joinMessageContents(messages)
-    assert.Contains(t, all, "входить по логину и паролю")
-    assert.Contains(t, all, "Требования")
-    assert.Contains(t, all, "Архитектура")
+	// В контексте есть история, требования и архитектура.
+	all := joinMessageContents(messages)
+	assert.Contains(t, all, "входить по логину и паролю")
+	assert.Contains(t, all, "Требования")
+	assert.Contains(t, all, "Архитектура")
 }
 
 func TestContextBuilderStoryNotFound(t *testing.T) {
@@ -136,7 +136,7 @@ func TestContextBuilderTokenLimit(t *testing.T) {
 	}
 
 	builder := NewContextBuilder(store)
-	builder.SetMaxTokens(400) // жёсткий лимит
+	builder.SetMaxTokens(250) // жёсткий лимит (истории и заголовкам остаётся мало места)
 
 	messages, err := builder.BuildForStory("story_001")
 	require.NoError(t, err)

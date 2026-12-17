@@ -18,25 +18,25 @@ import (
 // =====================================================================
 
 func TestArtifactSaveAndLoad(t *testing.T) {
-    store := NewFileStore(t.TempDir())
+	store := NewFileStore(t.TempDir())
 
-    artifact := &domain.Artifact{
-        ID:      "epic_001",
-        Type:    domain.Epic,
-        Title:   "Test Epic",
-        Content: "# Epic\nContent",
-        Status:  domain.Draft,
-    }
+	artifact := &domain.Artifact{
+		ID:      "epic_001",
+		Type:    domain.Epic,
+		Title:   "Test Epic",
+		Content: "# Epic\nContent",
+		Status:  domain.Draft,
+	}
 
-    err := store.Save(artifact)
-    assert.NoError(t, err)
+	err := store.Save(artifact)
+	assert.NoError(t, err)
 
-    loaded, err := store.Load("epic_001")
-    assert.NoError(t, err)
-    assert.Equal(t, artifact.Title, loaded.Title)
-    assert.Equal(t, artifact.Content, loaded.Content)
-    assert.Equal(t, artifact.Type, loaded.Type)
-    assert.Equal(t, artifact.Status, loaded.Status)
+	loaded, err := store.Load("epic_001")
+	assert.NoError(t, err)
+	assert.Equal(t, artifact.Title, loaded.Title)
+	assert.Equal(t, artifact.Content, loaded.Content)
+	assert.Equal(t, artifact.Type, loaded.Type)
+	assert.Equal(t, artifact.Status, loaded.Status)
 }
 
 // TestSaveCreatesMarkdownWithFrontMatter — файл сохраняется как Markdown
@@ -46,11 +46,11 @@ func TestSaveCreatesMarkdownWithFrontMatter(t *testing.T) {
 	store := NewFileStore(dir)
 
 	artifact := &domain.Artifact{
-		ID:      "epic_001",
-		Type:    domain.Epic,
-		Title:   "Система авторизации",
-		Content: "# Эпик\n\nОписание.",
-		Status:  domain.Draft,
+		ID:       "epic_001",
+		Type:     domain.Epic,
+		Title:    "Система авторизации",
+		Content:  "# Эпик\n\nОписание.",
+		Status:   domain.Draft,
 		Metadata: map[string]string{"author": "tataurov"},
 	}
 	require.NoError(t, store.Save(artifact))
@@ -74,7 +74,7 @@ func TestSaveCreatesMarkdownWithFrontMatter(t *testing.T) {
 // =====================================================================
 
 func TestYAMLFrontMatterParsing(t *testing.T) {
-    raw := []byte(`---
+	raw := []byte(`---
 id: epic_001
 type: epic
 status: review
@@ -88,22 +88,22 @@ version: "2"
 Описание эпика.
 `)
 
-    a, err := ParseArtifact(raw)
-    require.NoError(t, err)
+	a, err := ParseArtifact(raw)
+	require.NoError(t, err)
 
-    // Известные поля заполняют структуру...
-    assert.Equal(t, "epic_001", a.ID)
-    assert.Equal(t, domain.Epic, a.Type)
-    assert.Equal(t, domain.Review, a.Status)
-    assert.Equal(t, "Система авторизации", a.Title)
+	// Известные поля заполняют структуру...
+	assert.Equal(t, "epic_001", a.ID)
+	assert.Equal(t, domain.Epic, a.Type)
+	assert.Equal(t, domain.Review, a.Status)
+	assert.Equal(t, "Система авторизации", a.Title)
 
-    // ...неизвестные попадают в Metadata.
-    assert.Equal(t, "tataurov", a.Metadata["author"])
-    assert.Equal(t, "2", a.Metadata["version"])
+	// ...неизвестные попадают в Metadata.
+	assert.Equal(t, "tataurov", a.Metadata["author"])
+	assert.Equal(t, "2", a.Metadata["version"])
 
-    // Тело — Markdown после front-matter.
-    assert.Contains(t, a.Content, "# Эпик")
-    assert.Contains(t, a.Content, "Описание эпика.")
+	// Тело — Markdown после front-matter.
+	assert.Contains(t, a.Content, "# Эпик")
+	assert.Contains(t, a.Content, "Описание эпика.")
 }
 
 func TestParseArtifactErrors(t *testing.T) {

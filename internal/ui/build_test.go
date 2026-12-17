@@ -62,12 +62,12 @@ func drainBuild(t *testing.T, b *BuildModel, first tea.Msg) {
 	t.Helper()
 	msg := first
 	for i := 0; i < 100; i++ {
-		if _, ok := msg.(buildDoneMsg); ok {
-			return
-		}
 		// Update возвращает значение BuildModel — присваиваем через указатель.
 		updated, next := b.Update(msg)
 		*b = updated
+		if _, ok := msg.(buildDoneMsg); ok {
+			return // завершение тоже применено к модели (Running → false)
+		}
 		require.NotNil(t, next, "ожидалось следующее сообщение")
 		msg = next()
 	}
@@ -94,7 +94,8 @@ func TestBuildModelStreamsLines(t *testing.T) {
 	for _, l := range b.lines {
 		texts = append(texts, l.text)
 	}
-	assert.Equal(t, []string{"line1", "line2", "warn"}, texts)
+	// stdout и stderr идут независимыми каналами — порядок между ними не гарантирован.
+	assert.ElementsMatch(t, []string{"line1", "line2", "warn"}, texts)
 }
 
 // TestBuildModelStartError — ошибка запуска (процесс не стартовал)

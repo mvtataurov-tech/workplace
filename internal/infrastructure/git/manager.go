@@ -23,9 +23,9 @@ var (
 
 // GitManager — реализация GitProvider через git CLI (os/exec).
 type GitManager struct {
-	path   string            // директория репозитория
-	bin    string            // имя/путь бинарника git (поле открыто для тестов)
-	logger func(cmd string)  // хук логирования команд (опционально)
+	path   string           // директория репозитория
+	bin    string           // имя/путь бинарника git (поле открыто для тестов)
+	logger func(cmd string) // хук логирования команд (опционально)
 }
 
 // Проверка реализации интерфейса на этапе компиляции.

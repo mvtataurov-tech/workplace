@@ -34,10 +34,10 @@ var AllStatuses = []Status{Draft, Review, Approved}
 // Artifact — единица знания проекта: артефакт одного из этапов,
 // хранящийся как Markdown-файл с YAML front-matter.
 type Artifact struct {
-	ID     string            // уникальный идентификатор (например, epic_001)
-	Type   ArtifactType      // тип артефакта
-	Title  string            // заголовок
-	Status Status            // текущий статус
+	ID     string       // уникальный идентификатор (например, epic_001)
+	Type   ArtifactType // тип артефакта
+	Title  string       // заголовок
+	Status Status       // текущий статус
 
 	// Metadata — произвольные дополнительные поля
 	// (author, version, links и т.п.).

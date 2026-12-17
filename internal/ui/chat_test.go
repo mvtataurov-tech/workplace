@@ -46,16 +46,16 @@ func (m *mockLLMClient) Stream(ctx context.Context, messages []llm.Message, opts
 
 // TestChatMessageSending — сообщение пользователя добавляется в историю.
 func TestChatMessageSending(t *testing.T) {
-    chat := NewChatPanel(&mockLLMClient{})
+	chat := NewChatPanel(&mockLLMClient{})
 
-    cmd := chat.SendMessage("Hello")
+	cmd := chat.SendMessage("Hello")
 
-    assert.Equal(t, 1, len(chat.messages))
-    assert.Equal(t, "user", chat.messages[0].Role)
-    assert.Equal(t, "Hello", chat.messages[0].Content)
-    assert.True(t, chat.loading)   // запрос к LLM запущен
-    assert.NotNil(t, cmd)          // команда стрима возвращена
-    assert.Empty(t, chat.input)    // поле ввода очищено
+	assert.Equal(t, 1, len(chat.messages))
+	assert.Equal(t, "user", chat.messages[0].Role)
+	assert.Equal(t, "Hello", chat.messages[0].Content)
+	assert.True(t, chat.loading) // запрос к LLM запущен
+	assert.NotNil(t, cmd)        // команда стрима возвращена
+	assert.Empty(t, chat.input)  // поле ввода очищено
 }
 
 // TestChatLLMResponse — ответ LLM добавляется в историю сообщений.
