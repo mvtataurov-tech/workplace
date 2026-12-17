@@ -15,9 +15,9 @@ import (
 
 // mockStore — мок хранилища артефактов: записывает вызовы UpdateStatus.
 type mockStore struct {
-	artifacts        map[domain.Stage][]*domain.Artifact // что возвращает ListByStage
-	updatedIDs       []string                            // журнал UpdateStatus: ID
-	updatedStatuses  []domain.Status                     // журнал UpdateStatus: статусы
+	artifacts       map[domain.Stage][]*domain.Artifact // что возвращает ListByStage
+	updatedIDs      []string                            // журнал UpdateStatus: ID
+	updatedStatuses []domain.Status                     // журнал UpdateStatus: статусы
 }
 
 func (m *mockStore) ListByStage(stage domain.Stage) ([]*domain.Artifact, error) {
@@ -112,8 +112,9 @@ func TestReviewDoesNotAdvanceStage(t *testing.T) {
 	// Review — не Approved: этап не продвигается и коммита нет.
 	require.NoError(t, manager.Transition(domain.Epic, domain.Review))
 
-	assert.Equal(t, domain.StageDraft, manager.GetStageStatus(domain.Epic)[:0]+"review")[:0] // no-op guard
-	_ = g
+	assert.Equal(t, domain.Review, manager.GetStageStatus(domain.Epic))
+	assert.Equal(t, domain.StageEpic, manager.GetCurrentStage()) // всё ещё Epic
+	assert.Empty(t, g.commits)                                    // коммита нет
 }
 
 func TestApproveAllStagesSequentially(t *testing.T) {
