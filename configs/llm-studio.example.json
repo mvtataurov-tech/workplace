@@ -2,5 +2,6 @@
   "endpoint": "http://localhost:1234/v1",
   "apiKey": "lm-studio",
   "model": "local-model",
-  "timeoutSeconds": 120
+  "timeoutSeconds": 300,
+  "maxTokens": 4096
 }

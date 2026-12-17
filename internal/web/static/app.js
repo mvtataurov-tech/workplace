@@ -7,7 +7,7 @@ const els = {
   model: $('model'), messages: $('messages'), empty: $('empty'),
   progress: $('progress'), status: $('status'), bar: $('bar'), barFill: $('bar-fill'), barText: $('bar-text'),
   notice: $('notice'), composer: $('composer'), input: $('input'),
-  send: $('send-btn'), stop: $('stop-btn'), retry: $('retry-btn'),
+  send: $('send-btn'), stop: $('stop-btn'), retry: $('retry-btn'), cont: $('continue-btn'),
   clear: $('clear-btn'), themeSeg: $('theme-seg'), settingsBtn: $('settings-btn'),
 };
 
@@ -69,13 +69,69 @@ function addMessage(role, text, cls) {
   const who = document.createElement('span');
   who.className = 'who';
   who.textContent = role === 'user' ? 'Вы' : 'AI';
-  const body = document.createElement('span');
+  const body = document.createElement('div');
   body.className = 'body';
-  body.textContent = text; // только textContent: ответ модели не исполняется как HTML
   box.append(who, body);
+
+  const bubble = { box, body, raw: '', md: role === 'assistant', think: null, frame: 0 };
+  if (bubble.md) {
+    body.classList.add('md'); // ответ модели отрисовывается как Markdown (без HTML)
+    if (!(cls || '').includes('cmd')) {
+      who.append(copyButton(() => bubble.raw)); // копирует исходный текст ответа целиком
+    }
+  }
   els.messages.append(box);
+  setBubbleText(bubble, text);
   scrollDown();
-  return { box, body };
+  return bubble;
+}
+
+// setBubbleText задаёт текст пузыря; Markdown перерисовывается не чаще
+// одного раза за кадр — при стриминге это дёшево.
+function setBubbleText(bubble, text) {
+  bubble.raw = text;
+  if (!bubble.md) { bubble.body.textContent = text; return; }
+  if (bubble.frame) return;
+  bubble.frame = requestAnimationFrame(() => {
+    bubble.frame = 0;
+    renderMarkdown(bubble.raw, bubble.body);
+    scrollDown();
+  });
+}
+
+function appendBubbleText(bubble, text) { setBubbleText(bubble, bubble.raw + text); }
+
+// Блок рассуждений модели: сворачиваемый, не входит в ответ и историю.
+function thinkBlock(bubble) {
+  if (!bubble.think) {
+    const d = document.createElement('details');
+    d.className = 'think';
+    d.open = true; // пока модель только рассуждает — показываем ход мыслей
+    const sum = document.createElement('summary');
+    const pre = document.createElement('div');
+    pre.className = 'think-body';
+    d.append(sum, pre);
+    sum.addEventListener('click', () => { bubble.thinkTouched = true; });
+    bubble.box.insertBefore(d, bubble.body);
+    bubble.think = { d, sum, pre, chars: 0 };
+  }
+  return bubble.think;
+}
+
+function addReasoning(bubble, text) {
+  const t = thinkBlock(bubble);
+  t.pre.textContent += text;
+  t.chars += text.length;
+  t.sum.textContent = `Рассуждения (${t.chars} симв.) — идут…`;
+  t.pre.scrollTop = t.pre.scrollHeight;
+}
+
+// Начался ответ или поток закончился: сворачиваем рассуждения.
+function closeReasoning(bubble) {
+  const t = bubble.think;
+  if (!t) return;
+  t.sum.textContent = `Рассуждения (${t.chars} симв.)`;
+  if (!bubble.thinkTouched) t.d.open = false;
 }
 
 function scrollDown() {
@@ -87,7 +143,7 @@ function scrollDown() {
 
 // state: waiting | generating | done | cancelled | failed
 const stream = {
-  active: false, state: 'idle', tokens: 0, exact: false, max: 0,
+  active: false, state: 'idle', tokens: 0, exact: false, max: 0, reasoning: 0,
   started: 0, firstToken: 0, finished: 0, controller: null, bubble: null, timer: null,
   notice: '', // статус клиента LLM: повтор, лимит, обрезка контекста, кэш
 };
@@ -104,6 +160,9 @@ function statusText(now) {
   const sp = speed(now);
   switch (stream.state) {
     case 'waiting':
+      if (stream.reasoning > 0) {
+        return SPINNER[Math.floor(elapsed / 100) % SPINNER.length] + ` Рассуждаю… (${stream.reasoning} симв., ${formatSeconds(elapsed)})`;
+      }
       return SPINNER[Math.floor(elapsed / 100) % SPINNER.length] + ' Думаю… (' + formatSeconds(elapsed) + ')';
     case 'generating':
       return sp > 0
@@ -160,6 +219,7 @@ function setBusy(busy) {
   els.settingsBtn.disabled = busy;
   if (busy) {
     els.retry.hidden = true;
+    els.cont.hidden = true;
     if (!stream.timer) stream.timer = setInterval(renderProgress, 200); // секундомер и скорость между токенами
   } else if (stream.timer) {
     clearInterval(stream.timer);
@@ -215,7 +275,7 @@ async function startChat(payload, userText) {
   else addMessage('user', userText, isCmd ? 'cmd' : '');
 
   Object.assign(stream, {
-    state: 'waiting', tokens: 0, exact: false, started: Date.now(), firstToken: 0, finished: 0, notice: '',
+    state: 'waiting', tokens: 0, reasoning: 0, exact: false, started: Date.now(), firstToken: 0, finished: 0, notice: '',
     controller: new AbortController(),
   });
   stream.max = Number(els.model.dataset.max || 0);
@@ -224,6 +284,7 @@ async function startChat(payload, userText) {
   renderProgress();
 
   let outcome = 'done';
+  let truncated = false; // finish_reason=length: ответ обрезан лимитом токенов
   try {
     const resp = await fetch('/api/chat', {
       method: 'POST',
@@ -240,11 +301,16 @@ async function startChat(payload, userText) {
       if (event === 'start') {
         stream.max = data.maxTokens || 0;
       } else if (event === 'token') {
-        stream.bubble.body.textContent += data.t;
+        if (!stream.firstToken) closeReasoning(stream.bubble);
+        appendBubbleText(stream.bubble, data.t);
         if (!stream.firstToken) stream.firstToken = Date.now();
         stream.state = 'generating';
         if (!stream.exact) stream.tokens++; // один фрагмент ≈ один токен
         scrollDown();
+        renderProgress();
+      } else if (event === 'reasoning') {
+        stream.reasoning += data.t.length;
+        addReasoning(stream.bubble, data.t);
         renderProgress();
       } else if (event === 'status') {
         stream.notice = data.message || '';
@@ -255,10 +321,11 @@ async function startChat(payload, userText) {
       } else if (event === 'done') {
         stream.tokens = data.tokens;
         outcome = 'done';
+        truncated = data.finish === 'length';
       } else if (event === 'error') {
         stream.tokens = data.tokens;
         stream.bubble.box.classList.add('error');
-        stream.bubble.body.textContent += (stream.bubble.body.textContent ? '\n' : '') + '⚠ Стриминг прерван: ' + data.message;
+        appendBubbleText(stream.bubble, (stream.bubble.raw ? '\n' : '') + (stream.bubble.raw ? '⚠ Стриминг прерван: ' : '⚠ Ошибка: ') + data.message);
         outcome = 'failed';
       }
     }
@@ -268,11 +335,14 @@ async function startChat(payload, userText) {
     } else {
       outcome = 'failed';
       stream.bubble.box.classList.add('error');
-      stream.bubble.body.textContent += (stream.bubble.body.textContent ? '\n' : '') + '⚠ Ошибка: ' + err.message;
+      appendBubbleText(stream.bubble, (stream.bubble.raw ? '\n' : '') + '⚠ Ошибка: ' + err.message);
     }
   }
-  if (!stream.bubble.body.textContent) stream.bubble.box.remove();
+  closeReasoning(stream.bubble);
+  if (!stream.bubble.raw && !stream.bubble.think) stream.bubble.box.remove();
   finish(outcome);
+  els.cont.hidden = !(outcome === 'done' && truncated);
+  if (outcome === 'done' && truncated) showNotice('Ответ обрезан лимитом токенов. Нажмите «Продолжить» или увеличьте лимит в настройках.');
 }
 
 // Повтор: убираем из ленты частичный ответ после последнего вопроса
@@ -295,6 +365,7 @@ function send() {
   const text = els.input.value.trim();
   if (!text || stream.active) return;
   els.input.value = '';
+  autosize();
   startChat({ message: text, retry: false }, text);
 }
 
@@ -308,6 +379,25 @@ els.input.addEventListener('keydown', (e) => {
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && stream.active) stop(); });
 els.stop.addEventListener('click', stop);
+els.cont.addEventListener('click', () => {
+  if (stream.active) return;
+  const text = 'Продолжи ответ с того места, где он оборвался.';
+  startChat({ message: text, retry: false }, text);
+});
+
+// Поле ввода растёт вместе с текстом (до 200 px).
+function autosize() {
+  els.input.style.height = 'auto';
+  els.input.style.height = Math.min(els.input.scrollHeight + 2, 200) + 'px';
+}
+els.input.addEventListener('input', autosize);
+
+// Подсказки команд: подставляют и отправляют серверную команду.
+document.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => {
+  if (stream.active) return;
+  els.input.value = b.dataset.cmd;
+  send();
+}));
 els.retry.addEventListener('click', () => { const t = lastUserText(); if (t) startChat({ retry: true }, t); });
 els.clear.addEventListener('click', async () => {
   try {
@@ -316,6 +406,7 @@ els.clear.addEventListener('click', async () => {
     els.empty.hidden = false;
     stream.state = 'idle';
     els.retry.hidden = true;
+    els.cont.hidden = true;
     renderProgress();
     showNotice('');
   } catch (err) { showNotice(err.message); }
@@ -334,6 +425,30 @@ function settingsMsg(text, ok) {
   msg.classList.toggle('ok', !!ok);
   msg.hidden = !text;
 }
+
+// Список моделей сервера (GET /v1/models) для выпадающего списка поля «Модель».
+async function loadModels(silent) {
+  const btn = $('models-btn');
+  btn.disabled = true;
+  if (!silent) settingsMsg('Запрашиваю список моделей…', true);
+  try {
+    const r = await api('POST', '/api/models', collectSettings());
+    if (!r.ok) throw new Error(r.error);
+    const list = $('models-list');
+    list.textContent = '';
+    for (const id of r.models) {
+      const o = document.createElement('option');
+      o.value = id;
+      list.append(o);
+    }
+    if (!silent) settingsMsg(r.models.length ? `Найдено моделей: ${r.models.length}. Выберите из списка в поле «Модель».` : 'Сервер не вернул ни одной модели', r.models.length > 0);
+  } catch (err) {
+    if (!silent) settingsMsg('Не удалось получить список моделей: ' + err.message);
+  } finally {
+    btn.disabled = form.elements.model.disabled;
+  }
+}
+$('models-btn').addEventListener('click', () => loadModels(false));
 
 function fillSettings(s) {
   const f = form.elements;
@@ -361,6 +476,7 @@ function fillSettings(s) {
   const note = $('env-note');
   note.hidden = parts.length === 0;
   note.textContent = parts.join(' ');
+  $('models-btn').disabled = locked.includes('model');
 }
 
 function collectSettings() {
@@ -382,6 +498,7 @@ els.settingsBtn.addEventListener('click', async () => {
   try {
     fillSettings(await api('GET', '/api/settings'));
     dlg.showModal();
+    if (!form.elements.model.disabled) loadModels(true);
   } catch (err) { showNotice(err.message); }
 });
 $('settings-cancel').addEventListener('click', () => dlg.close());

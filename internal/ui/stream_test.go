@@ -397,3 +397,36 @@ func TestAppViewShowsProgressBar(t *testing.T) {
 	assert.Contains(t, view, "[Стриминг]")
 	assert.Contains(t, view, "/1000 токенов")
 }
+
+func TestStatusLineReasoning(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	p := StreamProgress{State: StreamWaiting, Started: t0, ReasoningRunes: 120}
+	assert.Contains(t, p.StatusLine(t0.Add(2*time.Second)), "Рассуждаю… (120 симв.")
+	p.ReasoningRunes = 0
+	assert.Contains(t, p.StatusLine(t0.Add(2*time.Second)), "Думаю…")
+}
+
+func TestChatReasoningCountedButNotShown(t *testing.T) {
+	chat := NewChatPanel(&mockLLMClient{chunks: []llm.StreamChunk{
+		{Reasoning: "думаю"}, {Reasoning: " долго"}, {Content: "Ответ"}, {Done: true, FinishReason: "stop"},
+	}})
+	cmd := chat.SendMessage("hi")
+	_, cmd = chat.Update(cmd()) // первый фрагмент рассуждений
+	assert.Equal(t, 5, chat.Progress().ReasoningRunes)
+	assert.Equal(t, StreamWaiting, chat.Progress().State, "пока идут рассуждения — ответа ещё нет")
+	runAll(t, &chat, cmd)
+
+	msgs := chat.messages
+	assert.Equal(t, "Ответ", msgs[len(msgs)-1].Content, "рассуждения не попадают в чат")
+	assert.Equal(t, 1, chat.TokenCount())
+}
+
+func TestChatLimitExhaustedShowsError(t *testing.T) {
+	chat := NewChatPanel(&mockLLMClient{chunks: []llm.StreamChunk{
+		{Reasoning: "думаю"}, {Done: true, FinishReason: "length", Err: llm.ErrLimitExhausted},
+	}})
+	runAll(t, &chat, chat.SendMessage("hi"))
+	msgs := chat.messages
+	assert.Contains(t, msgs[len(msgs)-1].Content, "лимит токенов исчерпан")
+	assert.Equal(t, StreamFailed, chat.Progress().State)
+}

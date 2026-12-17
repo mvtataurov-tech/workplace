@@ -98,6 +98,7 @@ func New(opts Options) (*Server, error) {
 	s.route("GET", "/api/settings", s.handleGetSettings)
 	s.route("PUT", "/api/settings", s.handlePutSettings)
 	s.route("POST", "/api/settings/test", s.handleTestSettings)
+	s.route("POST", "/api/models", s.handleModels)
 	return s, nil
 }
 

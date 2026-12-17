@@ -100,6 +100,8 @@ func (c Config) WithDefaults() Config {
 	if c.Timeout <= 0 {
 		if c.TimeoutSeconds > 0 {
 			c.Timeout = time.Duration(c.TimeoutSeconds) * time.Second
+		} else if IsLocalEndpoint(c.Endpoint) {
+			c.Timeout = DefaultLocalTimeout
 		} else {
 			c.Timeout = DefaultTimeout
 		}

@@ -146,8 +146,14 @@ func (c *LLMClient) Chat(ctx context.Context, messages []Message, opts ChatOptio
 		return nil, fmt.Errorf("chat: API вернул пустой список choices")
 	}
 
+	content, inline := SplitReasoning(resp.Choices[0].Message.Content)
+	reasoning := resp.Choices[0].Message.ReasoningContent
+	if reasoning == "" {
+		reasoning = inline
+	}
 	out := &Response{
-		Content:          resp.Choices[0].Message.Content,
+		Content:          content,
+		Reasoning:        reasoning,
 		Model:            resp.Model,
 		PromptTokens:     resp.Usage.PromptTokens,
 		CompletionTokens: resp.Usage.CompletionTokens,
@@ -155,6 +161,9 @@ func (c *LLMClient) Chat(ctx context.Context, messages []Message, opts ChatOptio
 	}
 	if out.Model == "" {
 		out.Model = run.Model
+	}
+	if strings.TrimSpace(out.Content) == "" && out.FinishReason == "length" {
+		return nil, limitExhaustedError(reasoning != "")
 	}
 	// Ответ, оборванный по длине, не кэшируем: он неполный.
 	if out.FinishReason != "length" && run.cacheable() {
@@ -252,6 +261,8 @@ func (c *LLMClient) pumpStream(ctx context.Context, stream *openai.ChatCompletio
 	var full strings.Builder
 	var lastUsage *Usage
 	finishReason := ""
+	var split thinkSplitter
+	sawReasoning := false
 
 	// send доставляет фрагмент потребителю, но не зависает, если тот
 	// отменил ctx и перестал читать.
@@ -283,10 +294,22 @@ func (c *LLMClient) pumpStream(ctx context.Context, stream *openai.ChatCompletio
 		switch {
 		case errors.Is(err, io.EOF):
 			// Поток успешно завершён: ответ целиком можно кэшировать.
+			if tail, r := split.Flush(); tail != "" || r != "" {
+				sawReasoning = sawReasoning || r != ""
+				full.WriteString(tail)
+				if !send(StreamChunk{Content: tail, Reasoning: r}) {
+					finish(StreamChunk{Done: true, Err: wrapError("stream", ctx.Err())})
+					return
+				}
+			}
 			if onComplete != nil && ctx.Err() == nil && full.Len() > 0 {
 				onComplete(full.String(), lastUsage, finishReason)
 			}
-			finish(StreamChunk{Done: true})
+			end := StreamChunk{Done: true, FinishReason: finishReason}
+			if strings.TrimSpace(full.String()) == "" && finishReason == "length" {
+				end.Err = limitExhaustedError(sawReasoning)
+			}
+			finish(end)
 			return
 		case err != nil:
 			// Ошибка чтения потока (сеть, API, отмена, обрыв).
@@ -309,11 +332,17 @@ func (c *LLMClient) pumpStream(ctx context.Context, stream *openai.ChatCompletio
 		if len(part.Choices) > 0 && part.Choices[0].FinishReason != "" {
 			finishReason = string(part.Choices[0].FinishReason)
 		}
-		if len(part.Choices) > 0 && part.Choices[0].Delta.Content != "" {
-			full.WriteString(part.Choices[0].Delta.Content)
-			if !send(StreamChunk{Content: part.Choices[0].Delta.Content}) {
-				finish(StreamChunk{Done: true, Err: wrapError("stream", ctx.Err())})
-				return
+		if len(part.Choices) > 0 {
+			delta := part.Choices[0].Delta
+			content, inline := split.Feed(delta.Content)
+			reasoning := delta.ReasoningContent + inline
+			if content != "" || reasoning != "" {
+				sawReasoning = sawReasoning || reasoning != ""
+				full.WriteString(content)
+				if !send(StreamChunk{Content: content, Reasoning: reasoning}) {
+					finish(StreamChunk{Done: true, Err: wrapError("stream", ctx.Err())})
+					return
+				}
 			}
 		}
 	}
@@ -328,7 +357,7 @@ func (c *LLMClient) cacheKey(messages []Message, opts ChatOptions) CacheKey {
 	key := CacheKey{
 		Messages:  messages,
 		Model:     req.Model,
-		MaxTokens: req.MaxTokens,
+		MaxTokens: max(req.MaxTokens, req.MaxCompletionTokens),
 		Endpoint:  c.config.Endpoint,
 	}
 	if opts.SystemPrompt != "" {
@@ -443,7 +472,7 @@ func runWithRetry[T any](ctx context.Context, c *LLMClient, op string, messages 
 
 			// Контекст слишком велик: обрезаем и повторяем без счёта попытки.
 			if info.ctxLength && truncations < maxTruncations {
-				budget := truncationBudget(info, msgs, req.MaxTokens)
+				budget := truncationBudget(info, msgs, max(req.MaxTokens, req.MaxCompletionTokens))
 				if cut, tokens, ok := truncateMessages(msgs, budget); ok {
 					truncations++
 					msgs = cut
@@ -544,11 +573,17 @@ func (c *LLMClient) buildRequest(messages []Message, opts ChatOptions) openai.Ch
 	case c.config.Temperature != nil:
 		req.Temperature = *c.config.Temperature
 	}
+	limit := 0
 	switch {
 	case opts.MaxTokens > 0:
-		req.MaxTokens = opts.MaxTokens
+		limit = opts.MaxTokens
 	case c.config.MaxTokens > 0:
-		req.MaxTokens = c.config.MaxTokens
+		limit = c.config.MaxTokens
+	}
+	if isOpenAIReasoningModel(model) {
+		req.MaxCompletionTokens = limit // o-серия не принимает max_tokens
+	} else {
+		req.MaxTokens = limit
 	}
 
 	return req
@@ -603,4 +638,10 @@ func wrapError(op string, err error) error {
 func isTimeout(err error) bool {
 	var ne net.Error
 	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// isOpenAIReasoningModel — модели o1/o3/o4 OpenAI: лимит ответа задаётся
+// параметром max_completion_tokens, а не max_tokens.
+func isOpenAIReasoningModel(model string) bool {
+	return strings.HasPrefix(model, "o1") || strings.HasPrefix(model, "o3") || strings.HasPrefix(model, "o4")
 }

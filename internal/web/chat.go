@@ -197,6 +197,12 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 				cachedSent = true
 				send("status", map[string]any{"kind": "cache_hit", "message": "ответ из кэша"})
 			}
+			if c.Reasoning != "" {
+				// Рассуждения только показываются; в историю модели они не попадают.
+				if !send("reasoning", map[string]string{"t": c.Reasoning}) {
+					return
+				}
+			}
 			if c.Content != "" {
 				reply.WriteString(c.Content)
 				if !exact {
@@ -207,7 +213,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if c.Done {
-				send("done", doneEvent(tokens, exact, started))
+				ev := doneEvent(tokens, exact, started)
+				ev["finish"] = c.FinishReason
+				send("done", ev)
 				return
 			}
 		}
