@@ -182,11 +182,15 @@ func (c *LLMClient) Stream(ctx context.Context, messages []Message, opts ChatOpt
 func (c *LLMClient) buildRequest(messages []Message, opts ChatOptions) openai.ChatCompletionRequest {
 	msgs := make([]openai.ChatCompletionMessage, 0, len(messages)+1)
 
-	// Системная инструкция добавляется первой, если задана.
-	if opts.SystemPrompt != "" {
+	// Системная инструкция добавляется первой, если задана (опции важнее конфига).
+	systemPrompt := opts.SystemPrompt
+	if systemPrompt == "" {
+		systemPrompt = c.config.SystemPrompt
+	}
+	if systemPrompt != "" {
 		msgs = append(msgs, openai.ChatCompletionMessage{
 			Role:    openai.ChatMessageRoleSystem,
-			Content: opts.SystemPrompt,
+			Content: systemPrompt,
 		})
 	}
 
@@ -208,8 +212,11 @@ func (c *LLMClient) buildRequest(messages []Message, opts ChatOptions) openai.Ch
 		Messages: msgs,
 	}
 
-	if opts.Temperature != nil {
+	switch {
+	case opts.Temperature != nil:
 		req.Temperature = *opts.Temperature
+	case c.config.Temperature != nil:
+		req.Temperature = *c.config.Temperature
 	}
 	switch {
 	case opts.MaxTokens > 0:

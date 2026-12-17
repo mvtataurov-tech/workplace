@@ -1,0 +1,241 @@
+// Package web — веб-интерфейс workplace: HTTP-сервер с чатом (стриминг
+// ответов LLM по SSE) и редактором настроек. Интерфейс — статические файлы,
+// встроенные в бинарник; зависимостей от TUI-пакета нет.
+package web
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
+)
+
+//go:embed static
+var staticFiles embed.FS
+
+// maxBodyBytes — максимальный размер тела запроса.
+const maxBodyBytes = 1 << 20
+
+// ProviderFactory создаёт LLM-провайдер по настройкам. Используется при
+// старте и при каждом сохранении настроек; в тестах подменяется моком.
+type ProviderFactory func(llm.Config) llm.LLMProvider
+
+// Options — параметры сервера.
+type Options struct {
+	// ConfigPath — JSON-файл настроек LLM (редактируется через интерфейс).
+	ConfigPath string
+	// HistoryPath — файл, в котором история чата переживает перезапуск
+	// (пусто — история только в памяти).
+	HistoryPath string
+	// NewProvider — фабрика провайдера; по умолчанию llm.NewLLMClient.
+	NewProvider ProviderFactory
+	// AllowAnyHost отключает проверку заголовка Host (нужна при публикации
+	// не на loopback). По умолчанию принимаются только localhost-адреса.
+	AllowAnyHost bool
+}
+
+// Server — HTTP-обработчик веб-интерфейса.
+type Server struct {
+	opts Options
+	mux  *http.ServeMux
+
+	routes map[string]map[string]http.HandlerFunc // путь → метод → обработчик
+
+	mu       sync.Mutex // защищает поля ниже
+	cfg      llm.Config // действующие настройки (файл + окружение)
+	provider llm.LLMProvider
+	history  []llm.Message
+	busy     bool // идёт стриминг (одновременно — один)
+}
+
+// New создаёт сервер: читает настройки (отсутствие файла — не ошибка).
+func New(opts Options) (*Server, error) {
+	if opts.NewProvider == nil {
+		opts.NewProvider = func(c llm.Config) llm.LLMProvider { return llm.NewLLMClient(c) }
+	}
+	cfg, err := llm.LoadConfigOptional(opts.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
+
+	s := &Server{
+		opts: opts, mux: http.NewServeMux(), cfg: cfg, provider: opts.NewProvider(cfg),
+		history: loadHistory(opts.HistoryPath),
+	}
+
+	static, err := fs.Sub(staticFiles, "static")
+	if err != nil {
+		return nil, err
+	}
+	s.mux.Handle("/", http.FileServer(http.FS(static)))
+	s.route("GET", "/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	s.route("GET", "/api/state", s.handleState)
+	s.route("POST", "/api/chat", s.handleChat)
+	s.route("POST", "/api/chat/clear", s.handleClear)
+	s.route("GET", "/api/settings", s.handleGetSettings)
+	s.route("PUT", "/api/settings", s.handlePutSettings)
+	s.route("POST", "/api/settings/test", s.handleTestSettings)
+	return s, nil
+}
+
+// route регистрирует обработчик для метода и пути (несколько методов на один
+// путь допустимы). Шаблоны вида «GET /path» не используем: go.mod объявляет
+// go 1.21, где они не работают.
+func (s *Server) route(method, path string, h http.HandlerFunc) {
+	if s.routes == nil {
+		s.routes = map[string]map[string]http.HandlerFunc{}
+	}
+	if s.routes[path] == nil {
+		s.routes[path] = map[string]http.HandlerFunc{}
+		s.mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			handlers := s.routes[path]
+			if h, ok := handlers[r.Method]; ok {
+				h(w, r)
+				return
+			}
+			allow := make([]string, 0, len(handlers))
+			for m := range handlers {
+				allow = append(allow, m)
+			}
+			sort.Strings(allow)
+			w.Header().Set("Allow", strings.Join(allow, ", "))
+			writeError(w, http.StatusMethodNotAllowed, "метод не поддерживается")
+		})
+	}
+	s.routes[path][method] = h
+}
+
+// ServeHTTP реализует http.Handler: защитные проверки и маршрутизация.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
+
+	// Защита от DNS rebinding: сервер на loopback отвечает только на
+	// localhost-имена.
+	if !s.opts.AllowAnyHost && !isLoopbackHost(r.Host) {
+		http.Error(w, "forbidden host", http.StatusForbidden)
+		return
+	}
+
+	// Изменяющие запросы: только JSON и только с того же origin (CSRF).
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if origin := r.Header.Get("Origin"); origin != "" {
+			u, err := url.Parse(origin)
+			if err != nil || u.Host != r.Host {
+				http.Error(w, "forbidden origin", http.StatusForbidden)
+				return
+			}
+		}
+		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+			http.Error(w, "content-type must be application/json", http.StatusUnsupportedMediaType)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	}
+
+	s.mux.ServeHTTP(w, r)
+}
+
+// isLoopbackHost — host[:port] указывает на localhost / 127.0.0.0/8 / ::1.
+func isLoopbackHost(hostport string) bool {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// IsLoopbackAddr сообщает, что адрес прослушивания (host:port) — loopback.
+func IsLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return false // «:8080» слушает все интерфейсы
+	}
+	return isLoopbackHost(host)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// decodeJSON читает тело запроса; ошибка уже отправлена клиенту.
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeError(w, http.StatusRequestEntityTooLarge, "слишком большой запрос")
+		} else {
+			writeError(w, http.StatusBadRequest, "некорректный JSON: "+err.Error())
+		}
+		return false
+	}
+	return true
+}
+
+type messageDTO struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// handleState — состояние для первой отрисовки: история, модель, лимиты.
+func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	hist := make([]messageDTO, 0, len(s.history))
+	for _, m := range s.history {
+		hist = append(hist, messageDTO{Role: m.Role, Content: m.Content})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"model":     s.cfg.Model,
+		"maxTokens": s.cfg.MaxTokens,
+		"busy":      s.busy,
+		"history":   hist,
+	})
+}
+
+// handleClear очищает историю (во время стриминга нельзя).
+func (s *Server) handleClear(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.busy {
+		writeError(w, http.StatusConflict, "идёт ответ AI")
+		return
+	}
+	s.history = nil
+	s.persistLocked()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// withTimeout — вспомогательный контекст для коротких запросов.
+func withTimeout(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, testTimeout)
+}

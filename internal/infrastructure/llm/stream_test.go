@@ -193,3 +193,83 @@ func TestConfigMaxTokens(t *testing.T) {
 		assert.Error(t, err, bad)
 	}
 }
+
+func TestConfigValidate(t *testing.T) {
+	hot := float32(3)
+	ok := float32(0.7)
+	assert.NoError(t, Config{Endpoint: "http://localhost:1234/v1", Temperature: &ok}.Validate())
+	assert.NoError(t, Config{}.Validate(), "пустой конфиг — значения по умолчанию")
+	assert.Error(t, Config{Endpoint: "localhost:1234"}.Validate())
+	assert.Error(t, Config{Endpoint: "ftp://h/v1"}.Validate())
+	assert.Error(t, Config{MaxTokens: -1}.Validate())
+	assert.Error(t, Config{TimeoutSeconds: 4000}.Validate())
+	assert.Error(t, Config{Temperature: &hot}.Validate())
+}
+
+func TestSaveAndReadFileConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "llm.json")
+
+	missing, err := ReadFileConfig(path)
+	require.NoError(t, err)
+	assert.Equal(t, Config{}, missing)
+
+	temp := float32(0.3)
+	in := Config{Endpoint: "http://h/v1", APIKey: "secret", Model: "m", MaxTokens: 10,
+		TimeoutSeconds: 20, StreamUsage: true, SystemPrompt: "sys", Temperature: &temp}
+	require.NoError(t, SaveConfig(path, in))
+
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+	out, err := ReadFileConfig(path)
+	require.NoError(t, err)
+	assert.Equal(t, in, out)
+
+	loaded, err := LoadConfig(path)
+	require.NoError(t, err)
+	assert.Equal(t, 20*time.Second, loaded.Timeout)
+	assert.True(t, loaded.StreamUsage)
+	assert.Equal(t, "sys", loaded.SystemPrompt)
+
+	assert.Error(t, SaveConfig(path, Config{MaxTokens: -5}), "невалидное не сохраняется")
+	assert.Error(t, SaveConfig("", in))
+}
+
+func TestLoadConfigOptionalMissingFile(t *testing.T) {
+	t.Setenv(EnvModel, "")
+	cfg, err := LoadConfigOptional(filepath.Join(t.TempDir(), "none.json"))
+	require.NoError(t, err)
+	assert.Equal(t, DefaultModel, cfg.Model)
+}
+
+func TestEnvOverridesAndStreamUsageEnv(t *testing.T) {
+	for _, k := range []string{EnvEndpoint, EnvAPIKey, EnvModel, EnvMaxTokens, EnvStreamUsage} {
+		t.Setenv(k, "")
+	}
+	assert.Empty(t, EnvOverrides())
+
+	t.Setenv(EnvModel, "x")
+	t.Setenv(EnvStreamUsage, "true")
+	assert.Equal(t, []string{"model", "streamUsage"}, EnvOverrides())
+
+	cfg, err := LoadConfig("")
+	require.NoError(t, err)
+	assert.True(t, cfg.StreamUsage)
+}
+
+func TestBuildRequestSystemPromptAndTemperatureFallback(t *testing.T) {
+	temp := float32(0.2)
+	c := NewLLMClient(Config{Endpoint: "http://x/v1", APIKey: "k", Model: "m", SystemPrompt: "cfg-sys", Temperature: &temp})
+	msgs := []Message{{Role: "user", Content: "hi"}}
+
+	req := c.buildRequest(msgs, ChatOptions{})
+	require.Len(t, req.Messages, 2)
+	assert.Equal(t, "cfg-sys", req.Messages[0].Content)
+	assert.InDelta(t, 0.2, req.Temperature, 0.001)
+
+	over := float32(1.5)
+	req = c.buildRequest(msgs, ChatOptions{SystemPrompt: "opt-sys", Temperature: &over})
+	assert.Equal(t, "opt-sys", req.Messages[0].Content)
+	assert.InDelta(t, 1.5, req.Temperature, 0.001)
+}

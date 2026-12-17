@@ -3,7 +3,10 @@ package llm
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +20,10 @@ const (
 
 	// EnvMaxTokens — лимит токенов ответа (положительное число).
 	EnvMaxTokens = "WORKPLACE_LLM_MAX_TOKENS"
+
+	// EnvStreamUsage — «1»/«true»: просить у сервера точное число токенов
+	// в конце потока (stream_options.include_usage).
+	EnvStreamUsage = "WORKPLACE_LLM_STREAM_USAGE"
 )
 
 // Значения конфигурации по умолчанию.
@@ -43,6 +50,15 @@ type Config struct {
 	// MaxTokens — лимит токенов ответа по умолчанию (0 — без ограничения).
 	// Используется как запрос к API и как «100 %» прогресс-бара стриминга.
 	MaxTokens int `json:"maxTokens,omitempty"`
+
+	// StreamUsage — просить у сервера точную статистику токенов при стриминге.
+	StreamUsage bool `json:"streamUsage,omitempty"`
+
+	// SystemPrompt — системная инструкция по умолчанию (пусто — не добавлять).
+	SystemPrompt string `json:"systemPrompt,omitempty"`
+
+	// Temperature — температура генерации по умолчанию (nil — по умолчанию API).
+	Temperature *float32 `json:"temperature,omitempty"`
 
 	// TimeoutSeconds — таймаут HTTP-запросов в секундах (поле JSON).
 	TimeoutSeconds int `json:"timeoutSeconds,omitempty"`
@@ -114,7 +130,11 @@ func LoadConfig(path string) (Config, error) {
 		if fileCfg.MaxTokens > 0 {
 			cfg.MaxTokens = fileCfg.MaxTokens
 		}
+		cfg.StreamUsage = fileCfg.StreamUsage
+		cfg.SystemPrompt = fileCfg.SystemPrompt
+		cfg.Temperature = fileCfg.Temperature
 		if fileCfg.TimeoutSeconds > 0 {
+			cfg.TimeoutSeconds = fileCfg.TimeoutSeconds
 			cfg.Timeout = time.Duration(fileCfg.TimeoutSeconds) * time.Second
 		}
 	}
@@ -130,6 +150,10 @@ func LoadConfig(path string) (Config, error) {
 		cfg.Model = v
 	}
 
+	if v := os.Getenv(EnvStreamUsage); v != "" {
+		cfg.StreamUsage = parseBool(v)
+	}
+
 	if v := os.Getenv(EnvMaxTokens); v != "" {
 		n, err := strconv.Atoi(strings.TrimSpace(v))
 		if err != nil || n <= 0 {
@@ -139,4 +163,121 @@ func LoadConfig(path string) (Config, error) {
 	}
 
 	return cfg.WithDefaults(), nil
+}
+
+// parseBool — «1», «true», «yes», «on» (без учёта регистра) дают true.
+func parseBool(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// EnvOverrides возвращает JSON-имена полей конфигурации, значения которых
+// сейчас задаются переменными окружения (они перекрывают файл, поэтому
+// правка этих полей в файле не вступит в силу).
+func EnvOverrides() []string {
+	var out []string
+	for env, field := range map[string]string{
+		EnvEndpoint:    "endpoint",
+		EnvAPIKey:      "apiKey",
+		EnvModel:       "model",
+		EnvMaxTokens:   "maxTokens",
+		EnvStreamUsage: "streamUsage",
+	} {
+		if os.Getenv(env) != "" {
+			out = append(out, field)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Validate проверяет значения настроек; ошибка описывает первое нарушение.
+func (c Config) Validate() error {
+	if strings.TrimSpace(c.Endpoint) != "" {
+		u, err := url.Parse(c.Endpoint)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("endpoint: ожидается URL вида http(s)://host[:port]/v1")
+		}
+	}
+	if c.MaxTokens < 0 {
+		return fmt.Errorf("maxTokens: не может быть отрицательным")
+	}
+	if c.TimeoutSeconds < 0 || c.TimeoutSeconds > 3600 {
+		return fmt.Errorf("timeoutSeconds: допустимо 0–3600")
+	}
+	if c.Temperature != nil && (*c.Temperature < 0 || *c.Temperature > 2) {
+		return fmt.Errorf("temperature: допустимо 0–2")
+	}
+	return nil
+}
+
+// SaveConfig записывает настройки в JSON-файл (атомарно, права 0600:
+// внутри может быть ключ API). Каталог создаётся при необходимости.
+func SaveConfig(path string, cfg Config) error {
+	if path == "" {
+		return fmt.Errorf("llm: не указан путь к файлу конфигурации")
+	}
+	if err := cfg.Validate(); err != nil {
+		return fmt.Errorf("llm: %w", err)
+	}
+	if cfg.TimeoutSeconds == 0 && cfg.Timeout > 0 {
+		cfg.TimeoutSeconds = int(cfg.Timeout / time.Second)
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".llm-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// LoadConfigOptional работает как LoadConfig, но отсутствие файла — не
+// ошибка: тогда используются окружение и значения по умолчанию.
+func LoadConfigOptional(path string) (Config, error) {
+	if path != "" {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			path = ""
+		}
+	}
+	return LoadConfig(path)
+}
+
+// ReadFileConfig читает только JSON-файл — без окружения и значений по
+// умолчанию. Отсутствующий файл даёт пустой конфиг. Нужен редактору
+// настроек: сохранять в файл можно лишь то, что в нём действительно было,
+// иначе значения из окружения (например, ключ API) попали бы на диск.
+func ReadFileConfig(path string) (Config, error) {
+	var cfg Config
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return cfg, nil
+	}
+	if err != nil {
+		return cfg, fmt.Errorf("llm: не удалось прочитать конфиг %q: %w", path, err)
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return cfg, fmt.Errorf("llm: некорректный JSON в %q: %w", path, err)
+	}
+	return cfg, nil
 }
