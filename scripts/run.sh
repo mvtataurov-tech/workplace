@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Запуск приложения workplace локально.
+#
+# Использование:
+#   ./scripts/run.sh                                   # OpenAI (ключ из WORKPLACE_LLM_API_KEY)
+#   ./scripts/run.sh -config configs/llm-studio.json   # LM Studio / Ollama
+#   bash scripts/run.sh --help                         # без бита +x
+#
+set -euo pipefail
+
+# Переходим в корень репозитория (скрипт лежит в scripts/).
+cd "$(dirname "$0")/.."
+
+# Зависимости: go.sum генерируется при первом запуске.
+if [ ! -f go.sum ]; then
+	echo "==> go mod tidy (первый запуск)"
+	go mod tidy
+fi
+
+echo "==> Проверка компиляции"
+go build ./...
+
+echo "==> Запуск TUI (аргументы: $*)"
+go run ./cmd/workplace "$@"
