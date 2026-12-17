@@ -1,6 +1,7 @@
 // Package ui содержит компоненты пользовательского интерфейса
-// TUI-приложения workplace: корневой компонент, сайдбар этапов
-// и чат-панель с интеграцией LLM и Stage Manager.
+// TUI-приложения workplace: корневой компонент, сайдбар этапов,
+// чат-панель с интеграцией LLM и Stage Manager, code_view панель
+// сборки (Shell Runner).
 package ui
 
 import (
@@ -14,6 +15,7 @@ import (
 	"github.com/mvtataurov-tech/workplace/internal/domain"
 	gitmanager "github.com/mvtataurov-tech/workplace/internal/infrastructure/git"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/storage"
 )
 
@@ -22,7 +24,7 @@ type Focus int
 
 const (
 	FocusSidebar Focus = iota // фокус на левом сайдбаре
-	FocusChat                 // фокус на правой чат-панели
+	FocusChat                 // фокус на правой панели (чат или build)
 )
 
 // approvalCommand — команда утверждения текущего этапа,
@@ -62,6 +64,8 @@ type App struct {
 
 	sidebar      SidebarModel        // левый сайдбар со списком этапов
 	chat         ChatModel           // правая чат-панель (внутри — LLM-клиент)
+	build        BuildModel          // code_view панель сборки (Shell Runner)
+	showBuild    bool                // показывать панель сборки вместо чата
 	stageManager *workapp.StageManager // менеджер этапов и их утверждения
 }
 
@@ -89,6 +93,9 @@ func NewAppWithClient(client llm.LLMProvider) *App {
 	}
 	a.sidebar = NewSidebar(a.stages)
 	a.chat = NewChatPanel(client)
+
+	// Shell Runner для панели сборки: стандартный раннер с таймаутом.
+	a.build = NewBuildModel(shell.NewShellRunner())
 
 	// Stage Manager: артефакты в .workplace/, git-репозиторий —
 	// текущая директория запуска (корень проекта).
@@ -124,6 +131,14 @@ func (a *App) CurrentStage() string {
 	return a.stages[a.currentStageIndex]
 }
 
+// startBuild запускает сборку в code_view панели: открывает панель
+// вместо чата и стримит вывод команды. Пустая команда — из окружения
+// (WORKPLACE_BUILD_CMD) или DefaultBuildCommand.
+func (a *App) startBuild(command string) tea.Cmd {
+	a.showBuild = true
+	return a.build.Start(command, ".")
+}
+
 // approveCurrentStage утверждает текущий этап через Stage Manager:
 // обновляет статусы артефактов в хранилище, делает git-коммит
 // «Approve <stage>» и продвигает этап. Результат показывается в чате.
@@ -148,13 +163,23 @@ func (a *App) approveCurrentStage() {
 }
 
 // Update — обработка сообщений bubbletea (клавиши, размеры окна,
-// фрагменты потокового ответа LLM).
+// фрагменты потокового ответа LLM, строки вывода сборки).
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		// Запомнили размеры терминала для корректной отрисовки.
 		a.width, a.height = msg.Width, msg.Height
 		return a, nil
+
+	case buildLineMsg, buildDoneMsg:
+		// Сообщения панели сборки обрабатываем независимо от фокуса,
+		// чтобы стриминг продолжался при переключении на сайдбар.
+		if !a.showBuild {
+			return a, nil
+		}
+		var cmd tea.Cmd
+		a.build, cmd = a.build.Update(msg)
+		return a, cmd
 
 	case llmChunkMsg:
 		// Фрагмент ответа LLM обрабатываем независимо от фокуса,
@@ -167,15 +192,22 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "ctrl+c", "q":
-			// Выход из приложения.
+			// Выход из приложения (сборку при необходимости отменяем).
+			if a.build.Running() {
+				a.build.Cancel()
+			}
 			return a, tea.Quit
 
 		case "esc":
-			// Esc — выход из приложения.
+			// Esc во время сборки — отмена команды; иначе выход.
+			if a.build.Running() {
+				a.build.Cancel()
+				return a, nil
+			}
 			return a, tea.Quit
 
 		case "tab":
-			// Tab — переключение фокуса между сайдбаром и чатом.
+			// Tab — переключение фокуса между сайдбаром и правой панелью.
 			if a.focus == FocusSidebar {
 				a.focus = FocusChat
 			} else {
@@ -194,18 +226,37 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, nil
 		}
 
-		// Команда «утверждаю» в чате: утверждение текущего этапа
-		// (перехватываем Enter до передачи в чат-панель).
-		if a.focus == FocusChat && msg.String() == "enter" &&
-			strings.EqualFold(strings.TrimSpace(a.chat.InputText()), approvalCommand) {
-			a.approveCurrentStage()
+		// Клавиша «c»: закрыть панель сборки и вернуться в чат.
+		if msg.String() == "c" && a.showBuild && !a.build.Running() {
+			a.showBuild = false
 			return a, nil
+		}
+
+		// Клавиша «b»: запуск сборки. Срабатывает на сайдбаре и при
+		// открытой панели сборки (в чате буквы уходят в поле ввода).
+		if msg.String() == "b" && (a.focus == FocusSidebar || a.showBuild) {
+			return a, a.startBuild(defaultBuildCommand())
+		}
+
+		// Команды чата на Enter: «утверждаю» и «build [команда]».
+		if a.focus == FocusChat && msg.String() == "enter" {
+			input := strings.TrimSpace(a.chat.InputText())
+
+			if strings.EqualFold(input, approvalCommand) {
+				a.approveCurrentStage()
+				return a, nil
+			}
+
+			if command, ok := parseBuildCommand(input); ok {
+				return a, a.startBuild(command)
+			}
 		}
 	}
 
 	// Остальные клавиши передаём чат-панели, если она в фокусе
-	// (ввод текста сообщений).
-	if a.focus == FocusChat {
+	// (ввод текста сообщений). При открытой панели сборки ввод
+	// не нужен — клавиши игнорируются.
+	if a.focus == FocusChat && !a.showBuild {
 		var cmd tea.Cmd
 		a.chat, cmd = a.chat.Update(msg)
 		return a, cmd
@@ -214,9 +265,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-// View — отрисовка интерфейса: сайдбар слева, чат справа.
+// View — отрисовка интерфейса: сайдбар слева, справа чат или
+// code_view панель сборки (если открыта).
 func (a *App) View() string {
-	// Сайдбар занимает фиксированную ширину, остальное место — чату.
+	// Сайдбар занимает фиксированную ширину, остальное место — правой панели.
 	// Статусы этапов берутся из Stage Manager и показываются иконками.
 	sidebarView := a.sidebar.View(
 		a.currentStageIndex,
@@ -224,15 +276,21 @@ func (a *App) View() string {
 		a.stageManager.Statuses(),
 	)
 
-	chatWidth := a.width - 26 // 24 (ширина сайдбара) + разделитель
-	if chatWidth < 10 {
-		chatWidth = 10
+	rightWidth := a.width - 26 // 24 (ширина сайдбара) + разделитель
+	if rightWidth < 10 {
+		rightWidth = 10
 	}
 
-	chatView := a.chat.View(a.CurrentStage(), chatWidth, a.height, a.focus == FocusChat)
+	// Правая панель: build при открытой сборке, иначе чат.
+	var rightView string
+	if a.showBuild {
+		rightView = a.build.View(rightWidth, a.height, a.focus == FocusChat)
+	} else {
+		rightView = a.chat.View(a.CurrentStage(), rightWidth, a.height, a.focus == FocusChat)
+	}
 
 	// Соединяем панели горизонтально.
-	body := lipgloss.JoinHorizontal(lipgloss.Top, sidebarView, chatView)
+	body := lipgloss.JoinHorizontal(lipgloss.Top, sidebarView, rightView)
 
 	return appStyle.Width(a.width).Height(a.height).Render(body)
 }

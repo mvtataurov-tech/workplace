@@ -1,0 +1,300 @@
+package shell
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+// DefaultTimeout — таймаут выполнения команды по умолчанию.
+const DefaultTimeout = 5 * time.Minute
+
+// maxLineSize — максимальная длина одной строки вывода при стриминге (1 МБ).
+const maxLineSize = 1 << 20
+
+// channelBuffer — буферизация каналов стриминга, чтобы медленный
+// читатель не блокировал процесс надолго.
+const channelBuffer = 64
+
+// --- Типы ошибок ---------------------------------------------------------
+
+// CommandNotFoundError — shell или сама команда не найдены:
+// exec.ErrNotFound при запуске либо код возврата 127 от shell.
+type CommandNotFoundError struct {
+	Command string
+}
+
+func (e *CommandNotFoundError) Error() string {
+	return fmt.Sprintf("shell: command not found: %s", e.Command)
+}
+
+// IsCommandNotFound проверяет, является ли ошибка «команда не найдена».
+func IsCommandNotFound(err error) bool {
+	var target *CommandNotFoundError
+	return errors.As(err, &target) || errors.Is(err, exec.ErrNotFound)
+}
+
+// ExitError — команда завершилась с ненулевым кодом возврата.
+type ExitError struct {
+	Command  string
+	ExitCode int
+	Stderr   string // перехваченный stderr (только в режиме Run)
+}
+
+func (e *ExitError) Error() string {
+	msg := fmt.Sprintf("shell: %q exited with code %d", e.Command, e.ExitCode)
+	if trimmed := strings.TrimSpace(e.Stderr); trimmed != "" {
+		msg += ": " + firstLine(trimmed)
+	}
+	return msg
+}
+
+// IsExitError проверяет, является ли ошибка ошибкой кода возврата.
+func IsExitError(err error) bool {
+	var target *ExitError
+	return errors.As(err, &target)
+}
+
+// TimeoutError — команда не завершилась за отведённый таймаут.
+type TimeoutError struct {
+	Command string
+	Timeout time.Duration
+}
+
+func (e *TimeoutError) Error() string {
+	return fmt.Sprintf("shell: %q timed out after %s", e.Command, e.Timeout)
+}
+
+// IsTimeout проверяет, является ли ошибка таймаутом.
+func IsTimeout(err error) bool {
+	var target *TimeoutError
+	return errors.As(err, &target)
+}
+
+// firstLine — первая строка текста (для компактных сообщений об ошибке).
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+// --- Опции ---------------------------------------------------------------
+
+// Option — опция конфигурации Runner.
+type Option func(*Runner)
+
+// WithTimeout задаёт таймаут выполнения команды (0 — без таймаута,
+// только отмена через context). По умолчанию DefaultTimeout.
+func WithTimeout(d time.Duration) Option {
+	return func(r *Runner) { r.timeout = d }
+}
+
+// --- Runner ---------------------------------------------------------------
+
+// Runner — реализация ShellRunner на базе os/exec:
+//   - команда выполняется через /bin/sh -c (unix) или cmd /C (windows);
+//   - таймаут и отмена — через context (exec.CommandContext убивает процесс);
+//   - стриминг — построчный, stdout и stderr в отдельных каналах.
+type Runner struct {
+	timeout time.Duration
+}
+
+var _ ErrorShellRunner = (*Runner)(nil)
+
+// NewShellRunner создаёт раннер shell-команд с указанными опциями.
+func NewShellRunner(opts ...Option) *Runner {
+	r := &Runner{timeout: DefaultTimeout}
+	for _, opt := range opts {
+		opt(r)
+	}
+	return r
+}
+
+// newCmd создаёт команду с shell, рабочей директорией и таймаутом.
+// Возвращает команду, эффективный контекст (с таймаутом) и cancel.
+func (r *Runner) newCmd(ctx context.Context, command, workDir string) (*exec.Cmd, context.Context, context.CancelFunc) {
+	cancel := func() {}
+	if r.timeout > 0 {
+		var timeoutCancel context.CancelFunc
+		ctx, timeoutCancel = context.WithTimeout(ctx, r.timeout)
+		cancel = timeoutCancel
+	}
+
+	name, args := shellCommand(command)
+	cmd := exec.CommandContext(ctx, name, args...)
+	if workDir != "" {
+		cmd.Dir = workDir
+	}
+	return cmd, ctx, cancel
+}
+
+// shellCommand — имя интерпретатора и аргументы для запуска команды.
+func shellCommand(command string) (string, []string) {
+	if runtime.GOOS == "windows" {
+		return "cmd", []string{"/C", command}
+	}
+	return "/bin/sh", []string{"-c", command}
+}
+
+// classify интерпретирует ошибку cmd.Wait(): таймаут, отмена,
+// «команда не найдена» (код 127) или обычный ненулевой код возврата.
+func (r *Runner) classify(ctx context.Context, command string, exitErr *exec.ExitError, stderr string) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		if errors.Is(ctxErr, context.DeadlineExceeded) {
+			return &TimeoutError{Command: command, Timeout: r.timeout}
+		}
+		return fmt.Errorf("shell: %q: %w", command, ctxErr)
+	}
+	// По соглашению shell код 127 означает «command not found».
+	if exitErr.ExitCode() == 127 {
+		return &CommandNotFoundError{Command: command}
+	}
+	return &ExitError{Command: command, ExitCode: exitErr.ExitCode(), Stderr: stderr}
+}
+
+// --- Run ------------------------------------------------------------------
+
+// Run выполняет команду до завершения, перехватывая stdout и stderr.
+//
+// При успехе возвращает результат с кодом 0. При ненулевом коде возврата
+// возвращаются оба значения: результат (с заполненным ExitCode) и ошибку —
+// *ExitError, *TimeoutError или *CommandNotFoundError.
+func (r *Runner) Run(ctx context.Context, command, workDir string) (*ShellResult, error) {
+	start := time.Now()
+
+	cmd, effCtx, cancel := r.newCmd(ctx, command, workDir)
+	defer cancel()
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd.Stdout = &stdoutBuf
+	cmd.Stderr = &stderrBuf
+
+	result := &ShellResult{Command: command}
+	runErr := cmd.Run()
+
+	result.Duration = time.Since(start)
+	result.Stdout = stdoutBuf.String()
+	result.Stderr = stderrBuf.String()
+
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		switch {
+		case errors.As(runErr, &exitErr):
+			result.ExitCode = exitErr.ExitCode()
+			return result, r.classify(effCtx, command, exitErr, stderrBuf.String())
+		case errors.Is(runErr, exec.ErrNotFound):
+			// Не найден сам интерпретатор shell.
+			return result, &CommandNotFoundError{Command: command}
+		default:
+			return result, fmt.Errorf("shell: %w", runErr)
+		}
+	}
+
+	return result, nil
+}
+
+// --- Stream / StreamEx ------------------------------------------------------
+
+// Stream запускает команду и отдаёт построчный stdout и stderr.
+// Каналы закрываются после завершения процесса. Ошибку завершения
+// (код возврата, таймаут) используйте StreamEx — здесь она отбрасывается,
+// канал done просто вычитывается.
+func (r *Runner) Stream(ctx context.Context, command, workDir string) (<-chan string, <-chan string, error) {
+	stdoutCh, stderrCh, doneCh, err := r.StreamEx(ctx, command, workDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	go func() { <-doneCh }()
+	return stdoutCh, stderrCh, nil
+}
+
+// StreamEx запускает команду с построчным стримингом вывода и отдельным
+// каналом ошибок завершения. Ошибка в возвращаемом значении (не в канале)
+// означает, что процесс не запустился вовсе.
+func (r *Runner) StreamEx(ctx context.Context, command, workDir string) (<-chan string, <-chan string, <-chan error, error) {
+	cmd, effCtx, cancel := r.newCmd(ctx, command, workDir)
+
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		return nil, nil, nil, fmt.Errorf("shell: stdout pipe: %w", err)
+	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		cancel()
+		_ = stdoutPipe.Close()
+		return nil, nil, nil, fmt.Errorf("shell: stderr pipe: %w", err)
+	}
+
+	if err := cmd.Start(); err != nil {
+		cancel()
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil, nil, nil, &CommandNotFoundError{Command: command}
+		}
+		return nil, nil, nil, fmt.Errorf("shell: start %q: %w", command, err)
+	}
+
+	stdoutCh := make(chan string, channelBuffer)
+	stderrCh := make(chan string, channelBuffer)
+	doneCh := make(chan error, 1)
+
+	// Читатели строк должны завершиться до cmd.Wait() — Wait закрывает пайпы.
+	var readers sync.WaitGroup
+	readers.Add(2)
+	go func() {
+		defer readers.Done()
+		scanLines(stdoutPipe, stdoutCh)
+	}()
+	go func() {
+		defer readers.Done()
+		scanLines(stderrPipe, stderrCh)
+	}()
+
+	go func() {
+		readers.Wait()
+		close(stdoutCh)
+		close(stderrCh)
+
+		waitErr := cmd.Wait()
+		switch {
+		case waitErr == nil:
+			doneCh <- nil
+		default:
+			var exitErr *exec.ExitError
+			switch {
+			case errors.As(waitErr, &exitErr):
+				doneCh <- r.classify(effCtx, command, exitErr, "")
+			case errors.Is(waitErr, exec.ErrNotFound):
+				doneCh <- &CommandNotFoundError{Command: command}
+			default:
+				doneCh <- fmt.Errorf("shell: %w", waitErr)
+			}
+		}
+		cancel() // освобождаем ресурсы таймаута
+	}()
+
+	return stdoutCh, stderrCh, doneCh, nil
+}
+
+// scanLines читает поток построчно и отправляет строки в канал
+// (завершающий CR убирается для CRLF-вывода). Канал закрывает вызывающая сторона.
+func scanLines(pipe io.Reader, out chan<- string) {
+	scanner := bufio.NewScanner(pipe)
+	scanner.Buffer(make([]byte, 0, 64*1024), maxLineSize)
+	for scanner.Scan() {
+		out <- strings.TrimRight(scanner.Text(), "\r")
+	}
+	// Ошибки сканера (например, строка длиннее maxLineSize) считаются
+	// концом потока: команда при этом всё равно дойдёт до Wait().
+}
