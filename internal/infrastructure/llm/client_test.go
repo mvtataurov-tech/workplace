@@ -123,7 +123,7 @@ func mockChunkJSON(content string) string {
 	}`, content)
 }
 
-// newMockClient создаёт клиент,指向ющий на httptest-сервер.
+// newMockClient создаёт клиент, указывающий на httptest-сервер.
 func newMockClient(t *testing.T) (*LLMClient, func()) {
 	t.Helper()
 
