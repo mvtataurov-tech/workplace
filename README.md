@@ -70,6 +70,9 @@ doc/requirements.md                — документ требований к 
 doc/shell-runner.md                — требования Shell Runner (SR-01…SR-14)
 doc/cicd.md                        — CI/CD генерация и полировка (CD-01…CD-12)
 scripts/run.sh, scripts/test.sh    — скрипты локального запуска и тестов
+scripts/check_coverage.sh          — пороги покрытия по модулям (make test-cover-modules)
+Makefile, .github/workflows/test.yml — make test*, CI: gofmt + vet + race + покрытие
+doc/testing.md                     — тесты: моки, фикстуры, покрытие, CI
 internal/ui/                       — TUI: app / sidebar / chat / build / help / styles (темы) / keymap / config / statusbar
 internal/domain/                   — Artifact, Stage, статусы
 internal/app/stage_manager.go      — переходы и утверждение этапов
@@ -322,7 +325,13 @@ llm:
 ## Тесты
 
 ```bash
-./scripts/test.sh        # или go test ./...
+./scripts/test.sh          # или go test ./...
+make test-race             # с детектором гонок
+make test-cover            # coverage.out + coverage.html
+make test-cover-modules    # пороги: core-модули 80%, file_store 90%, всего 80%
+make test-ci               # gofmt + vet + race + покрытие + пороги (как в CI)
 ```
 
-Интеграционные тесты LLM требуют `OPENAI_API_KEY` (иначе skip); git-тесты — установленного git; shell-тесты используют `/bin/sh`; остальные работают на моках и `httptest`. Сквозной сценарий `TestFullWorkflow` покрывает весь путь: этапы → код → сборка → CI. Всего ~85 тестов в 6 пакетах.
+Моки (`internal/app/mocks`, testify), фабрики артефактов (`internal/testutil`) и фикстуры (`internal/testdata`) описаны в [doc/testing.md](doc/testing.md).
+
+Интеграционные тесты LLM требуют `OPENAI_API_KEY` (иначе skip); git-тесты — установленного git; shell-тесты используют `/bin/sh`; остальные работают на моках и `httptest`. Сквозной сценарий `TestFullWorkflow` покрывает весь путь: этапы → код → сборка → CI. Покрытие `internal/...` — около 87%; Stage Manager, Context Builder и Code Generator — выше 95%, file_store — выше 95%.

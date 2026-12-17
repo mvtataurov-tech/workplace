@@ -1,0 +1,5 @@
+```python
+# filename: main.py
+def main():
+    print("hello")
+```

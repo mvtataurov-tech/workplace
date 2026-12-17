@@ -6,6 +6,7 @@ package app
 import (
 	"fmt"
 	"path/filepath"
+	"sync"
 
 	"github.com/mvtataurov-tech/workplace/internal/domain"
 )
@@ -35,6 +36,7 @@ type gitCommitter interface {
 // возможен только когда текущий Approved; при утверждении этапа его
 // артефакты помечаются Approved в хранилище и фиксируются git-коммитом.
 type StageManager struct {
+	mu           sync.RWMutex // защищает current и statuses (менеджер используют TUI и веб)
 	store        artifactStorer
 	git          gitCommitter
 	current      domain.Stage                   // текущий этап
@@ -60,6 +62,8 @@ func NewStageManager(store artifactStorer, git gitCommitter) *StageManager {
 
 // SetArtifactsDir задаёт папку с артефактами (пути файлов для git-коммита).
 func (m *StageManager) SetArtifactsDir(dir string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if dir != "" {
 		m.artifactsDir = dir
 	}
@@ -67,11 +71,20 @@ func (m *StageManager) SetArtifactsDir(dir string) {
 
 // GetCurrentStage возвращает текущий этап.
 func (m *StageManager) GetCurrentStage() domain.Stage {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	return m.current
 }
 
 // GetStageStatus возвращает статус этапа (Draft по умолчанию).
 func (m *StageManager) GetStageStatus(stage domain.Stage) domain.Status {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.stageStatus(stage)
+}
+
+// stageStatus — GetStageStatus без блокировки (вызывается под m.mu).
+func (m *StageManager) stageStatus(stage domain.Stage) domain.Status {
 	if s, ok := m.statuses[stage]; ok {
 		return s
 	}
@@ -81,9 +94,11 @@ func (m *StageManager) GetStageStatus(stage domain.Stage) domain.Status {
 // Statuses возвращает статусы всех этапов в порядке AllStages —
 // удобно для отрисовки сайдбара.
 func (m *StageManager) Statuses() []domain.Status {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	result := make([]domain.Status, 0, len(domain.AllStages))
 	for _, stage := range domain.AllStages {
-		result = append(result, m.GetStageStatus(stage))
+		result = append(result, m.stageStatus(stage))
 	}
 	return result
 }
@@ -94,6 +109,8 @@ func (m *StageManager) Statuses() []domain.Status {
 //   - прямой переход разрешён только если исходный этап Approved;
 //   - обратный переход (возврат к предыдущему) разрешён всегда.
 func (m *StageManager) CanTransition(from, to domain.Stage) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	fi, ti := stageIndex(from), stageIndex(to)
 	if fi < 0 || ti < 0 {
 		return false // неизвестный этап
@@ -105,7 +122,7 @@ func (m *StageManager) CanTransition(from, to domain.Stage) bool {
 	}
 
 	// Прямой переход — только с утверждённого этапа.
-	if diff == 1 && m.GetStageStatus(from) != domain.Approved {
+	if diff == 1 && m.stageStatus(from) != domain.Approved {
 		return false
 	}
 	return true
@@ -117,6 +134,9 @@ func (m *StageManager) CanTransition(from, to domain.Stage) bool {
 //  1. Все артефакты этапа помечаются Approved в ArtifactStore.
 //  2. Делается git-коммит «Approve <stage>» с файлами артефактов.
 //  3. Текущий этап переключается на следующий (последний остаётся).
+//
+// При сбое хранилища или git статус этапа откатывается к прежнему:
+// этап не остаётся «утверждённым» без коммита.
 func (m *StageManager) Transition(stage domain.Stage, status domain.Status) error {
 	if stageIndex(stage) < 0 {
 		return fmt.Errorf("app: неизвестный этап %q", stage)
@@ -125,11 +145,16 @@ func (m *StageManager) Transition(stage domain.Stage, status domain.Status) erro
 		return fmt.Errorf("app: неизвестный статус этапа %q", status)
 	}
 
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	previous := m.stageStatus(stage)
 	m.statuses[stage] = status
 
 	// Утверждение текущего этапа — коммит и продвижение вперёд.
 	if status == domain.Approved && stage == m.current {
 		if err := m.approveStage(stage); err != nil {
+			m.statuses[stage] = previous // откат: этап не утверждён
 			return err
 		}
 	}

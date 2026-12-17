@@ -118,6 +118,9 @@
 | STR-06 | `Load` несуществующего артефакта → ошибка с `errors.Is(err, ErrNotFound)` | ✅ |
 | STR-07 | `ListByStage`: фильтр по этапу через тип артефакта, сортировка по ID; пустое хранилище → пустой список | ✅ |
 | STR-08 | Защита от path traversal в ID (`sanitizeID`) | ✅ |
+| STR-09 | Значения front-matter однострочные: переводы строк в заголовке и метаданных заменяются пробелом, чтобы нельзя было подменить служебные поля (например, `status`) | ✅ |
+| STR-10 | Ключи метаданных `id`, `type`, `status`, `title`, пустые и содержащие `:` или перевод строки отклоняются при сохранении | ✅ |
+| STR-11 | Файлы с переводами строк CRLF читаются как LF | ✅ |
 
 ### 2.5. Git Manager (пакет `internal/infrastructure/git`)
 
@@ -149,6 +152,8 @@
 | SM-09 | Зависимости через узкие интерфейсы (`artifactStorer`, `gitCommitter`) — структурная подмена FileStore/GitManager и моков | ✅ |
 | SM-10 | Команда «утверждаю» в чате → `Transition(currentStage, Approved)`; результат/ошибка — служебное сообщение в чате | ✅ |
 | SM-11 | Сайдбар отображает статусы этапов: ○ draft, ◑ review, ✓ approved | ✅ |
+| SM-12 | Потокобезопасность: состояние защищено `sync.RWMutex` (TUI и веб читают его из разных горутин); проверяется `go test -race` | ✅ |
+| SM-13 | Откат: при сбое чтения артефактов, утверждения артефакта или git-коммита статус этапа возвращается к прежнему, текущий этап не продвигается | ✅ |
 
 ### 2.7. Context Builder (пакет `internal/app`)
 
@@ -334,7 +339,12 @@ chmod +x scripts/*.sh        # один раз (или запускать чер
 ./scripts/test.sh                                       # все тесты
 OPENAI_API_KEY=sk-... go test -v ./internal/infrastructure/llm/   # + интеграционные LLM
 go test -v ./internal/app/                              # Stage Manager + Context Builder + Code Generator
+make test-race                                          # с детектором гонок
+make test-cover-modules                                 # пороги покрытия по core-модулям
+make test-ci                                            # gofmt + vet + race + покрытие + пороги (как в CI)
 ```
+
+Подробно о тестах, моках и фикстурах — в [doc/testing.md](testing.md).
 
 ### Покрытие тестами
 
@@ -345,6 +355,7 @@ go test -v ./internal/app/                              # Stage Manager + Contex
 | `internal/infrastructure/llm` | 8 | Chat/Stream на httptest-моках, таймаут → `ErrTimeout`, 401 → код API, конфиг; 2 интеграционных (со skip) |
 | `internal/infrastructure/storage` | 9 | Save/Load, front-matter, парсинг YAML, UpdateStatus, ListByStage, ErrNotFound, валидация |
 | `internal/infrastructure/git` | 9 | init, ветки/коммиты через `git log`, ошибки (not found, nothing-to-commit), логирование, URL PR |
+| `internal/app/mocks`, `internal/testutil`, `internal/testdata` | — | моки testify, фабрики артефактов и фикстуры (день 22); см. [doc/testing.md](testing.md) |
 | `internal/domain` | — | покрывается косвенно через storage/app/ui-тесты |
 
 ### Критерии успеха (сводно)
@@ -392,4 +403,5 @@ go test -v ./internal/app/                              # Stage Manager + Contex
 | **19** | Поддержка языков программирования: `domain.Language` и автоопределение, промпты на язык, `ProjectConfig` в `.workplace/config.yaml`, линтеры после генерации |
 | **20–21** | Кэш ответов LLM (хэш промпта, TTL, инвалидация по артефактам, `/cache-stats`, `/clear-cache`) и retry: экспоненциальная задержка, `Retry-After`, обрезка контекста, запасная модель, журнал `.workplace/logs/llm.log` |
 | **20–21 (аудит)** | Исправления по аудиту: ответы запасной модели и оборванные ответы не кэшируются, адрес сервера в ключе, отложенная статистика с объединением, очистка просроченных записей, широкая маскировка секретов, согласование веб-настроек с `config.yaml`, `.gitignore` для кэша и журнала |
+| **22 (тесты)** | Unit-тесты core-логики: моки testify (`internal/app/mocks`), `internal/testutil`, фикстуры `internal/testdata`, таблицы переходов Stage Manager, приоритеты обрезки Context Builder, разбор ответов LLM, ошибки файловой системы FileStore; откат статуса и RWMutex в Stage Manager; защита front-matter от подмены полей и чтение CRLF; Makefile, пороги покрытия (`scripts/check_coverage.sh`), CI `.github/workflows/test.yml` (`doc/testing.md`) |
 | **22** | LM Studio и рассуждения моделей: `reasoning_content` и `<think>`, ошибка при исчерпании лимита на рассуждениях, список моделей, Markdown и копирование в вебе, «Продолжить», таймаут для локальных серверов, go-openai v1.40.5 (`doc/lm-studio.md`) |
