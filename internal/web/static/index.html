@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workplace</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>Workplace</h1>
+    <span id="model" class="chip" title="Модель LLM"></span>
+    <span class="spacer"></span>
+    <button id="clear-btn" class="ghost" type="button">Очистить</button>
+    <button id="theme-btn" class="ghost" type="button" title="Тема: система / светлая / тёмная">Тема</button>
+    <button id="settings-btn" class="ghost" type="button">Настройки</button>
+  </header>
+
+  <main class="chat">
+    <div id="messages" class="messages" aria-live="polite">
+      <p id="empty" class="hint">Введите сообщение и нажмите Enter. Shift+Enter — новая строка, Esc — остановить ответ.</p>
+    </div>
+
+    <section id="progress" class="progress" hidden>
+      <div id="status" class="status" role="status"></div>
+      <div class="bar-row">
+        <span class="bar-label">Стриминг</span>
+        <div id="bar" class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+          <div id="bar-fill" class="bar-fill"></div>
+        </div>
+        <span id="bar-text" class="bar-text"></span>
+      </div>
+    </section>
+
+    <div id="notice" class="notice" role="alert" hidden></div>
+
+    <form id="composer" class="composer">
+      <textarea id="input" rows="2" placeholder="Сообщение…" autofocus></textarea>
+      <div class="buttons">
+        <button id="send-btn" type="submit" class="primary">Отправить</button>
+        <button id="stop-btn" type="button" class="danger" hidden>Стоп</button>
+        <button id="retry-btn" type="button" hidden>Повторить</button>
+      </div>
+    </form>
+  </main>
+
+  <dialog id="settings" class="settings">
+    <form id="settings-form" method="dialog">
+      <h2>Настройки</h2>
+      <p id="settings-path" class="hint"></p>
+
+      <fieldset>
+        <legend>Подключение к LLM</legend>
+        <label>Endpoint
+          <input name="endpoint" type="url" placeholder="https://api.openai.com/v1" autocomplete="off">
+          <small>OpenAI, LM Studio (http://localhost:1234/v1), Ollama (http://localhost:11434/v1)</small>
+        </label>
+        <label>Модель
+          <input name="model" type="text" autocomplete="off">
+        </label>
+        <label>Ключ API
+          <input name="apiKey" type="password" autocomplete="new-password" placeholder="">
+          <small id="key-hint"></small>
+        </label>
+        <label class="inline"><input name="clearApiKey" type="checkbox"> Удалить сохранённый ключ</label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Генерация</legend>
+        <div class="grid">
+          <label>Лимит токенов ответа
+            <input name="maxTokens" type="number" min="0" step="1">
+            <small>0 — без лимита; он же «100 %» полосы прогресса</small>
+          </label>
+          <label>Таймаут, сек
+            <input name="timeoutSeconds" type="number" min="0" max="3600" step="1">
+          </label>
+          <label>Температура
+            <input name="temperature" type="number" min="0" max="2" step="0.1" placeholder="по умолчанию">
+          </label>
+        </div>
+        <label>Системная инструкция
+          <textarea name="systemPrompt" rows="3"></textarea>
+        </label>
+        <label class="inline"><input name="streamUsage" type="checkbox"> Точный подсчёт токенов от сервера (include_usage)</label>
+      </fieldset>
+
+      <p id="env-note" class="hint" hidden></p>
+      <div id="settings-msg" class="notice" hidden></div>
+
+      <div class="buttons end">
+        <button id="test-btn" type="button">Проверить соединение</button>
+        <button id="settings-cancel" type="button">Закрыть</button>
+        <button id="settings-save" type="submit" class="primary">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>

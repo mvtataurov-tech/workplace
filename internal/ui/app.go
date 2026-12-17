@@ -148,6 +148,7 @@ func NewAppWithConfig(client llm.LLMProvider, cfg Config) *App {
 	// Ожидаемый размер ответа (для прогресс-бара) и точный подсчёт токенов.
 	if c, ok := client.(interface{ Config() llm.Config }); ok {
 		a.chat.SetMaxTokens(c.Config().MaxTokens)
+		a.chat.SetStreamUsage(c.Config().StreamUsage)
 	}
 	switch strings.ToLower(os.Getenv(EnvStreamUsage)) {
 	case "1", "true", "yes":

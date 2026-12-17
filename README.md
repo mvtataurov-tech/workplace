@@ -267,6 +267,10 @@ type LLMProvider interface {
 
 Конфигурация (приоритет: **env > JSON-файл > дефолты**): `WORKPLACE_LLM_ENDPOINT`, `WORKPLACE_LLM_API_KEY`, `WORKPLACE_LLM_MODEL`, `WORKPLACE_LLM_MAX_TOKENS` или `-config configs/llm-studio.example.json`. Ошибки: `llm.ErrTimeout`, `llm.ErrNetwork`, коды API.
 
+## Веб-версия
+
+`./scripts/run-web.sh` → `http://127.0.0.1:8080`: чат со стримингом по SSE, прогресс-бар, отмена, повтор и окно «Настройки». Подробности и API — в [doc/web.md](doc/web.md).
+
 ## Стриминг ответов
 
 Подробности — в [doc/streaming.md](doc/streaming.md): прогресс-бар (токены, ток/сек, оценка времени), статусы, отмена `Ctrl+C`, повтор `/retry`.
