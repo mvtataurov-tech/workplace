@@ -169,7 +169,7 @@ func TestListByStage(t *testing.T) {
 		{ID: "epic_001", Type: domain.Epic, Title: "Эпик 1", Content: "# E", Status: domain.Draft},
 		{ID: "req_002", Type: domain.Requirement, Title: "Требование 2", Content: "# R", Status: domain.Draft},
 		{ID: "req_001", Type: domain.Requirement, Title: "Требование 1", Content: "# R", Status: domain.Review},
-		{ID: "story_001", Type: domain.Story, Title: "История 1", Content: "# S", Status: domain.Draft},
+		{ID: "story_001", Type: domain.ArtifactStory, Title: "История 1", Content: "# S", Status: domain.Draft},
 	}
 	for _, a := range artifacts {
 		require.NoError(t, store.Save(a))

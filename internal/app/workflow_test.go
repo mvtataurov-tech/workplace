@@ -66,7 +66,7 @@ func TestFullWorkflow(t *testing.T) {
 	assert.Equal(t, domain.StageStories, manager.GetCurrentStage())
 
 	saveArtifact(&domain.Artifact{
-		ID: "story_001", Type: domain.Story, Title: "Как dev, хочу hello world",
+		ID: "story_001", Type: domain.ArtifactStory, Title: "Как dev, хочу hello world",
 		Status: domain.Draft, Content: "# Story\n\nПрограмма печатает hello.",
 	})
 

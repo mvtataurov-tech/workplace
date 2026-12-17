@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -173,4 +174,41 @@ func TestParsePullRequestURL(t *testing.T) {
 	assert.Equal(t, "https://github.com/mvtataurov-tech/workplace/pull/42", pr.URL)
 	assert.Equal(t, "open", pr.State)
 	assert.Equal(t, "Мой PR", pr.Title)
+}
+
+// fakeGH создаёт в PATH поддельный gh, печатающий заданный вывод.
+func fakeGH(t *testing.T, stdout, stderr string, exit int) {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\n"
+	if stdout != "" {
+		script += "echo '" + stdout + "'\n"
+	}
+	if stderr != "" {
+		script += "echo '" + stderr + "' >&2\n"
+	}
+	script += "exit " + strconv.Itoa(exit) + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestPullRequestState(t *testing.T) {
+	g := NewGitManager(t.TempDir())
+
+	fakeGH(t, "merged", "", 0)
+	state, err := g.PullRequestState("feature/s1")
+	require.NoError(t, err)
+	assert.Equal(t, "MERGED", state)
+
+	fakeGH(t, "", `no pull requests found for branch "feature/s1"`, 1)
+	state, err = g.PullRequestState("feature/s1")
+	require.NoError(t, err)
+	assert.Equal(t, "", state)
+
+	fakeGH(t, "", "HTTP 500", 1)
+	_, err = g.PullRequestState("feature/s1")
+	assert.Error(t, err)
+
+	_, err = g.PullRequestState(" ")
+	assert.Error(t, err)
 }

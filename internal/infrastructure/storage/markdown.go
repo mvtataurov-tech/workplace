@@ -70,40 +70,9 @@ func MarshalArtifact(a *domain.Artifact) ([]byte, error) {
 // Известные поля (id, type, status, title) заполняют структуру,
 // неизвестные попадают в Metadata.
 func ParseArtifact(data []byte) (*domain.Artifact, error) {
-	text := string(data)
-
-	// Файл должен начинаться с разделителя front-matter.
-	prefix := frontMatterDelim + "\n"
-	if !strings.HasPrefix(text, prefix) && text != frontMatterDelim+"\n" {
-		return nil, fmt.Errorf("storage: нет YAML front-matter (ожидался --- в начале файла)")
-	}
-	rest := strings.TrimPrefix(text, prefix)
-
-	// Ищем закрывающий разделитель.
-	endDelim := "\n" + frontMatterDelim
-	end := strings.Index(rest, endDelim)
-	if end < 0 {
-		return nil, fmt.Errorf("storage: незакрытый YAML front-matter")
-	}
-
-	fmBlock := rest[:end]
-	content := strings.TrimLeft(rest[end+len(endDelim):], "\n")
-
-	// Разбираем пары key: value (плоский YAML).
-	fields := make(map[string]string)
-	for i, line := range strings.Split(fmBlock, "\n") {
-		line = strings.TrimSpace(line)
-
-		// Пустые строки и комментарии пропускаем.
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-
-		key, value, ok := strings.Cut(line, ":")
-		if !ok {
-			return nil, fmt.Errorf("storage: строка %d front-matter не формата key: value: %q", i+1, line)
-		}
-		fields[strings.TrimSpace(key)] = unquoteValue(strings.TrimSpace(value))
+	fields, content, err := parseFrontMatter(data)
+	if err != nil {
+		return nil, err
 	}
 
 	a := &domain.Artifact{Metadata: make(map[string]string)}
@@ -130,6 +99,47 @@ func ParseArtifact(data []byte) (*domain.Artifact, error) {
 		return nil, err
 	}
 	return a, nil
+}
+
+// parseFrontMatter разделяет Markdown на плоские поля YAML front-matter
+// и тело документа. Общая часть разбора артефактов и задач.
+func parseFrontMatter(data []byte) (map[string]string, string, error) {
+	text := string(data)
+
+	// Файл должен начинаться с разделителя front-matter.
+	prefix := frontMatterDelim + "\n"
+	if !strings.HasPrefix(text, prefix) && text != frontMatterDelim+"\n" {
+		return nil, "", fmt.Errorf("storage: нет YAML front-matter (ожидался --- в начале файла)")
+	}
+	rest := strings.TrimPrefix(text, prefix)
+
+	// Ищем закрывающий разделитель.
+	endDelim := "\n" + frontMatterDelim
+	end := strings.Index(rest, endDelim)
+	if end < 0 {
+		return nil, "", fmt.Errorf("storage: незакрытый YAML front-matter")
+	}
+
+	fmBlock := rest[:end]
+	content := strings.TrimLeft(rest[end+len(endDelim):], "\n")
+
+	// Разбираем пары key: value (плоский YAML).
+	fields := make(map[string]string)
+	for i, line := range strings.Split(fmBlock, "\n") {
+		line = strings.TrimSpace(line)
+
+		// Пустые строки и комментарии пропускаем.
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			return nil, "", fmt.Errorf("storage: строка %d front-matter не формата key: value: %q", i+1, line)
+		}
+		fields[strings.TrimSpace(key)] = unquoteValue(strings.TrimSpace(value))
+	}
+	return fields, content, nil
 }
 
 // unquoteValue снимает обрамляющие кавычки со значения YAML-поля:

@@ -9,15 +9,15 @@ import "fmt"
 type ArtifactType string
 
 const (
-	Epic         ArtifactType = "epic"         // эпик — крупная функциональность
-	Requirement  ArtifactType = "requirement"  // требование к системе
-	Architecture ArtifactType = "architecture" // архитектурное решение
-	Feature      ArtifactType = "feature"      // функция продукта
-	Story        ArtifactType = "story"        // пользовательская история
+	Epic            ArtifactType = "epic"         // эпик — крупная функциональность
+	Requirement     ArtifactType = "requirement"  // требование к системе
+	Architecture    ArtifactType = "architecture" // архитектурное решение
+	ArtifactFeature ArtifactType = "feature"      // функция продукта
+	ArtifactStory   ArtifactType = "story"        // пользовательская история
 )
 
 // AllTypes — все возможные типы артефактов.
-var AllTypes = []ArtifactType{Epic, Requirement, Architecture, Feature, Story}
+var AllTypes = []ArtifactType{Epic, Requirement, Architecture, ArtifactFeature, ArtifactStory}
 
 // Status — статус прохождения артефакта.
 type Status string
