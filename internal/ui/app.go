@@ -66,12 +66,12 @@ type App struct {
 	focus             Focus    // активная панель
 	width, height     int      // размеры терминала
 
-	sidebar      SidebarModel          // левый сайдбар со списком этапов
-	chat         ChatModel             // правая чат-панель (внутри — LLM-клиент)
-	build        BuildModel            // code_view панель сборки (Shell Runner)
-	showBuild    bool                  // показывать панель сборки вместо чата
-	ciDialog     bool                  // идёт диалог генерации CI/CD workflow
-	stageManager *workapp.StageManager // менеджер этапов и их утверждения
+	sidebar      SidebarModel           // левый сайдбар со списком этапов
+	chat         ChatModel              // правая чат-панель (внутри — LLM-клиент)
+	build        BuildModel             // code_view панель сборки (Shell Runner)
+	showBuild    bool                   // показывать панель сборки вместо чата
+	ciDialog     bool                   // идёт диалог генерации CI/CD workflow
+	stageManager *workapp.StageManager  // менеджер этапов и их утверждения
 	ciGenerator  *workapp.CICDGenerator // генератор GitHub Actions workflow
 }
 
@@ -193,7 +193,7 @@ func (a *App) approveCurrentStage() {
 
 	message := fmt.Sprintf("✓ Этап «%s» утверждён", stage)
 	if a.currentStageIndex < len(a.stages)-1 {
-		message += fmt.Sprintf(" → %s", a.currentStageIndex+1-1, a.stages[a.currentStageIndex+1])
+		message += fmt.Sprintf(" → %s", a.stages[a.currentStageIndex+1])
 	}
 	a.chat.AddSystemMessage(message)
 }
