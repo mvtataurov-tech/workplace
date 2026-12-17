@@ -3,6 +3,7 @@ package llm
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -59,6 +60,16 @@ type Config struct {
 
 	// Temperature — температура генерации по умолчанию (nil — по умолчанию API).
 	Temperature *float32 `json:"temperature,omitempty"`
+
+	// FallbackModel — запасная модель: на неё переключаемся, если основная
+	// недоступна (после исчерпания повторов). Пусто — без запасной.
+	FallbackModel string `json:"fallbackModel,omitempty"`
+
+	// Retry — настройки повторов (nil — значения по умолчанию).
+	Retry *RetryConfig `json:"retry,omitempty"`
+
+	// Transport — HTTP-транспорт (nil — по умолчанию). Нужен прокси и тестам.
+	Transport http.RoundTripper `json:"-"`
 
 	// TimeoutSeconds — таймаут HTTP-запросов в секундах (поле JSON).
 	TimeoutSeconds int `json:"timeoutSeconds,omitempty"`
@@ -131,6 +142,8 @@ func LoadConfig(path string) (Config, error) {
 			cfg.MaxTokens = fileCfg.MaxTokens
 		}
 		cfg.StreamUsage = fileCfg.StreamUsage
+		cfg.FallbackModel = fileCfg.FallbackModel
+		cfg.Retry = fileCfg.Retry
 		cfg.SystemPrompt = fileCfg.SystemPrompt
 		cfg.Temperature = fileCfg.Temperature
 		if fileCfg.TimeoutSeconds > 0 {
@@ -207,6 +220,11 @@ func (c Config) Validate() error {
 	}
 	if c.TimeoutSeconds < 0 || c.TimeoutSeconds > 3600 {
 		return fmt.Errorf("timeoutSeconds: допустимо 0–3600")
+	}
+	if c.Retry != nil {
+		if err := c.Retry.Validate(); err != nil {
+			return fmt.Errorf("retry: %w", err)
+		}
 	}
 	if c.Temperature != nil && (*c.Temperature < 0 || *c.Temperature > 2) {
 		return fmt.Errorf("temperature: допустимо 0–2")

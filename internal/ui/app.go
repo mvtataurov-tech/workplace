@@ -60,10 +60,11 @@ type App struct {
 	showHelp  bool       // справка открыта
 	artifacts artifactSaver
 	branchSrc branchProvider
-	branch    string // текущая ветка Git (кэш для статус-бара)
-	model     string // модель LLM для статус-бара
-	dirty     bool   // есть несохранённый ответ LLM
-	notice    string // кратковременное сообщение в статус-баре
+	branch    string                     // текущая ветка Git (кэш для статус-бара)
+	model     string                     // модель LLM для статус-бара
+	dirty     bool                       // есть несохранённый ответ LLM
+	notice    string                     // кратковременное сообщение в статус-баре
+	cacheSync *workapp.ArtifactCacheSync // инвалидация кэша LLM при изменении артефактов
 
 	lastBuildCmd   string // последняя команда сборки (для перезапуска)
 	rebuildPending bool   // после отмены текущей сборки запустить новую
@@ -105,11 +106,25 @@ func NewApp() *App {
 	cfg, _ := llm.LoadConfig("")
 	uiCfg, cfgErr := LoadConfig(DefaultConfigPath)
 
-	a := NewAppWithConfig(llm.NewLLMClient(cfg), uiCfg)
+	project, warns := llm.OpenDefaultProject()
+	client, projErr := project.NewClient(cfg)
+	if projErr != nil {
+		warns = append(warns, projErr)
+	}
+
+	a := NewAppWithConfig(client, uiCfg)
+	for _, w := range warns {
+		a.ShowWarning(w.Error())
+	}
 	if cfgErr != nil {
 		a.chat.AddSystemMessage("⚠ Конфиг интерфейса: " + cfgErr.Error())
 	}
 	return a
+}
+
+// ShowWarning показывает предупреждение (например, ошибку конфигурации) в чате.
+func (a *App) ShowWarning(text string) {
+	a.chat.AddSystemMessage("⚠ " + text)
 }
 
 // NewAppWithClient создаёт приложение с указанным LLM-клиентом и
@@ -165,6 +180,16 @@ func NewAppWithConfig(client llm.LLMProvider, cfg Config) *App {
 	a.artifacts = fileStore
 	a.branchSrc = gitMgr
 	a.stageManager = workapp.NewStageManager(fileStore, gitMgr)
+
+	// Кэш ответов LLM зависит от артефактов: изменились — запись устарела.
+	a.cacheSync = workapp.NewArtifactCacheSync(fileStore, llm.CacheOf(client))
+	a.chat.SetBeforeSend(a.syncCache)
+	a.chat.SetCacheTags(func() []string {
+		if stage, err := domain.ParseStage(a.CurrentStage()); err == nil {
+			return []string{workapp.StageTag(stage)}
+		}
+		return nil
+	})
 	a.ciGenerator = workapp.NewCICDGenerator(gitMgr)
 
 	// Таск-трекер: features/ и stories/ в .workplace/, ветки — через git.

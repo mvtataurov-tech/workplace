@@ -153,7 +153,7 @@ func TestStreamHeaderTimeout(t *testing.T) {
 		case <-release:
 		case <-r.Context().Done():
 		}
-	}, Config{Timeout: 150 * time.Millisecond})
+	}, Config{Timeout: 150 * time.Millisecond, Retry: &RetryConfig{MaxAttempts: 1}})
 	defer close(release)
 
 	start := time.Now()

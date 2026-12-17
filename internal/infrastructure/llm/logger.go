@@ -1,0 +1,92 @@
+package llm
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// DefaultLogPath — журнал запросов к LLM.
+const DefaultLogPath = ".workplace/logs/llm.log"
+
+// FileLogger пишет события клиента (ошибки, повторы, смена модели, кэш)
+// построчно в файл. Ключи API в тексте ошибок маскируются.
+type FileLogger struct {
+	mu   sync.Mutex
+	path string
+	f    *os.File // открывается при первой записи
+	now  func() time.Time
+	skip map[EventKind]bool
+}
+
+// NewFileLogger создаёт журнал в path. Файл (и каталог) создаются при первой
+// записи: пока ошибок нет, на диске ничего не появляется. Попадания в кэш в
+// журнал не пишутся: это не ошибки.
+func NewFileLogger(path string) (*FileLogger, error) {
+	if path == "" {
+		return nil, errors.New("llm: пустой путь журнала")
+	}
+	return &FileLogger{path: path, now: time.Now, skip: map[EventKind]bool{EventCacheHit: true}}, nil
+}
+
+// LogEvent записывает событие.
+func (l *FileLogger) LogEvent(e Event) {
+	if l == nil || l.skip[e.Kind] {
+		return
+	}
+	level := "WARN"
+	if e.Kind == EventFailed {
+		level = "ERROR"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s [%s] %s op=%s model=%s", l.now().Format(time.RFC3339), level, e.Kind, e.Op, e.Model)
+	if e.MaxAttempts > 0 {
+		fmt.Fprintf(&b, " attempt=%d/%d", e.Attempt, e.MaxAttempts)
+	}
+	if e.Delay > 0 {
+		fmt.Fprintf(&b, " delay=%s", e.Delay)
+	}
+	if e.NextModel != "" {
+		fmt.Fprintf(&b, " next_model=%s", e.NextModel)
+	}
+	if e.Kind == EventTruncate {
+		fmt.Fprintf(&b, " tokens=%d", e.Tokens)
+	}
+	if e.Err != nil {
+		fmt.Fprintf(&b, " err=%q", Redact(e.Err.Error()))
+	}
+	b.WriteByte('\n')
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f == nil {
+		if err := os.MkdirAll(filepath.Dir(l.path), 0o755); err != nil {
+			return
+		}
+		f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return
+		}
+		l.f = f
+	}
+	_, _ = l.f.WriteString(b.String())
+}
+
+// Close закрывает файл журнала.
+func (l *FileLogger) Close() error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f == nil {
+		return nil
+	}
+	err := l.f.Close()
+	l.f = nil
+	return err
+}

@@ -25,41 +25,97 @@ var (
 
 // LLMClient — реализация LLMProvider поверх go-openai.
 // Подходит для любого OpenAI-совместимого API (OpenAI, LM Studio, Ollama).
+//
+// Клиент повторяет запросы при таймаутах, 429 и 5xx (retry.go), обрезает
+// слишком большой контекст, переключается на запасную модель и, если
+// передан кэш, отвечает из него без обращения к API.
 type LLMClient struct {
 	config Config
 	client *openai.Client // запросы Chat (общий таймаут)
 
 	// streamClient — клиент для Stream: без общего таймаута на тело ответа.
 	streamClient *openai.Client
+
+	retry   RetryConfig                                      // действующие настройки повторов
+	cache   *Cache                                           // кэш ответов (nil — без кэша)
+	logger  EventLogger                                      // журнал событий (nil — без журнала)
+	handler func(Event)                                      // глобальный обработчик событий
+	sleep   func(ctx context.Context, d time.Duration) error // ожидание (подменяется в тестах)
+	now     func() time.Time
 }
 
 // Проверка реализации интерфейса на этапе компиляции.
 var _ LLMProvider = (*LLMClient)(nil)
 
-// NewLLMClient создаёт клиент с указанной конфигурацией.
-func NewLLMClient(config Config) *LLMClient {
+// NewLLMClient создаёт клиент с указанной конфигурацией. Необязательный
+// второй аргумент — кэш ответов:
+//
+//	client := NewLLMClient(config, NewCache(".workplace/cache/llm"))
+func NewLLMClient(config Config, cache ...*Cache) *LLMClient {
 	cfg := config.WithDefaults()
+	c := &LLMClient{config: cfg, retry: cfg.Retry.Effective(), sleep: sleepCtx, now: time.Now}
+	for _, ch := range cache {
+		if ch != nil {
+			c.cache = ch
+			break
+		}
+	}
+
+	base := cfg.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
 
 	openaiCfg := openai.DefaultConfig(cfg.APIKey)
 	openaiCfg.BaseURL = cfg.Endpoint // endpoint для LM Studio / Ollama
 
-	// HTTP-клиент с общим таймаутом на запрос.
-	openaiCfg.HTTPClient = &http.Client{Timeout: cfg.Timeout}
+	// HTTP-клиент с общим таймаутом на запрос; транспорт запоминает Retry-After.
+	openaiCfg.HTTPClient = &http.Client{Timeout: cfg.Timeout, Transport: metaTransport{base: base, now: c.clock}}
 
 	// Для стриминга общий таймаут http.Client не годится: он ограничивает и
 	// чтение тела, то есть обрывал бы любой ответ длиннее Timeout. Здесь
 	// таймаут действует на ожидание заголовков ответа, а длительность потока
 	// ограничивается отменой контекста.
 	streamCfg := openaiCfg
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.ResponseHeaderTimeout = cfg.Timeout
-	streamCfg.HTTPClient = &http.Client{Transport: transport}
-
-	return &LLMClient{
-		config:       cfg,
-		client:       openai.NewClientWithConfig(openaiCfg),
-		streamClient: openai.NewClientWithConfig(streamCfg),
+	streamBase := cfg.Transport
+	if streamBase == nil {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.ResponseHeaderTimeout = cfg.Timeout
+		streamBase = t
 	}
+	streamCfg.HTTPClient = &http.Client{Transport: metaTransport{base: streamBase, now: c.clock}}
+
+	c.client = openai.NewClientWithConfig(openaiCfg)
+	c.streamClient = openai.NewClientWithConfig(streamCfg)
+	return c
+}
+
+func (c *LLMClient) clock() time.Time { return c.now() }
+
+// SetCache подключает кэш ответов (nil отключает).
+func (c *LLMClient) SetCache(cache *Cache) { c.cache = cache }
+
+// Cache возвращает подключённый кэш (nil, если его нет).
+func (c *LLMClient) Cache() *Cache { return c.cache }
+
+// SetLogger подключает журнал событий (повторы, ошибки, смена модели).
+func (c *LLMClient) SetLogger(l EventLogger) { c.logger = l }
+
+// SetEventHandler задаёт обработчик событий для всех запросов клиента.
+func (c *LLMClient) SetEventHandler(h func(Event)) { c.handler = h }
+
+// CacheProvider — провайдер, у которого есть кэш (для команд /cache-stats
+// и /clear-cache).
+type CacheProvider interface {
+	Cache() *Cache
+}
+
+// CacheOf возвращает кэш провайдера или nil.
+func CacheOf(p LLMProvider) *Cache {
+	if cp, ok := p.(CacheProvider); ok {
+		return cp.Cache()
+	}
+	return nil
 }
 
 // Config возвращает копию конфигурации клиента.
@@ -68,25 +124,47 @@ func (c *LLMClient) Config() Config {
 }
 
 // Chat отправляет диалог и возвращает полный ответ (непоточный режим).
+// Если ответ есть в кэше, API не вызывается.
 func (c *LLMClient) Chat(ctx context.Context, messages []Message, opts ChatOptions) (*Response, error) {
-	req := c.buildRequest(messages, opts)
-
-	resp, err := c.client.CreateChatCompletion(ctx, req)
-	if err != nil {
-		return nil, wrapError("chat", err)
+	key := c.cacheKey(messages, opts)
+	if cached, ok := c.cacheLookup(key, opts); ok {
+		return &Response{
+			Content: cached.Response, Model: cached.Model,
+			PromptTokens: cached.PromptTokens, CompletionTokens: cached.CompletionTokens,
+			FinishReason: cached.FinishReason, Cached: true,
+		}, nil
 	}
 
+	resp, model, err := runWithRetry(ctx, c, "chat", messages, opts,
+		func(ctx context.Context, req openai.ChatCompletionRequest) (openai.ChatCompletionResponse, error) {
+			return c.client.CreateChatCompletion(ctx, req)
+		})
+	if err != nil {
+		return nil, err
+	}
 	if len(resp.Choices) == 0 {
 		return nil, fmt.Errorf("chat: API вернул пустой список choices")
 	}
 
-	return &Response{
+	out := &Response{
 		Content:          resp.Choices[0].Message.Content,
 		Model:            resp.Model,
 		PromptTokens:     resp.Usage.PromptTokens,
 		CompletionTokens: resp.Usage.CompletionTokens,
 		FinishReason:     string(resp.Choices[0].FinishReason),
-	}, nil
+	}
+	if out.Model == "" {
+		out.Model = model
+	}
+	// Ответ, оборванный по длине, не кэшируем: он неполный.
+	if out.FinishReason != "length" {
+		c.cacheStore(key, opts, CacheEntry{
+			Response: out.Content, Model: out.Model,
+			PromptTokens: out.PromptTokens, CompletionTokens: out.CompletionTokens,
+			FinishReason: out.FinishReason,
+		})
+	}
+	return out, nil
 }
 
 // terminalGrace — сколько ждать потребителя с завершающим чанком после
@@ -97,85 +175,311 @@ const terminalGrace = 200 * time.Millisecond
 // Канал закрывается после получения [DONE] или при ошибке —
 // в последнем чанке будет Done == true (и, возможно, Err).
 func (c *LLMClient) Stream(ctx context.Context, messages []Message, opts ChatOptions) (<-chan StreamChunk, error) {
-	req := c.buildRequest(messages, opts)
-
-	if opts.StreamUsage {
-		req.StreamOptions = &openai.StreamOptions{IncludeUsage: true}
+	key := c.cacheKey(messages, opts)
+	if cached, ok := c.cacheLookup(key, opts); ok {
+		return replayCached(ctx, cached), nil
 	}
 
-	stream, err := c.streamClient.CreateChatCompletionStream(ctx, req)
+	// Повторы действуют на этапе установки соединения: после первого
+	// фрагмента ответа повторять поздно — пользователь уже видит текст.
+	stream, model, err := runWithRetry(ctx, c, "stream", messages, opts,
+		func(ctx context.Context, req openai.ChatCompletionRequest) (*openai.ChatCompletionStream, error) {
+			if opts.StreamUsage {
+				req.StreamOptions = &openai.StreamOptions{IncludeUsage: true}
+			}
+			return c.streamClient.CreateChatCompletionStream(ctx, req)
+		})
 	if err != nil {
-		return nil, wrapError("stream", err)
+		return nil, err
 	}
 
-	chunks := make(chan StreamChunk)
+	out := make(chan StreamChunk)
+	go c.pumpStream(ctx, stream, out, func(content string, usage *Usage) {
+		entry := CacheEntry{Response: content, Model: model}
+		if usage != nil {
+			entry.PromptTokens, entry.CompletionTokens = usage.PromptTokens, usage.CompletionTokens
+		} else {
+			entry.PromptTokens = EstimateMessagesTokens(messages)
+			entry.CompletionTokens = EstimateTokens(content)
+		}
+		c.cacheStore(key, opts, entry)
+	})
+	return out, nil
+}
 
+// replayCached выдаёт закэшированный ответ потоком: один фрагмент с текстом,
+// статистика токенов и завершающий чанк.
+func replayCached(ctx context.Context, e *CacheEntry) <-chan StreamChunk {
+	ch := make(chan StreamChunk)
 	go func() {
-		// Закрытие stream рвёт HTTP-соединение; при отмене ctx оно уже
-		// закрыто транспортом, повторный Close безопасен.
-		defer close(chunks)
-		defer stream.Close()
-
-		// send доставляет фрагмент потребителю, но не зависает, если тот
-		// отменил ctx и перестал читать.
+		defer close(ch)
 		send := func(chunk StreamChunk) bool {
 			select {
-			case chunks <- chunk:
+			case ch <- chunk:
 				return true
 			case <-ctx.Done():
 				return false
 			}
 		}
-
-		// finish доставляет завершающий чанк. Пока ctx жив, потребитель
-		// читает — ждём его. После отмены даём короткую отсрочку: если
-		// потребитель ещё слушает, он получит причину завершения.
-		finish := func(chunk StreamChunk) {
-			if ctx.Err() == nil {
-				chunks <- chunk
+		if !send(StreamChunk{Content: e.Response, Cached: true}) {
+			return
+		}
+		if e.CompletionTokens > 0 {
+			if !send(StreamChunk{Usage: &Usage{PromptTokens: e.PromptTokens, CompletionTokens: e.CompletionTokens}, Cached: true}) {
 				return
-			}
-			select {
-			case chunks <- chunk:
-			case <-time.After(terminalGrace):
 			}
 		}
-
-		for {
-			part, err := stream.Recv()
-			switch {
-			case errors.Is(err, io.EOF):
-				// Поток успешно завершён.
-				finish(StreamChunk{Done: true})
-				return
-			case err != nil:
-				// Ошибка чтения потока (сеть, API, отмена, обрыв).
-				finish(StreamChunk{Done: true, Err: wrapError("stream", err)})
-				return
-			}
-
-			// Статистика токенов (последний чанк при include_usage).
-			if part.Usage != nil {
-				usage := &Usage{
-					PromptTokens:     part.Usage.PromptTokens,
-					CompletionTokens: part.Usage.CompletionTokens,
-				}
-				if !send(StreamChunk{Usage: usage}) {
-					finish(StreamChunk{Done: true, Err: wrapError("stream", ctx.Err())})
-					return
-				}
-			}
-
-			if len(part.Choices) > 0 && part.Choices[0].Delta.Content != "" {
-				if !send(StreamChunk{Content: part.Choices[0].Delta.Content}) {
-					finish(StreamChunk{Done: true, Err: wrapError("stream", ctx.Err())})
-					return
-				}
-			}
-		}
+		send(StreamChunk{Done: true, Cached: true})
 	}()
+	return ch
+}
 
-	return chunks, nil
+// pumpStream читает поток провайдера и передаёт фрагменты потребителю.
+// Горутина закрывает chunks. По успешному завершению (без ошибки и отмены)
+// вызывает onComplete с полным текстом — для записи в кэш.
+func (c *LLMClient) pumpStream(ctx context.Context, stream *openai.ChatCompletionStream,
+	chunks chan<- StreamChunk, onComplete func(content string, usage *Usage)) {
+	// Закрытие stream рвёт HTTP-соединение; при отмене ctx оно уже
+	// закрыто транспортом, повторный Close безопасен.
+	defer close(chunks)
+	defer stream.Close()
+
+	var full strings.Builder
+	var lastUsage *Usage
+
+	// send доставляет фрагмент потребителю, но не зависает, если тот
+	// отменил ctx и перестал читать.
+	send := func(chunk StreamChunk) bool {
+		select {
+		case chunks <- chunk:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+
+	// finish доставляет завершающий чанк. Пока ctx жив, потребитель
+	// читает — ждём его. После отмены даём короткую отсрочку: если
+	// потребитель ещё слушает, он получит причину завершения.
+	finish := func(chunk StreamChunk) {
+		if ctx.Err() == nil {
+			chunks <- chunk
+			return
+		}
+		select {
+		case chunks <- chunk:
+		case <-time.After(terminalGrace):
+		}
+	}
+
+	for {
+		part, err := stream.Recv()
+		switch {
+		case errors.Is(err, io.EOF):
+			// Поток успешно завершён: ответ целиком можно кэшировать.
+			if onComplete != nil && ctx.Err() == nil && full.Len() > 0 {
+				onComplete(full.String(), lastUsage)
+			}
+			finish(StreamChunk{Done: true})
+			return
+		case err != nil:
+			// Ошибка чтения потока (сеть, API, отмена, обрыв).
+			finish(StreamChunk{Done: true, Err: wrapError("stream", err)})
+			return
+		}
+
+		// Статистика токенов (последний чанк при include_usage).
+		if part.Usage != nil {
+			lastUsage = &Usage{
+				PromptTokens:     part.Usage.PromptTokens,
+				CompletionTokens: part.Usage.CompletionTokens,
+			}
+			if !send(StreamChunk{Usage: lastUsage}) {
+				finish(StreamChunk{Done: true, Err: wrapError("stream", ctx.Err())})
+				return
+			}
+		}
+
+		if len(part.Choices) > 0 && part.Choices[0].Delta.Content != "" {
+			full.WriteString(part.Choices[0].Delta.Content)
+			if !send(StreamChunk{Content: part.Choices[0].Delta.Content}) {
+				finish(StreamChunk{Done: true, Err: wrapError("stream", ctx.Err())})
+				return
+			}
+		}
+	}
+}
+
+// --- Кэш -----------------------------------------------------------------------
+
+// cacheKey строит ключ кэша из запроса: модель, системная инструкция,
+// температура и лимит токенов учитываются — они меняют ответ.
+func (c *LLMClient) cacheKey(messages []Message, opts ChatOptions) CacheKey {
+	req := c.buildRequest(messages, opts)
+	key := CacheKey{
+		Messages:  messages,
+		Model:     req.Model,
+		MaxTokens: req.MaxTokens,
+	}
+	if opts.SystemPrompt != "" {
+		key.SystemPrompt = opts.SystemPrompt
+	} else {
+		key.SystemPrompt = c.config.SystemPrompt
+	}
+	switch {
+	case opts.Temperature != nil:
+		key.Temperature = opts.Temperature
+	case c.config.Temperature != nil:
+		key.Temperature = c.config.Temperature
+	}
+	return key
+}
+
+func (c *LLMClient) cacheLookup(key CacheKey, opts ChatOptions) (*CacheEntry, bool) {
+	if opts.NoCache || !c.cache.Enabled() {
+		return nil, false
+	}
+	e, ok := c.cache.Lookup(key)
+	if ok {
+		c.emit(opts, Event{Kind: EventCacheHit, Model: key.Model, Tokens: e.TokensUsed})
+	}
+	return e, ok
+}
+
+func (c *LLMClient) cacheStore(key CacheKey, opts ChatOptions, e CacheEntry) {
+	if !c.cache.Enabled() {
+		return
+	}
+	e.Tags = opts.CacheTags
+	if err := c.cache.Store(key, e); err != nil {
+		c.emit(opts, Event{Kind: EventFailed, Op: "cache", Err: err})
+	}
+}
+
+// emit рассылает событие: журнал, глобальный обработчик, обработчик запроса.
+func (c *LLMClient) emit(opts ChatOptions, ev Event) {
+	if c.logger != nil {
+		c.logger.LogEvent(ev)
+	}
+	if c.handler != nil {
+		c.handler(ev)
+	}
+	if opts.OnEvent != nil {
+		opts.OnEvent(ev)
+	}
+}
+
+// --- Повторы и запасная модель -------------------------------------------------------
+
+// runWithRetry выполняет запрос call с повторами:
+//   - таймаут, сеть, 429 и 5xx — повтор с экспоненциальной задержкой
+//     (initial, 2·initial … до max_delay), всего max_attempts попыток;
+//   - 429 с Retry-After — ждём указанное сервером время;
+//   - 400 «контекст слишком велик» — диалог обрезается и запрос повторяется;
+//   - после исчерпания попыток (или если модель не найдена) — переход на
+//     fallback_model.
+//
+// Возвращает ответ и модель, которая его дала.
+func runWithRetry[T any](ctx context.Context, c *LLMClient, op string, messages []Message, opts ChatOptions,
+	call func(ctx context.Context, req openai.ChatCompletionRequest) (T, error)) (T, string, error) {
+
+	var zero T
+	primary := opts.Model
+	if primary == "" {
+		primary = c.config.Model
+	}
+	models := []string{primary}
+	if fb := strings.TrimSpace(c.config.FallbackModel); fb != "" && fb != primary {
+		models = append(models, fb)
+	}
+
+	msgs := messages
+	truncations := 0
+	var lastErr error
+
+	for mi, model := range models {
+		attempt := 0
+		for {
+			attempt++
+			meta := &respMeta{}
+			callOpts := opts
+			callOpts.Model = model
+			req := c.buildRequest(msgs, callOpts)
+
+			out, err := call(context.WithValue(ctx, metaKey{}, meta), req)
+			if err == nil {
+				return out, model, nil
+			}
+			lastErr = err
+
+			// Отмену пользователем не повторяем и не журналируем как сбой.
+			if ctx.Err() != nil {
+				return zero, model, wrapError(op, err)
+			}
+
+			info := classify(err)
+
+			// Контекст слишком велик: обрезаем и повторяем без счёта попытки.
+			if info.ctxLength && truncations < maxTruncations {
+				budget := truncationBudget(info, msgs, req.MaxTokens)
+				if cut, tokens, ok := truncateMessages(msgs, budget); ok {
+					truncations++
+					msgs = cut
+					attempt--
+					c.emit(opts, Event{Kind: EventTruncate, Op: op, Model: model, Tokens: tokens, Err: err})
+					continue
+				}
+			}
+
+			if info.retryable() && attempt < c.retry.MaxAttempts {
+				delay := c.retry.backoff(attempt)
+				kind := EventRetry
+				if info.rateLimit {
+					kind = EventRateLimit
+					if ra := meta.get(); ra > 0 {
+						delay = ra
+					}
+					if delay > maxRetryAfter {
+						c.emit(opts, Event{Kind: EventFailed, Op: op, Model: model, Attempt: attempt, MaxAttempts: c.retry.MaxAttempts, Delay: delay, Err: err})
+						return zero, model, fmt.Errorf("%w (сервер просит подождать %s)", wrapError(op, err), delay.Round(time.Second))
+					}
+				}
+				c.emit(opts, Event{Kind: kind, Op: op, Model: model, Attempt: attempt, MaxAttempts: c.retry.MaxAttempts, Delay: delay, Err: err})
+				if sErr := c.sleep(ctx, delay); sErr != nil {
+					return zero, model, wrapError(op, sErr)
+				}
+				continue
+			}
+
+			// Основная модель не отвечает — пробуем запасную.
+			if mi+1 < len(models) && (info.retryable() || info.modelAbsent) {
+				c.emit(opts, Event{Kind: EventFallback, Op: op, Model: model, NextModel: models[mi+1], Attempt: attempt, MaxAttempts: c.retry.MaxAttempts, Err: err})
+				break
+			}
+
+			c.emit(opts, Event{Kind: EventFailed, Op: op, Model: model, Attempt: attempt, MaxAttempts: c.retry.MaxAttempts, Err: err})
+			wrapped := wrapError(op, err)
+			if attempt > 1 {
+				wrapped = fmt.Errorf("%w (попыток: %d)", wrapped, attempt)
+			}
+			return zero, model, wrapped
+		}
+	}
+	return zero, models[len(models)-1], wrapError(op, lastErr)
+}
+
+// truncationBudget — во сколько токенов надо уложить диалог после ошибки
+// «контекст слишком велик».
+func truncationBudget(info errInfo, msgs []Message, maxTokens int) int {
+	if info.ctxLimit > 0 {
+		reserve := maxTokens
+		if reserve <= 0 {
+			reserve = info.ctxLimit / 8
+		}
+		// Оценка токенов приближённая — берём 85 % окна.
+		return (info.ctxLimit - reserve) * 85 / 100
+	}
+	return EstimateMessagesTokens(msgs) / 2
 }
 
 // buildRequest — общий конструктор запроса для Chat и Stream.

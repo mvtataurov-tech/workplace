@@ -8,6 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/mvtataurov-tech/workplace/internal/domain"
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 )
 
 // report показывает результат действия в статус-баре и в чате.
@@ -268,6 +269,14 @@ func (a *App) runSlashCommand(input string) (bool, tea.Cmd) {
 	case "retry", "повторить":
 		return true, a.retryLast()
 
+	case "cache-stats":
+		a.chat.AddSystemMessage(a.cacheStatsText())
+		return true, nil
+
+	case "clear-cache":
+		a.chat.AddSystemMessage(a.clearCacheText())
+		return true, nil
+
 	case "clear":
 		if !a.chat.Clear() {
 			a.chat.AddSystemMessage("⚠ Нельзя очистить чат во время ответа AI")
@@ -282,4 +291,33 @@ func (a *App) runSlashCommand(input string) (bool, tea.Cmd) {
 		return true, nil
 	}
 	return false, nil
+}
+
+// cacheStatsText — ответ на /cache-stats.
+func (a *App) cacheStatsText() string {
+	cache := llm.CacheOf(a.chat.client)
+	if cache == nil {
+		return "Кэш LLM не подключён"
+	}
+	return cache.Stats().String()
+}
+
+// clearCacheText выполняет /clear-cache и возвращает сообщение для чата.
+func (a *App) clearCacheText() string {
+	cache := llm.CacheOf(a.chat.client)
+	if cache == nil {
+		return "Кэш LLM не подключён"
+	}
+	n, err := cache.Clear()
+	if err != nil {
+		return fmt.Sprintf("⚠ Кэш очищен не полностью (удалено записей: %d): %v", n, err)
+	}
+	return fmt.Sprintf("Кэш LLM очищен (удалено записей: %d)", n)
+}
+
+// syncCache удаляет записи кэша, устаревшие из-за изменения артефактов.
+func (a *App) syncCache() {
+	if _, _, err := a.cacheSync.Sync(); err != nil {
+		a.notice = "кэш: " + err.Error()
+	}
 }

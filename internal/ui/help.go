@@ -30,6 +30,7 @@ func helpTextFor(km Keymap) string {
 		"/deploy [команда] — запуск деплоя (команда или WORKPLACE_DEPLOY_CMD)",
 		"/theme [dark|light|high-contrast] — тема (без аргумента — следующая)",
 		"/retry (повторить) — повторить отменённый или прерванный ответ AI",
+		"/cache-stats — статистика кэша LLM · /clear-cache — очистить кэш ответов",
 		"/clear — очистить чат · /help (help, ?, справка) — эта справка",
 		"ci — диалог генерации GitHub Actions workflow",
 		"ci [имя:] cmd ; [имя:] cmd — генерация ci.yml с шагами + git-коммит",
@@ -95,6 +96,8 @@ var chatCommandHelp = [][2]string{
 	{"/build [команда]", "Запустить сборку (по умолчанию go build ./...)"},
 	{"/deploy [команда]", "Запустить деплой (команда или WORKPLACE_DEPLOY_CMD)"},
 	{"/theme [имя]", "Сменить тему: dark, light, high-contrast"},
+	{"/cache-stats", "Статистика кэша LLM: попадания, промахи, сэкономленные токены"},
+	{"/clear-cache", "Очистить кэш ответов LLM"},
 	{"/clear", "Очистить чат"},
 	{"/help", "Показать эту справку"},
 }

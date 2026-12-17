@@ -24,3 +24,26 @@ language: go
 framework: gin            # необязательно: gin, django, express, spring, axum ...
 test_framework: testify   # необязательно: testify, pytest, jest, junit5 ...
 validate: true            # false — не запускать форматтеры и линтеры после генерации
+
+# --- Кэш ответов LLM ---
+#
+# Ответы хранятся в .workplace/cache/llm/{hash}.json. Запись устаревает по TTL,
+# при изменении артефактов этапа (Requirements изменились — кэш Story сброшен)
+# и по команде /clear-cache. Статистика — /cache-stats.
+cache:
+  enabled: true           # false — не читать и не писать кэш
+  ttl: 24h                # срок жизни записи (поддерживаются s, m, h, d)
+  max_size: 100MB         # при превышении удаляются самые старые записи
+
+# --- Повторы и запасная модель ---
+#
+# Повтор при таймауте, сетевой ошибке, 429 и 5xx; при 429 ждём Retry-After.
+# Слишком длинный контекст (400) обрезается автоматически. Журнал —
+# .workplace/logs/llm.log. Переменная WORKPLACE_LLM_MODEL главнее model.
+llm:
+  model: gpt-4
+  fallback_model: gpt-3.5-turbo   # используется, когда model недоступна
+  retry:
+    max_attempts: 3       # всего попыток, включая первую
+    initial_delay: 1s     # дальше 2s, 4s, 8s ...
+    max_delay: 8s

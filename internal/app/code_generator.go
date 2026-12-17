@@ -38,9 +38,10 @@ type CodeGenerator struct {
 	git       gitCommitter
 	config    ProjectConfig
 	validator codeValidator
-	report    ValidationReport // отчёт последней проверки
-	outputDir string           // директория для записи сгенерированных файлов
-	model     string           // модель LLM (пусто — из конфигурации клиента)
+	report    ValidationReport   // отчёт последней проверки
+	outputDir string             // директория для записи сгенерированных файлов
+	model     string             // модель LLM (пусто — из конфигурации клиента)
+	cacheSync *ArtifactCacheSync // инвалидация кэша LLM при изменении артефактов
 }
 
 // NewCodeGenerator создаёт генератор кода. store используется
@@ -86,6 +87,10 @@ func (g *CodeGenerator) SetMaxTokens(n int) {
 	g.builder.SetMaxTokens(n)
 }
 
+// SetCacheSync подключает синхронизацию кэша LLM с артефактами: перед
+// каждой генерацией устаревшие записи кэша удаляются.
+func (g *CodeGenerator) SetCacheSync(s *ArtifactCacheSync) { g.cacheSync = s }
+
 // SetModel задаёт модель LLM для генерации.
 func (g *CodeGenerator) SetModel(model string) {
 	g.model = model
@@ -116,6 +121,11 @@ func (g *CodeGenerator) codeGenPrompt() string {
 func (g *CodeGenerator) GenerateCode(storyID string) error {
 	g.report = ValidationReport{Language: g.config.Language}
 
+	// 0. Кэш LLM актуален, только пока артефакты не менялись.
+	if _, _, err := g.cacheSync.Sync(); err != nil {
+		return err
+	}
+
 	// 1. Контекст из артефактов проекта.
 	messages, err := g.builder.BuildForStory(storyID)
 	if err != nil {
@@ -126,7 +136,10 @@ func (g *CodeGenerator) GenerateCode(storyID string) error {
 	messages = append(messages, llm.Message{Role: "user", Content: g.codeGenPrompt()})
 
 	// 3. Запрос к LLM.
-	resp, err := g.llm.Chat(context.Background(), messages, llm.ChatOptions{Model: g.model})
+	resp, err := g.llm.Chat(context.Background(), messages, llm.ChatOptions{
+		Model:     g.model,
+		CacheTags: []string{StageTag(domain.StageStories)},
+	})
 	if err != nil {
 		return fmt.Errorf("app: запрос кода к LLM: %w", err)
 	}

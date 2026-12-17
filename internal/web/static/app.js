@@ -89,6 +89,7 @@ function scrollDown() {
 const stream = {
   active: false, state: 'idle', tokens: 0, exact: false, max: 0,
   started: 0, firstToken: 0, finished: 0, controller: null, bubble: null, timer: null,
+  notice: '', // статус клиента LLM: повтор, лимит, обрезка контекста, кэш
 };
 
 function speed(now) {
@@ -122,7 +123,7 @@ function renderProgress() {
   if (stream.state === 'idle') { els.progress.hidden = true; return; }
   const now = Date.now();
   els.progress.hidden = false;
-  els.status.textContent = statusText(now);
+  els.status.textContent = statusText(now) + (stream.notice ? ' · ' + stream.notice : '');
   els.status.className = 'status' + (stream.state === 'done' ? ' done'
     : stream.state === 'cancelled' || stream.state === 'failed' ? ' fail' : '');
 
@@ -209,7 +210,7 @@ async function startChat(payload, userText) {
   else addMessage('user', userText);
 
   Object.assign(stream, {
-    state: 'waiting', tokens: 0, exact: false, started: Date.now(), firstToken: 0, finished: 0,
+    state: 'waiting', tokens: 0, exact: false, started: Date.now(), firstToken: 0, finished: 0, notice: '',
     controller: new AbortController(),
   });
   stream.max = Number(els.model.dataset.max || 0);
@@ -239,6 +240,9 @@ async function startChat(payload, userText) {
         stream.state = 'generating';
         if (!stream.exact) stream.tokens++; // один фрагмент ≈ один токен
         scrollDown();
+        renderProgress();
+      } else if (event === 'status') {
+        stream.notice = data.message || '';
         renderProgress();
       } else if (event === 'usage') {
         stream.tokens = data.completionTokens;
