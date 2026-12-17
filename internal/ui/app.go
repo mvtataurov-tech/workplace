@@ -1,13 +1,20 @@
 // Package ui содержит компоненты пользовательского интерфейса
 // TUI-приложения workplace: корневой компонент, сайдбар этапов
-// и чат-панель с интеграцией LLM.
+// и чат-панель с интеграцией LLM и Stage Manager.
 package ui
 
 import (
+	"fmt"
+	"strings"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	workapp "github.com/mvtataurov-tech/workplace/internal/app"
+	"github.com/mvtataurov-tech/workplace/internal/domain"
+	gitmanager "github.com/mvtataurov-tech/workplace/internal/infrastructure/git"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/storage"
 )
 
 // Focus определяет, какая панель в данный момент активна.
@@ -17,6 +24,10 @@ const (
 	FocusSidebar Focus = iota // фокус на левом сайдбаре
 	FocusChat                 // фокус на правой чат-панели
 )
+
+// approvalCommand — команда утверждения текущего этапа,
+// отправляемая из чата.
+const approvalCommand = "утверждаю"
 
 // --- Стили тёмной темы -------------------------------------------------
 
@@ -49,8 +60,9 @@ type App struct {
 	focus             Focus    // активная панель
 	width, height     int      // размеры терминала
 
-	sidebar SidebarModel // левый сайдбар со списком этапов
-	chat    ChatModel    // правая чат-панель (внутри — LLM-клиент)
+	sidebar      SidebarModel        // левый сайдбар со списком этапов
+	chat         ChatModel           // правая чат-панель (внутри — LLM-клиент)
+	stageManager *workapp.StageManager // менеджер этапов и их утверждения
 }
 
 // NewApp создаёт приложение с LLM-клиентом из конфигурации по умолчанию:
@@ -63,7 +75,7 @@ func NewApp() *App {
 
 // NewAppWithClient создаёт приложение с указанным LLM-клиентом.
 func NewAppWithClient(client llm.LLMProvider) *App {
-	app := &App{
+	a := &App{
 		stages: []string{
 			"Epic",
 			"Requirements",
@@ -75,9 +87,17 @@ func NewAppWithClient(client llm.LLMProvider) *App {
 		},
 		focus: FocusSidebar, // по фокус на сайдбаре
 	}
-	app.sidebar = NewSidebar(app.stages)
-	app.chat = NewChatPanel(client)
-	return app
+	a.sidebar = NewSidebar(a.stages)
+	a.chat = NewChatPanel(client)
+
+	// Stage Manager: артефакты в .workplace/, git-репозиторий —
+	// текущая директория запуска (корень проекта).
+	a.stageManager = workapp.NewStageManager(
+		storage.NewFileStore(storage.DefaultDir),
+		gitmanager.NewGitManager("."),
+	)
+
+	return a
 }
 
 // Init — обязательный метод интерфейса tea.Model.
@@ -102,6 +122,29 @@ func (a *App) PrevStage() {
 // CurrentStage возвращает название текущего этапа.
 func (a *App) CurrentStage() string {
 	return a.stages[a.currentStageIndex]
+}
+
+// approveCurrentStage утверждает текущий этап через Stage Manager:
+// обновляет статусы артефактов в хранилище, делает git-коммит
+// «Approve <stage>» и продвигает этап. Результат показывается в чате.
+func (a *App) approveCurrentStage() {
+	// Название этапа из UI («Epic») → доменный Stage («epic»).
+	stage, err := domain.ParseStage(a.CurrentStage())
+	if err != nil {
+		a.chat.AddSystemMessage("⚠ Ошибка утверждения: " + err.Error())
+		return
+	}
+
+	if err := a.stageManager.Transition(stage, domain.Approved); err != nil {
+		a.chat.AddSystemMessage("⚠ Ошибка утверждения этапа: " + err.Error())
+		return
+	}
+
+	message := fmt.Sprintf("✓ Этап «%s» утверждён", stage)
+	if a.currentStageIndex < len(a.stages)-1 {
+		message += fmt.Sprintf(" → %s", a.stages[a.currentStageIndex+1])
+	}
+	a.chat.AddSystemMessage(message)
 }
 
 // Update — обработка сообщений bubbletea (клавиши, размеры окна,
@@ -150,6 +193,14 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.NextStage()
 			return a, nil
 		}
+
+		// Команда «утверждаю» в чате: утверждение текущего этапа
+		// (перехватываем Enter до передачи в чат-панель).
+		if a.focus == FocusChat && msg.String() == "enter" &&
+			strings.EqualFold(strings.TrimSpace(a.chat.InputText()), approvalCommand) {
+			a.approveCurrentStage()
+			return a, nil
+		}
 	}
 
 	// Остальные клавиши передаём чат-панели, если она в фокусе
@@ -166,7 +217,12 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // View — отрисовка интерфейса: сайдбар слева, чат справа.
 func (a *App) View() string {
 	// Сайдбар занимает фиксированную ширину, остальное место — чату.
-	sidebarView := a.sidebar.View(a.currentStageIndex, a.focus == FocusSidebar)
+	// Статусы этапов берутся из Stage Manager и показываются иконками.
+	sidebarView := a.sidebar.View(
+		a.currentStageIndex,
+		a.focus == FocusSidebar,
+		a.stageManager.Statuses(),
+	)
 
 	chatWidth := a.width - 26 // 24 (ширина сайдбара) + разделитель
 	if chatWidth < 10 {
