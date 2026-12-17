@@ -27,7 +27,8 @@ type Response struct {
 	FinishReason     string // причина завершения (stop, length и т.п.)
 }
 
-// StreamChunk — фрагмент потокового ответа.	ype StreamChunk struct {
+// StreamChunk — фрагмент потокового ответа.
+type StreamChunk struct {
 	Content string // текст фрагмента
 	Done    bool   // последний ли это чанк
 	Err     error  // ошибка стрима (заполняется вместе с Done при сбое)
