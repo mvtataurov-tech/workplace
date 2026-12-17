@@ -2,6 +2,8 @@
 
 TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubbletea) — рабочее место с навигацией по этапам жизненного цикла разработки, чат-панелью с LLM и хранилищем артефактов проекта.
 
+> 📋 **Полный перечень требований:** [doc/requirements.md](doc/requirements.md)
+
 ## Возможности
 
 - **Сайдбар** со списком этапов: Epic, Requirements, Architecture, Features, Stories, Implementation, Build
@@ -25,6 +27,7 @@ TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubb
 ```
 cmd/workplace/main.go              — точка входа TUI
 cmd/llmdemo/main.go                — демо LLM-клиента (потоковый вывод)
+doc/requirements.md                — документ требований к проекту
 internal/ui/app.go                 — корневой компонент (модель bubbletea)
 internal/ui/sidebar.go             — левый сайдбар со списком этапов
 internal/ui/chat.go                — правая панель для чата + интеграция LLM
