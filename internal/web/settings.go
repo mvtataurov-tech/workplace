@@ -28,32 +28,47 @@ type settingsDTO struct {
 	APIKeySet    bool     `json:"apiKeySet"`
 	EnvOverrides []string `json:"envOverrides"` // поля, заданные окружением
 	ConfigPath   string   `json:"configPath"`
+
+	// Из .workplace/config.yaml (секция llm), только чтение.
+	FallbackModel    string           `json:"fallbackModel"`
+	Retry            *llm.RetryConfig `json:"retry,omitempty"`
+	ProjectOverrides []string         `json:"projectOverrides"` // поля, перекрытые config.yaml
 }
 
-func toDTO(cfg llm.Config, path string) settingsDTO {
-	cfg = cfg.WithDefaults()
-	over := llm.EnvOverrides()
-	if over == nil {
-		over = []string{}
+// toDTO строит ответ: base — редактируемые настройки (файл + окружение),
+// eff — действующие (с config.yaml); модель показывается действующая.
+func toDTO(base, eff llm.Config, path string) settingsDTO {
+	cfg := base.WithDefaults()
+	env := llm.EnvOverrides()
+	if env == nil {
+		env = []string{}
+	}
+	proj := []string{}
+	if eff.Model != base.Model {
+		proj = append(proj, "model")
 	}
 	return settingsDTO{
 		Endpoint:       cfg.Endpoint,
-		Model:          cfg.Model,
+		Model:          eff.WithDefaults().Model,
 		MaxTokens:      cfg.MaxTokens,
 		TimeoutSeconds: int(cfg.Timeout / time.Second),
 		Temperature:    cfg.Temperature,
 		SystemPrompt:   cfg.SystemPrompt,
 		StreamUsage:    cfg.StreamUsage,
 		APIKeySet:      cfg.APIKey != "",
-		EnvOverrides:   over,
+		EnvOverrides:   env,
 		ConfigPath:     path,
+
+		FallbackModel:    eff.FallbackModel,
+		Retry:            eff.Retry,
+		ProjectOverrides: proj,
 	}
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	writeJSON(w, http.StatusOK, toDTO(s.cfg, s.opts.ConfigPath))
+	writeJSON(w, http.StatusOK, toDTO(s.cfg, s.effectiveLocked(), s.opts.ConfigPath))
 }
 
 // apply накладывает запрос на конфиг. Поля, заданные окружением, пропускаются:
@@ -116,7 +131,11 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	updated := apply(fileCfg, in, envSkip())
+	skip := envSkip()
+	for _, f := range s.projectOverridesLocked() {
+		skip[f] = true // модель задана в config.yaml: JSON её не перекроет, не пишем лишнего
+	}
+	updated := apply(fileCfg, in, skip)
 	if err := updated.Validate(); err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -133,7 +152,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.cfg = cfg
 	s.provider = s.opts.NewProvider(cfg)
-	writeJSON(w, http.StatusOK, toDTO(cfg, s.opts.ConfigPath))
+	writeJSON(w, http.StatusOK, toDTO(cfg, s.effectiveLocked(), s.opts.ConfigPath))
 }
 
 // handleTestSettings проверяет соединение с введёнными (ещё не сохранёнными)
@@ -159,7 +178,7 @@ func (s *Server) handleTestSettings(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	started := time.Now()
-	resp, err := factory(cfg).Chat(ctx, []llm.Message{{Role: "user", Content: "ping"}}, llm.ChatOptions{MaxTokens: 1})
+	resp, err := factory(cfg).Chat(ctx, []llm.Message{{Role: "user", Content: "ping"}}, llm.ChatOptions{MaxTokens: 1, NoCache: true}) // из кэша «ping» дал бы ложный успех
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return

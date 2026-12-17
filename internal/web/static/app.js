@@ -202,19 +202,24 @@ async function* readEvents(resp) {
   }
 }
 
+const CMD_RE = /^\/(cache-stats|clear-cache)$/i;
+
 async function startChat(payload, userText) {
   if (stream.active) return;
   showNotice('');
 
+  // Серверные команды (/cache-stats, /clear-cache) не попадают в историю модели,
+  // поэтому их пузыри помечаются cmd и не считаются «последним вопросом» для повтора.
+  const isCmd = !payload.retry && CMD_RE.test(userText.trim());
   if (payload.retry) removeLastExchange();
-  else addMessage('user', userText);
+  else addMessage('user', userText, isCmd ? 'cmd' : '');
 
   Object.assign(stream, {
     state: 'waiting', tokens: 0, exact: false, started: Date.now(), firstToken: 0, finished: 0, notice: '',
     controller: new AbortController(),
   });
   stream.max = Number(els.model.dataset.max || 0);
-  stream.bubble = addMessage('assistant', '', 'streaming');
+  stream.bubble = addMessage('assistant', '', isCmd ? 'streaming cmd' : 'streaming');
   setBusy(true);
   renderProgress();
 
@@ -274,11 +279,15 @@ async function startChat(payload, userText) {
 // (сервер так же обрезает историю); сам вопрос остаётся.
 function removeLastExchange() {
   const msgs = els.messages.querySelectorAll('.msg');
-  for (let i = msgs.length - 1; i >= 0 && !msgs[i].classList.contains('user'); i--) msgs[i].remove();
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m.classList.contains('user') && !m.classList.contains('cmd')) break;
+    m.remove();
+  }
 }
 
 function lastUserText() {
-  const users = els.messages.querySelectorAll('.msg.user .body');
+  const users = els.messages.querySelectorAll('.msg.user:not(.cmd) .body');
   return users.length ? users[users.length - 1].textContent : '';
 }
 
@@ -340,14 +349,18 @@ function fillSettings(s) {
   $('key-hint').textContent = s.apiKeySet ? 'Ключ задан. Оставьте поле пустым, чтобы не менять.' : 'Ключ не задан.';
   $('settings-path').textContent = 'Файл настроек: ' + s.configPath;
 
-  const locked = s.envOverrides || [];
+  const env = s.envOverrides || [];
+  const proj = s.projectOverrides || [];
+  const locked = env.concat(proj.filter((n) => !env.includes(n)));
   for (const name of LOCKABLE) form.elements[name].disabled = locked.includes(name);
   if (locked.includes('apiKey')) f.clearApiKey.disabled = true;
+  const parts = [];
+  if (env.length) parts.push('Заданы переменными окружения WORKPLACE_LLM_* и не редактируются здесь: ' + env.join(', ') + '.');
+  if (proj.includes('model')) parts.push('Модель задана в .workplace/config.yaml (llm.model); чтобы изменить её, отредактируйте этот файл.');
+  if (s.fallbackModel) parts.push('Запасная модель: ' + s.fallbackModel + ' (llm.fallback_model).');
   const note = $('env-note');
-  note.hidden = locked.length === 0;
-  note.textContent = locked.length
-    ? 'Заданы переменными окружения WORKPLACE_LLM_* и не редактируются здесь: ' + locked.join(', ') + '.'
-    : '';
+  note.hidden = parts.length === 0;
+  note.textContent = parts.join(' ');
 }
 
 function collectSettings() {

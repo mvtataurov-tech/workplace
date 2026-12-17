@@ -110,7 +110,9 @@ func TestCacheStats(t *testing.T) {
 	assert.Contains(t, s.String(), "сэкономлено токенов 20")
 	assert.Contains(t, s.String(), "66.7%")
 
-	// Счётчики переживают перезапуск.
+	// Счётчики переживают перезапуск (на диск они сбрасываются не при
+	// каждом обращении, а по Flush или раз в несколько секунд).
+	cache.Flush()
 	again := NewCache(dir).Stats()
 	assert.Equal(t, 2, again.Hits)
 	assert.Equal(t, 20, again.TokensSaved)
@@ -189,6 +191,8 @@ func TestCacheSyncDependencies(t *testing.T) {
 
 func TestCacheEvictionByMaxSize(t *testing.T) {
 	cache := NewCacheWithConfig(t.TempDir(), CacheConfig{Enabled: true, TTL: time.Hour, MaxSize: 3000})
+	now := time.Now()
+	cache.SetClock(func() time.Time { return now }) // порядок вытеснения задают часы, а не файловая система
 
 	big := strings.Repeat("a", 900)
 	var prompts [][]Message
@@ -196,7 +200,7 @@ func TestCacheEvictionByMaxSize(t *testing.T) {
 		msgs := []Message{{Role: "user", Content: string(rune('a' + i))}}
 		prompts = append(prompts, msgs)
 		require.NoError(t, cache.Store(CacheKey{Messages: msgs}, CacheEntry{Response: big}))
-		time.Sleep(15 * time.Millisecond) // разные mtime: порядок вытеснения — по давности
+		now = now.Add(time.Minute)
 	}
 
 	s := cache.Stats()
@@ -306,4 +310,67 @@ func TestOpenCache(t *testing.T) {
 	cache, err = OpenCache(writeYAML(t, "cache:\n  ttl: нет\n"), t.TempDir())
 	require.Error(t, err)
 	assert.Equal(t, DefaultCacheTTL, cache.Config().TTL)
+}
+
+func TestCacheConfigKeepsValidFieldsOnError(t *testing.T) {
+	cfg, err := LoadCacheConfig(writeYAML(t, "cache:\n  enabled: false\n  ttl: -1h\n  max_size: 5MB\n"))
+	require.Error(t, err)
+	assert.False(t, cfg.Enabled, "явное отключение кэша не должно теряться из-за ошибки в соседнем поле")
+	assert.Equal(t, DefaultCacheTTL, cfg.TTL)
+	assert.EqualValues(t, 5<<20, cfg.MaxSize)
+}
+
+func TestCachePurgeExpired(t *testing.T) {
+	dir := t.TempDir()
+	cache := NewCacheWithConfig(dir, CacheConfig{Enabled: true, TTL: time.Hour, MaxSize: 1 << 20})
+	now := time.Now()
+	cache.SetClock(func() time.Time { return now })
+	cache.Set(helloPrompt, "старый", 1)
+	now = now.Add(30 * time.Minute)
+	cache.Set([]Message{{Role: "user", Content: "новый"}}, "свежий", 1)
+	now = now.Add(45 * time.Minute) // первый старше часа, второй — нет
+
+	assert.Equal(t, 1, cache.PurgeExpired())
+	assert.Equal(t, 1, cache.Stats().Entries)
+}
+
+func TestCacheEvictionDropsExpiredFirst(t *testing.T) {
+	cache := NewCacheWithConfig(t.TempDir(), CacheConfig{Enabled: true, TTL: time.Hour, MaxSize: 2500})
+	now := time.Now()
+	cache.SetClock(func() time.Time { return now })
+	big := strings.Repeat("б", 400) // ≈ 1 КБ с JSON
+
+	old := []Message{{Role: "user", Content: "old"}}
+	require.NoError(t, cache.Store(CacheKey{Messages: old}, CacheEntry{Response: big}))
+	now = now.Add(10 * time.Minute)
+	fresh := []Message{{Role: "user", Content: "fresh"}}
+	require.NoError(t, cache.Store(CacheKey{Messages: fresh}, CacheEntry{Response: big}))
+	now = now.Add(10 * time.Minute)
+	_, hit := cache.Get(old) // «старая» использована позже «свежей»: по LRU пережила бы её
+	require.True(t, hit)
+	now = now.Add(45 * time.Minute) // «старая» теперь просрочена (>1h), «свежая» — нет
+	other := []Message{{Role: "user", Content: "other"}}
+	require.NoError(t, cache.Store(CacheKey{Messages: other}, CacheEntry{Response: big}))
+
+	_, hit = cache.Get(fresh)
+	assert.True(t, hit, "вытеснены просроченные, а не самые давние")
+	_, hit = cache.Get(other)
+	assert.True(t, hit)
+}
+
+func TestCacheStatsMergeAcrossProcesses(t *testing.T) {
+	dir := t.TempDir()
+	a, b := NewCache(dir), NewCache(dir)
+	a.Set(helloPrompt, "x", 5)
+	a.Get(helloPrompt)
+	b.Get(helloPrompt)
+	a.Flush()
+	b.Flush()
+	assert.Equal(t, 2, NewCache(dir).Stats().Hits, "счётчики двух процессов складываются, а не затирают друг друга")
+}
+
+func TestCacheKeyIncludesEndpoint(t *testing.T) {
+	a := CacheKey{Messages: helloPrompt, Model: "m", Endpoint: "http://a/v1"}
+	b := CacheKey{Messages: helloPrompt, Model: "m", Endpoint: "http://b/v1"}
+	assert.NotEqual(t, a.Hash(), b.Hash())
 }

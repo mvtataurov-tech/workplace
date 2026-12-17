@@ -101,6 +101,26 @@ func New(opts Options) (*Server, error) {
 	return s, nil
 }
 
+// effectiveLocked — настройки, которые реально использует клиент: файл и
+// окружение плюс секция llm из .workplace/config.yaml. Вызывать под s.mu.
+func (s *Server) effectiveLocked() llm.Config {
+	if s.opts.Project == nil || s.opts.Project.ConfigPath == "" {
+		return s.cfg
+	}
+	eff, _ := llm.ApplyProjectConfig(s.cfg, s.opts.Project.ConfigPath)
+	return eff
+}
+
+// projectOverridesLocked — поля, которые перекрыты config.yaml и потому
+// не редактируются в окне настроек. Вызывать под s.mu.
+func (s *Server) projectOverridesLocked() []string {
+	over := []string{}
+	if s.effectiveLocked().Model != s.cfg.Model {
+		over = append(over, "model")
+	}
+	return over
+}
+
 // route регистрирует обработчик для метода и пути (несколько методов на один
 // путь допустимы). Шаблоны вида «GET /path» не используем: go.mod объявляет
 // go 1.21, где они не работают.
@@ -227,7 +247,7 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 		hist = append(hist, messageDTO{Role: m.Role, Content: m.Content})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"model":     s.cfg.Model,
+		"model":     s.effectiveLocked().Model,
 		"maxTokens": s.cfg.MaxTokens,
 		"busy":      s.busy,
 		"history":   hist,

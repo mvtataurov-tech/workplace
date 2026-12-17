@@ -53,7 +53,8 @@ func ApplyProjectConfig(cfg Config, path string) (Config, error) {
 	}
 	if raw.LLM.Retry != nil {
 		if err := raw.LLM.Retry.Validate(); err != nil {
-			return cfg, fmt.Errorf("llm: llm.retry в %s: %w", path, err)
+			// Неверный retry не отменяет корректные model / fallback_model.
+			return out, fmt.Errorf("llm: llm.retry в %s: %w", path, err)
 		}
 		r := *raw.LLM.Retry
 		out.Retry = &r

@@ -92,3 +92,12 @@ func TestCodeGeneratorSyncsCacheAndTagsRequest(t *testing.T) {
 	assert.Equal(t, 1, syncer.calls, "кэш синхронизирован перед генерацией")
 	assert.Equal(t, []string{"stories"}, client.opts.CacheTags)
 }
+
+func TestFingerprintIgnoresStatus(t *testing.T) {
+	draft := &domain.Artifact{ID: "a", Content: "1", Status: domain.Draft}
+	approved := &domain.Artifact{ID: "a", Content: "1", Status: domain.Approved}
+	assert.Equal(t, fingerprint([]*domain.Artifact{draft}), fingerprint([]*domain.Artifact{approved}),
+		"утверждение не меняет содержимое и не должно сбрасывать кэш")
+	changed := &domain.Artifact{ID: "a", Content: "2"}
+	assert.NotEqual(t, fingerprint([]*domain.Artifact{draft}), fingerprint([]*domain.Artifact{changed}))
+}

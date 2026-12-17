@@ -73,7 +73,7 @@ func fingerprint(list []*domain.Artifact) string {
 		for _, k := range keys {
 			meta += k + "=" + a.Metadata[k] + ";"
 		}
-		parts = append(parts, fmt.Sprintf("%s|%s|%s|%s|%s", a.ID, a.Type, a.Title, a.Status, meta+"\x00"+a.Content))
+		parts = append(parts, fmt.Sprintf("%s|%s|%s|%s", a.ID, a.Type, a.Title, meta+"\x00"+a.Content))
 	}
 	sort.Strings(parts)
 	h := sha256.New()
