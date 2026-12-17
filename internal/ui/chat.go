@@ -15,37 +15,6 @@ import (
 // бесконечного набора; edge case с очень длинными сообщениями).
 const maxInputRunes = 1024
 
-var (
-	// chatBorderStyle — рамка чат-панели (серая, когда не в фокусе).
-	chatBorderStyle = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lipgloss.Color("#444444"))
-
-	// chatFocusedStyle — рамка чат-панели в фокусе (акцентная).
-	chatFocusedStyle = lipgloss.NewStyle().
-				Border(lipgloss.RoundedBorder()).
-				BorderForeground(accentColor)
-
-	// inputStyle — строка ввода сообщения.
-	inputStyle = lipgloss.NewStyle().Bold(true)
-
-	// messageStyle — текст сообщения в истории чата.
-	messageStyle = lipgloss.NewStyle()
-
-	// userLabelStyle — метка сообщения пользователя («Вы»).
-	userLabelStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(fgColor)
-
-	// assistantLabelStyle — метка сообщения ассистента («AI»).
-	assistantLabelStyle = lipgloss.NewStyle().
-				Bold(true).
-				Foreground(accentColor)
-
-	// hintStyle — подсказки и индикаторы (тусклый текст).
-	hintStyle = lipgloss.NewStyle().Faint(true)
-)
-
 // llmChunkMsg — сообщение bubbletea с фрагментом потокового ответа LLM.
 type llmChunkMsg struct {
 	chunk llm.StreamChunk
@@ -60,6 +29,8 @@ type ChatModel struct {
 	stream    <-chan llm.StreamChunk // активный поток ответа (nil, если нет запроса)
 	loading   bool                   // идёт ли запрос к LLM
 	streaming bool                   // идёт ли стриминг ответа
+	replies   int                    // сколько ответов LLM получено за сессию
+	lastReply string                 // последний завершённый ответ LLM (для сохранения артефакта)
 }
 
 // NewChatPanel создаёт чат-панель с указанным LLM-клиентом.
@@ -78,6 +49,25 @@ func (c ChatModel) InputText() string {
 // команда не оставалась в поле ввода.
 func (c *ChatModel) ClearInput() {
 	c.input = ""
+}
+
+// Loading сообщает, идёт ли запрос к LLM (ответ ещё не получен целиком).
+func (c ChatModel) Loading() bool { return c.loading }
+
+// LastReply возвращает последний завершённый ответ LLM.
+func (c ChatModel) LastReply() string { return c.lastReply }
+
+// Clear очищает историю чата, строку ввода и сохранённый ответ.
+// Во время запроса к LLM очистка не выполняется (возвращает false),
+// чтобы не потерять приходящий ответ.
+func (c *ChatModel) Clear() bool {
+	if c.loading {
+		return false
+	}
+	c.messages = nil
+	c.input = ""
+	c.lastReply = ""
+	return true
 }
 
 // AddSystemMessage добавляет служебное сообщение в историю чата
@@ -216,9 +206,18 @@ func (c *ChatModel) handleChunk(chunk llm.StreamChunk) (ChatModel, tea.Cmd) {
 
 	// --- Поток завершён ---
 	if chunk.Done {
+		wasStreaming := c.streaming
 		c.loading = false
 		c.streaming = false
 		c.stream = nil
+
+		// Завершённый ответ запоминаем для сохранения в артефакт.
+		if wasStreaming && len(c.messages) > 0 {
+			if last := c.messages[len(c.messages)-1]; last.Role == "assistant" && last.Content != "" {
+				c.lastReply = last.Content
+				c.replies++
+			}
+		}
 
 		// Пустой ответ — убираем пустое сообщение ассистента.
 		if len(c.messages) > 0 && c.messages[len(c.messages)-1].Role == "assistant" &&

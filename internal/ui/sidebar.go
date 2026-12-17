@@ -14,33 +14,6 @@ const SidebarWidth = 30
 // SidebarInnerWidth — ширина содержимого сайдбара (без внутренних отступов).
 const SidebarInnerWidth = SidebarWidth - 4
 
-var (
-	// sidebarStyle — рамка и фон левого сайдбара.
-	sidebarStyle = lipgloss.NewStyle().
-			Width(SidebarWidth).
-			Padding(1, 2).
-			Background(bgColor).
-			Foreground(fgColor).
-			BorderRight(true).
-			BorderForeground(lipgloss.Color("#444444"))
-
-	// selectedStyle — выделенный (текущий) этап.
-	selectedStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(accentColor)
-
-	// itemStyle — обычный пункт списка.
-	itemStyle = lipgloss.NewStyle()
-
-	// statusApprovedStyle — иконка утверждённого этапа (зелёная).
-	statusApprovedStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#9ece6a"))
-
-	// statusReviewStyle — иконка этапа на ревью (жёлтая).
-	statusReviewStyle = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#e0af68"))
-)
-
 // SidebarModel — левый сайдбар со списком этапов и их статусами.
 type SidebarModel struct {
 	stages []string // список этапов

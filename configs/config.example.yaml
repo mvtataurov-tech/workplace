@@ -1,0 +1,16 @@
+# Пример настроек интерфейса: скопируйте в .workplace/config.yaml
+#
+# theme — dark (по умолчанию) | light | high-contrast
+theme: dark
+
+# keybindings — любые действия можно переопределить, остальные остаются
+# по умолчанию. Формат клавиш — как у bubbletea: ctrl+s, alt+x, f5, esc.
+keybindings:
+  save: ctrl+s            # сохранить текущий артефакт (последний ответ AI)
+  approve: ctrl+enter     # утвердить текущий этап (в терминале приходит как ctrl+j)
+  task_tracker: ctrl+b    # открыть / закрыть таск-трекер
+  clear_chat: ctrl+l      # очистить чат
+  rebuild: ctrl+r         # перезапустить сборку
+  theme: ctrl+t           # переключить тему
+  help: "?"               # справка (единственная клавиша, которой можно назначить символ)
+  close: esc              # закрыть окно / отменить / выйти
