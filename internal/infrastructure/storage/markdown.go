@@ -103,7 +103,7 @@ func ParseArtifact(data []byte) (*domain.Artifact, error) {
 		if !ok {
 			return nil, fmt.Errorf("storage: строка %d front-matter не формата key: value: %q", i+1, line)
 		}
-		fields[strings.TrimSpace(key)] = strings.TrimSpace(value)
+		fields[strings.TrimSpace(key)] = unquoteValue(strings.TrimSpace(value))
 	}
 
 	a := &domain.Artifact{Metadata: make(map[string]string)}
@@ -130,4 +130,17 @@ func ParseArtifact(data []byte) (*domain.Artifact, error) {
 		return nil, err
 	}
 	return a, nil
+}
+
+// unquoteValue снимает обрамляющие кавычки со значения YAML-поля:
+// version: "2" -> 2, title: 'Текст' -> Текст.
+// Кавычки снимаются только если они парные (одинарные с обеих сторон).
+func unquoteValue(v string) string {
+	if len(v) >= 2 {
+		first, last := v[0], v[len(v)-1]
+		if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+			return v[1 : len(v)-1]
+		}
+	}
+	return v
 }
