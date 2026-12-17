@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
@@ -92,6 +93,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "слишком длинное сообщение")
 		return
 	}
+	if cmd, ok := chatCommand(text); ok && !req.Retry {
+		s.mu.Unlock()
+		s.serveChatCommand(w, flusher, cmd)
+		return
+	}
 	s.history = append(s.history, llm.Message{Role: "user", Content: text})
 	s.persistLocked() // вопрос сохраняется сразу: он переживёт и падение сервера
 	history := append([]llm.Message(nil), s.history...)
@@ -121,16 +127,35 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	tokens, exact := 0, false
 
-	if !sse(w, flusher, "start", map[string]any{"model": cfg.Model, "maxTokens": cfg.MaxTokens}) {
+	// События клиента (повтор, лимит, обрезка, fallback) приходят из горутин
+	// запроса: запись в ответ сериализуем и прекращаем по выходу из обработчика.
+	var wmu sync.Mutex
+	closed := false
+	send := func(event string, data any) bool {
+		wmu.Lock()
+		defer wmu.Unlock()
+		return !closed && sse(w, flusher, event, data)
+	}
+	defer func() { wmu.Lock(); closed = true; wmu.Unlock() }()
+
+	if !send("start", map[string]any{"model": cfg.Model, "maxTokens": cfg.MaxTokens}) {
 		return
 	}
 
-	chunks, err := provider.Stream(ctx, history, llm.ChatOptions{MaxTokens: cfg.MaxTokens, StreamUsage: cfg.StreamUsage})
+	chunks, err := provider.Stream(ctx, history, llm.ChatOptions{
+		MaxTokens:   cfg.MaxTokens,
+		StreamUsage: cfg.StreamUsage,
+		NoCache:     req.Retry, // повтор нужен ради нового ответа
+		OnEvent: func(e llm.Event) {
+			send("status", map[string]any{"kind": string(e.Kind), "message": e.Message(), "delayMs": e.Delay.Milliseconds()})
+		},
+	})
 	if err != nil {
-		sse(w, flusher, "error", map[string]any{"message": err.Error(), "tokens": 0})
+		send("error", map[string]any{"message": err.Error(), "tokens": 0})
 		return
 	}
 
+	cachedSent := false
 	ping := time.NewTicker(heartbeatInterval)
 	defer ping.Stop()
 
@@ -140,37 +165,46 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			return // клиент отключился или нажал «Стоп»
 
 		case <-ping.C:
-			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
+			wmu.Lock()
+			_, err := fmt.Fprint(w, ": ping\n\n")
+			if err == nil {
+				flusher.Flush()
+			}
+			wmu.Unlock()
+			if err != nil {
 				return
 			}
-			flusher.Flush()
 
 		case c, open := <-chunks:
 			if !open { // поток закрыт без завершающего чанка
-				sse(w, flusher, "done", doneEvent(tokens, exact, started))
+				send("done", doneEvent(tokens, exact, started))
 				return
 			}
 			if c.Err != nil {
-				sse(w, flusher, "error", map[string]any{"message": c.Err.Error(), "tokens": tokens})
+				send("error", map[string]any{"message": c.Err.Error(), "tokens": tokens})
 				return
 			}
 			if c.Usage != nil && c.Usage.CompletionTokens > 0 {
 				tokens, exact = c.Usage.CompletionTokens, true
-				if !sse(w, flusher, "usage", map[string]int{"completionTokens": tokens}) {
+				if !send("usage", map[string]int{"completionTokens": tokens}) {
 					return
 				}
+			}
+			if c.Cached && !cachedSent {
+				cachedSent = true
+				send("status", map[string]any{"kind": "cache_hit", "message": "ответ из кэша"})
 			}
 			if c.Content != "" {
 				reply.WriteString(c.Content)
 				if !exact {
 					tokens++ // один фрагмент потока ≈ один токен
 				}
-				if !sse(w, flusher, "token", map[string]string{"t": c.Content}) {
+				if !send("token", map[string]string{"t": c.Content}) {
 					return
 				}
 			}
 			if c.Done {
-				sse(w, flusher, "done", doneEvent(tokens, exact, started))
+				send("done", doneEvent(tokens, exact, started))
 				return
 			}
 		}
@@ -179,4 +213,28 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 func doneEvent(tokens int, exact bool, started time.Time) map[string]any {
 	return map[string]any{"tokens": tokens, "exact": exact, "ms": time.Since(started).Milliseconds()}
+}
+
+// serveChatCommand отвечает на /cache-stats и /clear-cache тем же SSE-потоком,
+// что и обычный ответ; в историю чата команда и ответ не попадают.
+func (s *Server) serveChatCommand(w http.ResponseWriter, f http.Flusher, cmd string) {
+	started := time.Now()
+	text := s.runChatCommand(cmd)
+
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	s.mu.Lock()
+	model, maxTokens := s.cfg.Model, s.cfg.MaxTokens
+	s.mu.Unlock()
+	if !sse(w, f, "start", map[string]any{"model": model, "maxTokens": maxTokens, "command": cmd}) {
+		return
+	}
+	if !sse(w, f, "token", map[string]string{"t": text}) {
+		return
+	}
+	sse(w, f, "done", doneEvent(0, true, started))
 }

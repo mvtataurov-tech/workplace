@@ -38,6 +38,9 @@ type Options struct {
 	HistoryPath string
 	// NewProvider — фабрика провайдера; по умолчанию llm.NewLLMClient.
 	NewProvider ProviderFactory
+	// Project — общие компоненты LLM: кэш ответов, журнал, config.yaml.
+	// nil — клиент без кэша и журнала.
+	Project *llm.Project
 	// AllowAnyHost отключает проверку заголовка Host (нужна при публикации
 	// не на loopback). По умолчанию принимаются только localhost-адреса.
 	AllowAnyHost bool
@@ -60,7 +63,14 @@ type Server struct {
 // New создаёт сервер: читает настройки (отсутствие файла — не ошибка).
 func New(opts Options) (*Server, error) {
 	if opts.NewProvider == nil {
-		opts.NewProvider = func(c llm.Config) llm.LLMProvider { return llm.NewLLMClient(c) }
+		project := opts.Project
+		opts.NewProvider = func(c llm.Config) llm.LLMProvider {
+			if project == nil {
+				return llm.NewLLMClient(c)
+			}
+			client, _ := project.NewClient(c) // ошибка config.yaml не мешает работе
+			return client
+		}
 	}
 	cfg, err := llm.LoadConfigOptional(opts.ConfigPath)
 	if err != nil {
@@ -83,6 +93,8 @@ func New(opts Options) (*Server, error) {
 	s.route("GET", "/api/state", s.handleState)
 	s.route("POST", "/api/chat", s.handleChat)
 	s.route("POST", "/api/chat/clear", s.handleClear)
+	s.route("GET", "/api/cache/stats", s.handleCacheStats)
+	s.route("POST", "/api/cache/clear", s.handleCacheClear)
 	s.route("GET", "/api/settings", s.handleGetSettings)
 	s.route("PUT", "/api/settings", s.handlePutSettings)
 	s.route("POST", "/api/settings/test", s.handleTestSettings)

@@ -31,9 +31,19 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Кэш ответов, журнал ошибок и настройки llm: из .workplace/config.yaml.
+	project, warns := llm.OpenDefaultProject()
+	defer project.Close()
+	client, cfgErr := project.NewClient(cfg)
+	if cfgErr != nil {
+		warns = append(warns, cfgErr)
+	}
+
 	// Создаём LLM-клиент и передаём его в TUI.
-	client := llm.NewLLMClient(cfg)
 	app := ui.NewAppWithClient(client)
+	for _, w := range warns {
+		app.ShowWarning(w.Error())
+	}
 
 	// tea.WithAltScreen — работаем в альтернативном буфере экрана,
 	// чтобы интерфейс не смешивался с выводом терминала.

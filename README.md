@@ -294,6 +294,23 @@ type LLMProvider interface {
 
 Конфигурация (приоритет: **env > JSON-файл > дефолты**): `WORKPLACE_LLM_ENDPOINT`, `WORKPLACE_LLM_API_KEY`, `WORKPLACE_LLM_MODEL`, `WORKPLACE_LLM_MAX_TOKENS` или `-config configs/llm-studio.example.json`. Ошибки: `llm.ErrTimeout`, `llm.ErrNetwork`, коды API.
 
+## Кэш и повторы запросов LLM
+
+Ответы LLM кэшируются в `.workplace/cache/llm/{hash}.json` (ключ — хэш промпта и параметров), ошибки сети, 429 и 5xx повторяются с экспоненциальной задержкой, а при недоступности основной модели используется запасная. Настройки — в `.workplace/config.yaml`:
+
+```yaml
+cache:
+  enabled: true
+  ttl: 24h
+  max_size: 100MB
+llm:
+  model: gpt-4
+  fallback_model: gpt-3.5-turbo
+  retry: {max_attempts: 3, initial_delay: 1s, max_delay: 8s}
+```
+
+Команды чата: `/cache-stats` (попадания, промахи, сэкономленные токены), `/clear-cache`. Журнал ошибок — `.workplace/logs/llm.log`. Подробности — в [doc/cache-retry.md](doc/cache-retry.md).
+
 ## Веб-версия
 
 `./scripts/run-web.sh` → `http://127.0.0.1:8080`: чат со стримингом по SSE, прогресс-бар, отмена, повтор и окно «Настройки». Подробности и API — в [doc/web.md](doc/web.md).

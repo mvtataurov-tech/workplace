@@ -40,7 +40,20 @@ func main() {
 		cfg.Model = *model
 	}
 
-	client := llm.NewLLMClient(cfg)
+	project, warns := llm.OpenDefaultProject()
+	defer project.Close()
+	client, cfgErr := project.NewClient(cfg)
+	if cfgErr != nil {
+		warns = append(warns, cfgErr)
+	}
+	for _, w := range warns {
+		fmt.Fprintf(os.Stderr, "предупреждение: %v\n", w)
+	}
+	cfg = client.Config()
+	if *model != "" {
+		cfg.Model = *model // флаг главнее config.yaml
+	}
+	client.SetEventHandler(func(e llm.Event) { fmt.Fprintf(os.Stderr, "[llm] %s\n", e.Message()) })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -50,7 +63,7 @@ func main() {
 	// Потоковый запрос — выводим фрагменты по мере поступления.
 	chunks, err := client.Stream(ctx, []llm.Message{
 		{Role: "user", Content: *prompt},
-	}, llm.ChatOptions{})
+	}, llm.ChatOptions{Model: *model})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ошибка запуска стрима: %v\n", err)
 		os.Exit(1)

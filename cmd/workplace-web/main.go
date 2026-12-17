@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 	"github.com/mvtataurov-tech/workplace/internal/web"
 )
 
@@ -47,7 +48,14 @@ func main() {
 		os.Exit(2)
 	}
 
-	srv, err := web.New(web.Options{ConfigPath: *configPath, HistoryPath: *historyPath, AllowAnyHost: *allowRemote})
+	// Кэш ответов, журнал ошибок и секция llm из .workplace/config.yaml.
+	project, warns := llm.OpenDefaultProject()
+	defer project.Close()
+	for _, w := range warns {
+		fmt.Fprintf(os.Stderr, "предупреждение: %v\n", w)
+	}
+
+	srv, err := web.New(web.Options{ConfigPath: *configPath, HistoryPath: *historyPath, AllowAnyHost: *allowRemote, Project: project})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ошибка настройки: %v\n", err)
 		os.Exit(1)

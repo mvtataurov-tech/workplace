@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -54,6 +55,30 @@ func isRetryCommand(s string) bool {
 	return false
 }
 
+// statusNotice — потокобезопасное хранилище последнего статуса LLM-клиента
+// (повтор, ожидание лимита, обрезка контекста, смена модели, ответ из кэша).
+// Пишется из горутины запроса, читается при отрисовке (её запускает
+// периодический таймер индикатора).
+type statusNotice struct {
+	mu   sync.Mutex
+	text string
+}
+
+func (n *statusNotice) set(text string) {
+	n.mu.Lock()
+	n.text = text
+	n.mu.Unlock()
+}
+
+func (n *statusNotice) get() string {
+	if n == nil {
+		return ""
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.text
+}
+
 // ChatModel — правая панель для чата: поле ввода, история сообщений
 // и интеграция с LLM-клиентом (стриминг ответа по фрагментам).
 type ChatModel struct {
@@ -75,6 +100,12 @@ type ChatModel struct {
 	streamUsage bool               // просить у сервера точное число токенов
 	canRetry    bool               // последний запрос прерван и его можно повторить
 	now         func() time.Time   // источник времени (подменяется в тестах)
+
+	// Кэш и повторы LLM.
+	notice     *statusNotice   // последний статус клиента (retry / лимит / кэш)
+	cacheTags  func() []string // теги кэша текущего запроса (этап); nil — без тегов
+	beforeSend func()          // хук перед отправкой (синхронизация кэша с артефактами)
+	skipCache  bool            // следующий запрос — в обход кэша (/retry)
 }
 
 // clock возвращает текущее время (с учётом подмены в тестах).
@@ -97,6 +128,16 @@ func (c *ChatModel) SetMaxTokens(n int) {
 
 // SetStreamUsage включает запрос точного числа токенов у сервера.
 func (c *ChatModel) SetStreamUsage(on bool) { c.streamUsage = on }
+
+// SetCacheTags задаёт функцию, возвращающую теги кэша запроса (этап),
+// чтобы ответы инвалидировались при изменении артефактов.
+func (c *ChatModel) SetCacheTags(f func() []string) { c.cacheTags = f }
+
+// SetBeforeSend задаёт хук, вызываемый перед каждым запросом к LLM.
+func (c *ChatModel) SetBeforeSend(f func()) { c.beforeSend = f }
+
+// Notice возвращает последний статус LLM-клиента («Превышен лимит, ждем 5 сек.»).
+func (c ChatModel) Notice() string { return c.notice.get() }
 
 // IsStreaming сообщает, что запрос к LLM идёт: от отправки сообщения до
 // завершения, отмены или ошибки (включая ожидание первого токена).
@@ -154,6 +195,7 @@ func (c *ChatModel) Retry() tea.Cmd {
 			text := c.messages[i].Content
 			c.messages = c.messages[:i]
 			c.canRetry = false
+			c.skipCache = true // повтор нужен ради нового ответа, не кэшированного
 			return c.SendMessage(text)
 		}
 	}
@@ -221,6 +263,11 @@ func (c *ChatModel) SendMessage(text string) tea.Cmd {
 	c.loading = true
 	c.streaming = false
 	c.canRetry = false
+	if c.beforeSend != nil {
+		c.beforeSend()
+	}
+	notice := &statusNotice{}
+	c.notice = notice
 
 	// Контекст создаём синхронно: CancelStreaming должен работать сразу
 	// после SendMessage, ещё до выполнения возвращаемой команды.
@@ -236,7 +283,16 @@ func (c *ChatModel) SendMessage(text string) tea.Cmd {
 	// обращается к c, чтобы не гоняться с обновлением модели.
 	history := append([]llm.Message(nil), c.messages...)
 	client := c.client
-	opts := llm.ChatOptions{MaxTokens: c.maxTokens, StreamUsage: c.streamUsage}
+	opts := llm.ChatOptions{
+		MaxTokens:   c.maxTokens,
+		StreamUsage: c.streamUsage,
+		NoCache:     c.skipCache,
+		OnEvent:     func(e llm.Event) { notice.set(e.Message()) },
+	}
+	if c.cacheTags != nil {
+		opts.CacheTags = c.cacheTags()
+	}
+	c.skipCache = false
 
 	return func() tea.Msg {
 		chunks, err := client.Stream(ctx, history, opts)
@@ -370,6 +426,10 @@ func (c *ChatModel) handleChunk(chunk llm.StreamChunk) (ChatModel, tea.Cmd) {
 		c.streaming = true
 	}
 
+	if chunk.Cached {
+		c.notice.set("ответ из кэша")
+	}
+
 	// Точное число токенов от сервера заменяет оценку.
 	if chunk.Usage != nil && chunk.Usage.CompletionTokens > 0 {
 		c.progress.Tokens = chunk.Usage.CompletionTokens
@@ -450,6 +510,9 @@ func (c ChatModel) statusLines(width int) []string {
 	}
 	if bar := c.progress.BarLine(now, barWidthFor(width)); bar != "" {
 		lines = append(lines, runningLineStyle.Render(bar))
+	}
+	if n := c.notice.get(); n != "" {
+		lines = append(lines, hintStyle.Render("ℹ "+n))
 	}
 	return lines
 }
