@@ -14,3 +14,13 @@ keybindings:
   theme: ctrl+t           # переключить тему
   help: "?"               # справка (единственная клавиша, которой можно назначить символ)
   close: esc              # закрыть окно / отменить / выйти
+
+# --- Генерация кода (Code Generator) ---
+#
+# language — go | python | javascript | typescript | java | rust
+# (алиасы: golang, py, js, ts). Не указан — определяется по файлам проекта
+# (go.mod, package.json, requirements.txt, pom.xml, Cargo.toml), иначе go.
+language: go
+framework: gin            # необязательно: gin, django, express, spring, axum ...
+test_framework: testify   # необязательно: testify, pytest, jest, junit5 ...
+validate: true            # false — не запускать форматтеры и линтеры после генерации

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/mvtataurov-tech/workplace/internal/domain"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 )
 
@@ -18,31 +19,55 @@ type codeLLM interface {
 
 // GeneratedFile — файл, извлечённый из ответа LLM.
 type GeneratedFile struct {
-	Filename string // имя файла (из директивы «// filename: X» или сгенерированное)
+	Filename string // имя файла (из директивы «// filename: X» / «# filename: X» или сгенерированное)
 	Content  string // содержимое файла
 }
 
+// codeValidator проверяет сгенерированные файлы линтерами языка.
+type codeValidator interface {
+	Validate(ctx context.Context, lang domain.Language, dir string, files []string) ValidationReport
+}
+
 // CodeGenerator генерирует код по истории: собирает контекст через
-// ContextBuilder, запрашивает LLM, парсит code blocks из ответа,
-// записывает файлы в проект и делает git-коммит.
+// ContextBuilder, запрашивает LLM с промптом выбранного языка, парсит
+// code blocks из ответа, записывает файлы, запускает форматтеры и линтеры
+// и делает git-коммит.
 type CodeGenerator struct {
 	builder   *ContextBuilder
 	llm       codeLLM
 	git       gitCommitter
-	outputDir string // директория для записи сгенерированных файлов
-	model     string // модель LLM (пусто — из конфигурации клиента)
+	config    ProjectConfig
+	validator codeValidator
+	report    ValidationReport // отчёт последней проверки
+	outputDir string           // директория для записи сгенерированных файлов
+	model     string           // модель LLM (пусто — из конфигурации клиента)
 }
 
 // NewCodeGenerator создаёт генератор кода. store используется
-// и как хранилище артефактов, и как источник контекста.
-func NewCodeGenerator(llmClient codeLLM, store contextSource, g gitCommitter) *CodeGenerator {
+// и как хранилище артефактов, и как источник контекста. Необязательный
+// config задаёт язык, фреймворк и тестовый фреймворк (по умолчанию — Go).
+func NewCodeGenerator(llmClient codeLLM, store contextSource, g gitCommitter, config ...ProjectConfig) *CodeGenerator {
+	var cfg ProjectConfig
+	if len(config) > 0 {
+		cfg = config[0]
+	}
+	cfg = cfg.normalized()
+
+	builder := NewContextBuilder(store)
+	builder.SetSourceExtensions(cfg.Language.Info().Extensions)
+
 	return &CodeGenerator{
-		builder:   NewContextBuilder(store),
+		builder:   builder,
 		llm:       llmClient,
 		git:       g,
+		config:    cfg,
+		validator: NewCodeValidator(nil),
 		outputDir: ".",
 	}
 }
+
+// Config возвращает действующую конфигурацию проекта.
+func (g *CodeGenerator) Config() ProjectConfig { return g.config }
 
 // SetOutputDir задаёт директорию для записи сгенерированных файлов.
 func (g *CodeGenerator) SetOutputDir(dir string) {
@@ -66,23 +91,39 @@ func (g *CodeGenerator) SetModel(model string) {
 	g.model = model
 }
 
-// codeGenPrompt — инструкция генерации кода (финальное сообщение запроса).
-const codeGenPrompt = "Ты - разработчик. Реализуй следующую историю.\n\n" +
-	"Напиши код на Go. Верни только код в формате:\n\n" +
-	"```go\n// filename: main.go\npackage main\n...\n```\n\n" +
-	"Для каждого файла укажи имя в комментарии «// filename: <имя>» внутри блока кода."
+// SetValidator подменяет валидатор кода (nil отключает проверку).
+func (g *CodeGenerator) SetValidator(v codeValidator) {
+	g.validator = v
+}
+
+// LastReport возвращает отчёт проверки кода после последней генерации.
+func (g *CodeGenerator) LastReport() ValidationReport { return g.report }
+
+// codeGenPrompt возвращает инструкцию генерации для языка проекта.
+func (g *CodeGenerator) codeGenPrompt() string {
+	return llm.CodePrompt(g.config.Language, llm.PromptOptions{
+		Framework:     g.config.Framework,
+		TestFramework: g.config.TestFramework,
+	})
+}
 
 // GenerateCode генерирует код для истории storyID:
-// контекст → LLM → парсинг code blocks → запись файлов → git-коммит.
+// контекст → LLM → парсинг code blocks → запись файлов →
+// форматтеры и линтеры языка → git-коммит.
+//
+// Замечания линтеров не прерывают генерацию (код уже написан и
+// закоммичен): смотрите LastReport.
 func (g *CodeGenerator) GenerateCode(storyID string) error {
+	g.report = ValidationReport{Language: g.config.Language}
+
 	// 1. Контекст из артефактов проекта.
 	messages, err := g.builder.BuildForStory(storyID)
 	if err != nil {
 		return err
 	}
 
-	// 2. Инструкция генерации — последним сообщением.
-	messages = append(messages, llm.Message{Role: "user", Content: codeGenPrompt})
+	// 2. Инструкция генерации для языка проекта — последним сообщением.
+	messages = append(messages, llm.Message{Role: "user", Content: g.codeGenPrompt()})
 
 	// 3. Запрос к LLM.
 	resp, err := g.llm.Chat(context.Background(), messages, llm.ChatOptions{Model: g.model})
@@ -91,7 +132,7 @@ func (g *CodeGenerator) GenerateCode(storyID string) error {
 	}
 
 	// 4. Парсинг code blocks из ответа.
-	files, err := parseCodeBlocks(resp.Content)
+	files, err := parseCodeBlocksFor(resp.Content, g.config.Language)
 	if err != nil {
 		return err
 	}
@@ -117,7 +158,12 @@ func (g *CodeGenerator) GenerateCode(storyID string) error {
 		paths = append(paths, f.Filename)
 	}
 
-	// 6. Git-коммит сгенерированного кода.
+	// 6. Форматтеры и линтеры языка (форматтеры правят файлы до коммита).
+	if g.validator != nil && !g.config.SkipValidation {
+		g.report = g.validator.Validate(context.Background(), g.config.Language, g.outputDir, paths)
+	}
+
+	// 7. Git-коммит сгенерированного кода.
 	message := fmt.Sprintf("feat(%s): generated code", storyID)
 	if err := g.git.Commit(message, paths); err != nil {
 		return fmt.Errorf("app: git commit %q: %w", message, err)
@@ -125,34 +171,49 @@ func (g *CodeGenerator) GenerateCode(storyID string) error {
 	return nil
 }
 
-// parseCodeBlocks извлекает файлы из fenced-блоков кода (```go ... ```).
-// Имя файла каждого блока берётся из комментария «// filename: X»
-// в первых строках блока; если директивы нет — generated_N.go.
+// parseCodeBlocks извлекает файлы из ответа LLM для языка по умолчанию (Go).
 func parseCodeBlocks(response string) ([]GeneratedFile, error) {
+	return parseCodeBlocksFor(response, domain.DefaultLanguage)
+}
+
+// parseCodeBlocksFor извлекает файлы из fenced-блоков кода (```go,
+// ```python, ```ts и т. д.). Имя файла блока берётся из комментария
+// «// filename: X» или «# filename: X» в первых строках блока; если
+// директивы нет — generated_N с расширением языка блока (или lang).
+// Блоки с посторонним тегом (bash, json, text) без директивы filename
+// пропускаются: это пояснения, а не файлы проекта.
+func parseCodeBlocksFor(response string, lang domain.Language) ([]GeneratedFile, error) {
 	var files []GeneratedFile
 
-	lines := strings.Split(response, "\n")
 	inBlock := false
 	index := 0
+	tag := ""
 	var current []string
 
-	for _, line := range lines {
+	for _, line := range strings.Split(response, "\n") {
 		trimmed := strings.TrimSpace(line)
 
 		switch {
-		case !inBlock && (trimmed == "```go" || trimmed == "```"):
-			// Начало блока кода.
+		case !inBlock && strings.HasPrefix(trimmed, "```"):
+			// Начало блока кода; тег — всё после обратных кавычек.
 			inBlock = true
 			current = nil
+			tag = strings.ToLower(strings.TrimSpace(strings.TrimLeft(trimmed, "`")))
 
 		case inBlock && trimmed == "```":
 			// Конец блока — сохраняем файл.
 			inBlock = false
 			index++
-			f, err := toGeneratedFile(current, index)
-			if err == nil {
-				files = append(files, f)
+			f, hasName, err := toGeneratedFile(current, index, blockLanguage(tag, lang))
+			if err != nil {
+				continue
 			}
+			if !hasName && tag != "" {
+				if _, known := domain.LanguageByFenceTag(tag); !known {
+					continue // bash, json, text и т. п. без имени файла
+				}
+			}
+			files = append(files, f)
 
 		case inBlock:
 			current = append(current, line)
@@ -165,10 +226,19 @@ func parseCodeBlocks(response string) ([]GeneratedFile, error) {
 	return files, nil
 }
 
+// blockLanguage выбирает язык блока: по тегу fence, иначе — язык проекта.
+func blockLanguage(tag string, fallback domain.Language) domain.Language {
+	if l, ok := domain.LanguageByFenceTag(tag); ok {
+		return l
+	}
+	return fallback
+}
+
 // toGeneratedFile превращает строки блока в файл. Директива имени
-// («// filename: X») ищется в первых трёх строках и удаляется из тела.
-func toGeneratedFile(lines []string, index int) (GeneratedFile, error) {
-	f := GeneratedFile{Filename: fmt.Sprintf("generated_%d.go", index)}
+// («// filename: X» или «# filename: X») ищется в первых трёх строках и
+// удаляется из тела. hasName сообщает, найдена ли директива.
+func toGeneratedFile(lines []string, index int, lang domain.Language) (f GeneratedFile, hasName bool, err error) {
+	f = GeneratedFile{Filename: fmt.Sprintf("generated_%d%s", index, lang.Extension())}
 
 	body := lines
 	for i, line := range lines {
@@ -177,6 +247,7 @@ func toGeneratedFile(lines []string, index int) (GeneratedFile, error) {
 		}
 		if name, ok := extractFilenameDirective(line); ok {
 			f.Filename = name
+			hasName = true
 			// Убираем строку с директивой из тела файла.
 			body = append(append([]string{}, lines[:i]...), lines[i+1:]...)
 			break
@@ -185,21 +256,34 @@ func toGeneratedFile(lines []string, index int) (GeneratedFile, error) {
 
 	content := strings.TrimSpace(strings.Join(body, "\n"))
 	if content == "" {
-		return f, fmt.Errorf("app: пустой code block #%d", index)
+		return f, hasName, fmt.Errorf("app: пустой code block #%d", index)
 	}
 	f.Content = content + "\n"
 
-	return f, nil
+	return f, hasName, nil
 }
 
-// extractFilenameDirective ищет в строке директиву «// filename: X».
+// commentPrefixes — префиксы комментариев, в которых допустима директива.
+var commentPrefixes = []string{"//", "#", "/*", "<!--", "--"}
+
+// extractFilenameDirective ищет в строке директиву «// filename: X»
+// (также «# filename: X», «/* filename: X */»).
 func extractFilenameDirective(line string) (string, bool) {
-	trimmed := strings.TrimSpace(line)
-	const prefix = "// filename:"
-	if !strings.HasPrefix(strings.ToLower(trimmed), prefix) {
+	rest := strings.TrimSpace(line)
+	matched := false
+	for _, p := range commentPrefixes {
+		if strings.HasPrefix(rest, p) {
+			rest = strings.TrimSpace(rest[len(p):])
+			matched = true
+			break
+		}
+	}
+	const key = "filename:"
+	if !matched || !strings.HasPrefix(strings.ToLower(rest), key) {
 		return "", false
 	}
-	name := strings.TrimSpace(trimmed[len(prefix):])
+	name := strings.TrimSpace(rest[len(key):])
+	name = strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(name, "*/"), "-->"))
 	return name, name != ""
 }
 

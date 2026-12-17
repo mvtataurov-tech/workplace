@@ -165,10 +165,22 @@
 |---|---|---|
 | CG-01 | `GenerateCode(storyID) error` — полный цикл: контекст → LLM → парсинг → файлы → git-коммит | ✅ |
 | CG-02 | Запрос к LLM через узкий интерфейс `codeLLM` (метод Chat); инструкция генерации — финальное сообщение промпта | ✅ |
-| CG-03 | Парсинг ответа: извлечение fenced code blocks (` ```go … ``` ` и ` ``` … ``` `) | ✅ |
-| CG-04 | Имя файла из директивы «`// filename: X`» в первых строках блока (директива удаляется из тела); без директивы — `generated_N.go` | ✅ |
+| CG-03 | Парсинг ответа: извлечение fenced code blocks любого поддерживаемого языка (` ```go `, ` ```python `, ` ```ts ` …, а также ` ``` ` без тега); блоки с посторонним тегом (bash, json) без имени файла пропускаются | ✅ |
+| CG-04 | Имя файла из директивы «`// filename: X`» в первых строках блока (директива удаляется из тела); директива допустима и в виде «`# filename: X`» (Python) или «`/* filename: X */`»; без директивы — `generated_N` с расширением языка | ✅ |
 | CG-05 | Запись файлов в проект (`SetOutputDir`, дефолт `.`), автосоздание поддиректорий; защита от path traversal (`safeJoin`: абсолютные пути и `..` запрещены) | ✅ |
 | CG-06 | Git-коммит «feat(storyID): generated code» с путями созданных файлов | ✅ |
+
+### 2.8a. Поддержка языков программирования (Day 19)
+
+| ID | Требование | Статус |
+|---|---|---|
+| LANG-01 | Поддерживаемые языки (`domain.Language`): Go, Python, JavaScript, TypeScript, Java, Rust; `ParseLanguage` понимает алиасы (`js`, `ts`, `py`, `golang`, `rs`) | ✅ |
+| LANG-02 | `domain.DetectLanguage(dir)`: `go.mod` → Go; `package.json` → JavaScript (с `tsconfig.json` → TypeScript); `requirements.txt` / `pyproject.toml` → Python; `pom.xml` / `build.gradle` → Java; `Cargo.toml` → Rust; без маркеров — по преобладающим расширениям, иначе язык не определён | ✅ |
+| LANG-03 | Конфигурация проекта в `.workplace/config.yaml`: `language`, `framework`, `test_framework`, `validate` (`app.LoadProjectConfig`); приоритет: файл → автоопределение → Go. Ключи `theme` и `keybindings` по-прежнему читает пакет `ui` | ✅ |
+| LANG-04 | Промпт на язык (`llm.CodePrompt`): роль, лучшие практики, стиль, фреймворки, пример кода и формат ответа с директивой `filename` в синтаксисе комментариев языка | ✅ |
+| LANG-05 | `NewCodeGenerator(llm, store, git, config ...ProjectConfig)`: без конфигурации — Go (обратная совместимость); контекст берёт исходники с расширениями выбранного языка | ✅ |
+| LANG-06 | После записи файлов, до коммита, запускаются форматтеры и линтеры (`CodeValidator`): Go — `gofmt`, `go vet`; Python — `black`, `flake8`; JS/TS — `prettier`, `eslint`; Rust — `rustfmt`, `cargo clippy`; для Java шагов нет | ✅ |
+| LANG-07 | Отсутствующий инструмент (в PATH и `node_modules/.bin`) или условие (`go.mod`, `Cargo.toml`) — шаг `skipped`, не ошибка; замечания линтера не прерывают генерацию, отчёт доступен через `LastReport()`; проверку отключает `validate: false` | ✅ |
 
 ---
 
@@ -343,3 +355,4 @@ go test -v ./internal/app/                              # Stage Manager + Contex
 | **5** | Git Manager: `GitProvider`, реализация через git CLI, ветки/коммиты/PR, классификация ошибок, логирование |
 | **6–7** | Stage Manager: переходы этапов, утверждение с git-коммитом; статусы в сайдбаре, команда «утверждаю» в чате |
 | **8–10** | Context Builder (контекст из артефактов + лимит токенов по приоритету) и Code Generator (LLM → code blocks → файлы → git-коммит); скрипты локального запуска |
+| **19** | Поддержка языков программирования: `domain.Language` и автоопределение, промпты на язык, `ProjectConfig` в `.workplace/config.yaml`, линтеры после генерации |
