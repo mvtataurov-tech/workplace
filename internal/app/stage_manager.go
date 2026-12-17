@@ -1,0 +1,178 @@
+// Package app содержит прикладной слой приложения workplace:
+// Stage Manager — логику переходов между этапами разработки
+// и утверждения этапов (интеграция Artifact Store + Git Manager).
+package app
+
+import (
+	"fmt"
+	"path/filepath"
+
+	"github.com/mvtataurov-tech/workplace/internal/domain"
+)
+
+// DefaultArtifactsDir — папка с артефактами по умолчанию
+// (используется для путей файлов в git-коммите).
+const DefaultArtifactsDir = ".workplace"
+
+// artifactStorer — необходимый StageManager набор методов ArtifactStore.
+// storage.FileStore его удовлетворяет структурно.
+type artifactStorer interface {
+	UpdateStatus(id string, status domain.Status) error
+	ListByStage(stage domain.Stage) ([]*domain.Artifact, error)
+}
+
+// gitCommitter — необходимый StageManager набор методов GitProvider.
+// git.GitManager его удовлетворяет структурно.
+type gitCommitter interface {
+	Commit(message string, files []string) error
+}
+
+// StageManager управляет этапами жизненного цикла:
+//
+//	Epic → Requirements → Architecture → Features → Stories → Implementation → Build
+//
+// Статусы этапов: Draft → Review → Approved. Переход на следующий этап
+// возможен только когда текущий Approved; при утверждении этапа его
+// артефакты помечаются Approved в хранилище и фиксируются git-коммитом.
+type StageManager struct {
+	store        artifactStorer
+	git          gitCommitter
+	current      domain.Stage            // текущий этап
+	statuses     map[domain.Stage]domain.Status // статусы всех этапов
+	artifactsDir string                  // папка артефактов (для git)
+}
+
+// NewStageManager создаёт Stage Manager: все этапы начинаются со статуса Draft,
+// текущий — первый (Epic).
+tfunc NewStageManager(store artifactStorer, git gitCommitter) *StageManager {
+	m := &StageManager{
+		store:        store,
+		git:          git,
+		current:      domain.AllStages[0],
+		statuses:     make(map[domain.Stage]domain.Status, len(domain.AllStages)),
+		artifactsDir: DefaultArtifactsDir,
+	}
+	for _, stage := range domain.AllStages {
+		m.statuses[stage] = domain.Draft
+	}
+	return m
+}
+
+// SetArtifactsDir задаёт папку с артефактами (пути файлов для git-коммита).
+func (m *StageManager) SetArtifactsDir(dir string) {
+	if dir != "" {
+		m.artifactsDir = dir
+	}
+}
+
+// GetCurrentStage возвращает текущий этап.
+func (m *StageManager) GetCurrentStage() domain.Stage {
+	return m.current
+}
+
+// GetStageStatus возвращает статус этапа (Draft по умолчанию).
+func (m *StageManager) GetStageStatus(stage domain.Stage) domain.Status {
+	if s, ok := m.statuses[stage]; ok {
+		return s
+	}
+	return domain.Draft
+}
+
+// Statuses возвращает статусы всех этапов в порядке AllStages —
+// удобно для отрисовки сайдбара.
+func (m *StageManager) Statuses() []domain.Status {
+	result := make([]domain.Status, 0, len(domain.AllStages))
+	for _, stage := range domain.AllStages {
+		result = append(result, m.GetStageStatus(stage))
+	}
+	return result
+}
+
+// CanTransition проверяет возможность структурного перехода между этапами:
+//
+//   - этапы должны быть соседними (пропустить этап нельзя);
+//   - прямой переход разрешён только если исходный этап Approved;
+//   - обратный переход (возврат к предыдущему) разрешён всегда.
+func (m *StageManager) CanTransition(from, to domain.Stage) bool {
+	fi, ti := stageIndex(from), stageIndex(to)
+	if fi < 0 || ti < 0 {
+		return false // неизвестный этап
+	}
+
+	diff := ti - fi
+	if diff != 1 && diff != -1 {
+		return false // пропуск этапа — запрещён
+	}
+
+	// Прямой переход — только с утверждённого этапа.
+	if diff == 1 && m.GetStageStatus(from) != domain.Approved {
+		return false
+	}
+	return true
+}
+
+// Transition устанавливает статус этапа. Если утверждается (Approved)
+// ТЕКУЩИЙ этап — выполняются побочные эффекты:
+//
+//  1. Все артефакты этапа помечаются Approved в ArtifactStore.
+//  2. Делается git-коммит «Approve <stage>» с файлами артефактов.
+//  3. Текущий этап переключается на следующий (последний остаётся).
+func (m *StageManager) Transition(stage domain.Stage, status domain.Status) error {
+	if stageIndex(stage) < 0 {
+		return fmt.Errorf("app: неизвестный этап %q", stage)
+	}
+	if !domain.IsValidStatus(status) {
+		return fmt.Errorf("app: неизвестный статус этапа %q", status)
+	}
+
+	m.statuses[stage] = status
+
+	// Утверждение текущего этапа — коммит и продвижение вперёд.
+	if status == domain.Approved && stage == m.current {
+		if err := m.approveStage(stage); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// approveStage выполняет побочные эффекты утверждения этапа:
+// статусы артефактов в хранилище, git-коммит и переход на следующий этап.
+func (m *StageManager) approveStage(stage domain.Stage) error {
+	// 1. Утверждаем все артефакты этапа в хранилище.
+	artifacts, err := m.store.ListByStage(stage)
+	if err != nil {
+		return fmt.Errorf("app: чтение артефактов этапа %q: %w", stage, err)
+	}
+
+	files := make([]string, 0, len(artifacts))
+	for _, a := range artifacts {
+		if err := m.store.UpdateStatus(a.ID, domain.Approved); err != nil {
+			return fmt.Errorf("app: утверждение артефакта %q: %w", a.ID, err)
+		}
+		// Путь к файлу артефакта для git-коммита.
+		files = append(files, filepath.Join(m.artifactsDir, a.ID+".md"))
+	}
+
+	// 2. Git-коммит «Approve <stage>» с файлами артефактов.
+	message := fmt.Sprintf("Approve %s", stage)
+	if err := m.git.Commit(message, files); err != nil {
+		return fmt.Errorf("app: git commit %q: %w", message, err)
+	}
+
+	// 3. Продвигаемся на следующий этап (последний остаётся текущим).
+	if idx := stageIndex(stage); idx < len(domain.AllStages)-1 {
+		m.current = domain.AllStages[idx+1]
+	}
+	return nil
+}
+
+// stageIndex возвращает индекс этапа в AllStages (-1, если неизвестен).
+func stageIndex(s domain.Stage) int {
+	for i, stage := range domain.AllStages {
+		if stage == s {
+			return i
+		}
+	}
+	return -1
+}
