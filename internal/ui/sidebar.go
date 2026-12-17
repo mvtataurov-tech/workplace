@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/mvtataurov-tech/workplace/internal/domain"
 )
 
 // SidebarWidth — фиксированная ширина сайдбара в символах.
@@ -26,9 +28,17 @@ var (
 
 	// itemStyle — обычный пункт списка.
 	itemStyle = lipgloss.NewStyle()
+
+	// statusApprovedStyle — иконка утверждённого этапа (зелёная).
+	statusApprovedStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#9ece6a"))
+
+	// statusReviewStyle — иконка этапа на ревью (жёлтая).
+	statusReviewStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#e0af68"))
 )
 
-// SidebarModel — левый сайдбар со списком этапов.
+// SidebarModel — левый сайдбар со списком этапов и их статусами.
 type SidebarModel struct {
 	stages []string // список этапов
 }
@@ -38,19 +48,34 @@ func NewSidebar(stages []string) SidebarModel {
 	return SidebarModel{stages: stages}
 }
 
+// stageStatusIcon возвращает иконку и стиль статуса этапа:
+// ✓ — approved, ◑ — review, ○ — draft.
+func stageStatusIcon(status domain.Status) (string, lipgloss.Style) {
+	switch status {
+	case domain.Approved:
+		return "✓", statusApprovedStyle
+	case domain.Review:
+		return "◑", statusReviewStyle
+	default:
+		return "○", focusStyle // тусклая иконка черновика
+	}
+}
+
 // View отрисовывает сайдбар.
 //
 // Параметры:
 //   - current — индекс выбранного этапа;
-//   - focused — находится ли фокус на сайдбаре.
-func (s SidebarModel) View(current int, focused bool) string {
+//   - focused — находится ли фокус на сайдбаре;
+//   - statuses — статусы этапов (в порядке s.stages); если короче списка,
+//     этапы без статуса показываются как draft.
+func (s SidebarModel) View(current int, focused bool, statuses []domain.Status) string {
 	var b strings.Builder
 
 	// Заголовок панели.
 	b.WriteString(titleStyle.Render("Этапы"))
 	b.WriteString("\n\n")
 
-	// Список этапов с маркером у выбранного пункта.
+	// Список этапов: маркер выбора + иконка статуса.
 	for i, stage := range s.stages {
 		cursor := "  " // отступ для невыбранных пунктов
 		style := itemStyle
@@ -60,7 +85,15 @@ func (s SidebarModel) View(current int, focused bool) string {
 			style = selectedStyle
 		}
 
-		b.WriteString(style.Render(cursor + stage))
+		// Иконка статуса этапа.
+		icon, iconStyle := stageStatusIcon(domain.Draft)
+		if i < len(statuses) {
+			icon, iconStyle = stageStatusIcon(statuses[i])
+		}
+
+		b.WriteString(style.Render(cursor+stage))
+		b.WriteString(" ")
+		b.WriteString(iconStyle.Render(icon))
 		b.WriteString("\n")
 	}
 
