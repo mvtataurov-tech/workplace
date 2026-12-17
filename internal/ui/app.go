@@ -1,11 +1,13 @@
 // Package ui содержит компоненты пользовательского интерфейса
 // TUI-приложения workplace: корневой компонент, сайдбар этапов
-// и чат-панель.
+// и чат-панель с интеграцией LLM.
 package ui
 
 import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 )
 
 // Focus определяет, какая панель в данный момент активна.
@@ -48,11 +50,19 @@ type App struct {
 	width, height     int      // размеры терминала
 
 	sidebar SidebarModel // левый сайдбар со списком этапов
-	chat    ChatModel    // правая чат-панель
+	chat    ChatModel    // правая чат-панель (внутри — LLM-клиент)
 }
 
-// NewApp создаёт и инициализирует приложение.
+// NewApp создаёт приложение с LLM-клиентом из конфигурации по умолчанию:
+// JSON-файл не указан, настройки берутся из переменных окружения
+// WORKPLACE_LLM_ENDPOINT / WORKPLACE_LLM_API_KEY / WORKPLACE_LLM_MODEL.
 func NewApp() *App {
+	cfg, _ := llm.LoadConfig("")
+	return NewAppWithClient(llm.NewLLMClient(cfg))
+}
+
+// NewAppWithClient создаёт приложение с указанным LLM-клиентом.
+func NewAppWithClient(client llm.LLMProvider) *App {
 	app := &App{
 		stages: []string{
 			"Epic",
@@ -66,7 +76,7 @@ func NewApp() *App {
 		focus: FocusSidebar, // по фокус на сайдбаре
 	}
 	app.sidebar = NewSidebar(app.stages)
-	app.chat = NewChat()
+	app.chat = NewChatPanel(client)
 	return app
 }
 
@@ -94,13 +104,22 @@ func (a *App) CurrentStage() string {
 	return a.stages[a.currentStageIndex]
 }
 
-// Update — обработка сообщений bubbletea (клавиши, размеры окна).
+// Update — обработка сообщений bubbletea (клавиши, размеры окна,
+// фрагменты потокового ответа LLM).
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		// Запомнили размеры терминала для корректной отрисовки.
 		a.width, a.height = msg.Width, msg.Height
 		return a, nil
+
+	case llmChunkMsg:
+		// Фрагмент ответа LLM обрабатываем независимо от фокуса,
+		// чтобы стриминг продолжался, даже если пользователь
+		// переключился на сайдбар.
+		var cmd tea.Cmd
+		a.chat, cmd = a.chat.Update(msg)
+		return a, cmd
 
 	case tea.KeyMsg:
 		switch msg.String() {
