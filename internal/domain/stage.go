@@ -9,13 +9,13 @@ import (
 type Stage string
 
 const (
-	StageEpic         Stage = "epic"         // эпик
-	StageRequirements Stage = "requirements" // требования
-	StageArchitecture Stage = "architecture" // архитектура
-	StageFeatures     Stage = "features"     // функции
-	StageStories      Stage = "stories"      // пользовательские истории
+	StageEpic           Stage = "epic"           // эпик
+	StageRequirements   Stage = "requirements"   // требования
+	StageArchitecture   Stage = "architecture"   // архитектура
+	StageFeatures       Stage = "features"       // функции
+	StageStories        Stage = "stories"        // пользовательские истории
 	StageImplementation Stage = "implementation" // реализация
-	StageBuild        Stage = "build"        // сборка
+	StageBuild          Stage = "build"          // сборка
 )
 
 // AllStages — все этапы в порядке следования.

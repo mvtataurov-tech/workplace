@@ -14,17 +14,17 @@ const SidebarWidth = 24
 var (
 	// sidebarStyle — рамка и фон левого сайдбара.
 	sidebarStyle = lipgloss.NewStyle().
-		Width(SidebarWidth).
-		Padding(1, 2).
-		Background(bgColor).
-		Foreground(fgColor).
-		BorderRight(true).
-		BorderForeground(lipgloss.Color("#444444"))
+			Width(SidebarWidth).
+			Padding(1, 2).
+			Background(bgColor).
+			Foreground(fgColor).
+			BorderRight(true).
+			BorderForeground(lipgloss.Color("#444444"))
 
 	// selectedStyle — выделенный (текущий) этап.
 	selectedStyle = lipgloss.NewStyle().
-		Bold(true).
-		Foreground(accentColor)
+			Bold(true).
+			Foreground(accentColor)
 
 	// itemStyle — обычный пункт списка.
 	itemStyle = lipgloss.NewStyle()
@@ -91,7 +91,7 @@ func (s SidebarModel) View(current int, focused bool, statuses []domain.Status) 
 			icon, iconStyle = stageStatusIcon(statuses[i])
 		}
 
-		b.WriteString(style.Render(cursor+stage))
+		b.WriteString(style.Render(cursor + stage))
 		b.WriteString(" ")
 		b.WriteString(iconStyle.Render(icon))
 		b.WriteString("\n")

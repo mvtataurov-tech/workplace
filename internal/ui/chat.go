@@ -18,13 +18,13 @@ const maxInputRunes = 1024
 var (
 	// chatBorderStyle — рамка чат-панели (серая, когда не в фокусе).
 	chatBorderStyle = lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#444444"))
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("#444444"))
 
 	// chatFocusedStyle — рамка чат-панели в фокусе (акцентная).
 	chatFocusedStyle = lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(accentColor)
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(accentColor)
 
 	// inputStyle — строка ввода сообщения.
 	inputStyle = lipgloss.NewStyle().Bold(true)
@@ -34,13 +34,13 @@ var (
 
 	// userLabelStyle — метка сообщения пользователя («Вы»).
 	userLabelStyle = lipgloss.NewStyle().
-					Bold(true).
-					Foreground(fgColor)
+			Bold(true).
+			Foreground(fgColor)
 
 	// assistantLabelStyle — метка сообщения ассистента («AI»).
 	assistantLabelStyle = lipgloss.NewStyle().
-							Bold(true).
-							Foreground(accentColor)
+				Bold(true).
+				Foreground(accentColor)
 
 	// hintStyle — подсказки и индикаторы (тусклый текст).
 	hintStyle = lipgloss.NewStyle().Faint(true)
@@ -246,7 +246,7 @@ func (c ChatModel) View(stage string, width, height int, focused bool) string {
 	var b strings.Builder
 
 	// Заголовок: этап, к которому относится чат.
-	b.WriteString(titleStyle.Render("Чат — "+stage))
+	b.WriteString(titleStyle.Render("Чат — " + stage))
 	b.WriteString("\n")
 
 	// Область сообщений. Оставляем место под заголовок (1),
@@ -301,7 +301,7 @@ func (c ChatModel) View(stage string, width, height int, focused bool) string {
 	if focused {
 		cursor = lipgloss.NewStyle().Foreground(accentColor).Render("│")
 	}
-	b.WriteString(inputStyle.Render("› "+c.input+cursor))
+	b.WriteString(inputStyle.Render("› " + c.input + cursor))
 
 	// Рамка панели: акцентная при фокусе, серая иначе.
 	style := chatBorderStyle

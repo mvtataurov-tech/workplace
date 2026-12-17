@@ -46,17 +46,17 @@ var (
 var (
 	// appStyle — общий стиль всего приложения.
 	appStyle = lipgloss.NewStyle().
-		Background(bgColor).
-		Foreground(fgColor)
+			Background(bgColor).
+			Foreground(fgColor)
 
 	// titleStyle — заголовки панелей.
 	titleStyle = lipgloss.NewStyle().
-		Bold(true).
-		Foreground(accentColor)
+			Bold(true).
+			Foreground(accentColor)
 
 	// focusStyle — подпись индикатора фокуса внизу сайдбара.
 	focusStyle = lipgloss.NewStyle().
-		Faint(true)
+			Faint(true)
 )
 
 // App — корневой компонент приложения (модель bubbletea).

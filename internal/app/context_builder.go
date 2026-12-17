@@ -158,6 +158,9 @@ func assembleMessages(system string, parts []contextPart, maxTokens int) []llm.M
 	return messages
 }
 
+// truncMarker — пометка об усечении секции.
+const truncMarker = "\n…(обрезано)"
+
 // truncateParts обрезает секции с наименьшим приоритетом (удваивая длину)
 // до тех пор, пока суммарная оценка токенов не станет ≤ maxTokens.
 func truncateParts(parts []contextPart, maxTokens int) []contextPart {
@@ -188,13 +191,15 @@ func truncateParts(parts []contextPart, maxTokens int) []contextPart {
 			break // все секции пустые — дальше обрезать нечего
 		}
 
-		runes := []rune(parts[idx].content)
-		if len(runes) <= 8 {
+		// Пометку убираем перед повторным усечением, чтобы длина
+		// секции строго убывала (иначе цикл становится бесконечным).
+		runes := []rune(strings.TrimSuffix(parts[idx].content, truncMarker))
+		if len(runes) <= 2*utf8.RuneCountInString(truncMarker) {
 			parts[idx].content = "" // совсем маленькая — удаляем
 			continue
 		}
 		// Усекаем секцию вдвое с пометкой.
-		parts[idx].content = string(runes[:len(runes)/2]) + "\n…(обрезано)"
+		parts[idx].content = string(runes[:len(runes)/2]) + truncMarker
 	}
 
 	return parts

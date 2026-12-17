@@ -114,7 +114,7 @@ func TestReviewDoesNotAdvanceStage(t *testing.T) {
 
 	assert.Equal(t, domain.Review, manager.GetStageStatus(domain.StageEpic))
 	assert.Equal(t, domain.StageEpic, manager.GetCurrentStage()) // всё ещё Epic
-	assert.Empty(t, g.commits)                                    // коммита нет
+	assert.Empty(t, g.commits)                                   // коммита нет
 }
 
 func TestApproveAllStagesSequentially(t *testing.T) {

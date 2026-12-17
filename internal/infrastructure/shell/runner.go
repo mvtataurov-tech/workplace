@@ -271,45 +271,49 @@ func (r *Runner) StreamEx(ctx context.Context, command, workDir string) (<-chan 
 		scanLines(stderrPipe, stderrCh)
 	}()
 
-	// Завершение стрима: ждём либо естественного конца читателей, либо
-	// отмены контекста. При отмене exec.CommandContext убивает только сам
-	// shell — потомки (sleep и т.п.) могут удержать write-энд пайпов, и
-	// сканеры зависнут. Тогда принудительно закрываем read-энды: Read
-	// вернёт ошибку, сканеры выйдут — и только после этого закрываем
-	// каналы строк (иначе «send on closed channel»).
-	finished := make(chan struct{})
+	// Ожидание завершения — в отдельной горутине: StreamEx возвращает
+	// каналы сразу, иначе стриминг был бы блокирующим.
 	go func() {
-		readers.Wait()
-		close(finished)
-	}()
+		// Завершение стрима: ждём либо естественного конца читателей, либо
+		// отмены контекста. При отмене exec.CommandContext убивает только сам
+		// shell — потомки (sleep и т.п.) могут удержать write-энд пайпов, и
+		// сканеры зависнут. Тогда принудительно закрываем read-энды: Read
+		// вернёт ошибку, сканеры выйдут — и только после этого закрываем
+		// каналы строк (иначе «send on closed channel»).
+		finished := make(chan struct{})
+		go func() {
+			readers.Wait()
+			close(finished)
+		}()
 
-	select {
-	case <-finished:
-	case <-effCtx.Done():
-		_ = stdoutPipe.Close()
-		_ = stderrPipe.Close()
-		<-finished // сканеры гарантированно завершились
-	}
-
-	close(stdoutCh)
-	close(stderrCh)
-
-	waitErr := cmd.Wait()
-	switch {
-	case waitErr == nil:
-		doneCh <- nil
-	default:
-		var exitErr *exec.ExitError
-		switch {
-		case errors.As(waitErr, &exitErr):
-			doneCh <- r.classify(effCtx, command, exitErr, "")
-		case errors.Is(waitErr, exec.ErrNotFound):
-			doneCh <- &CommandNotFoundError{Command: command}
-		default:
-			doneCh <- fmt.Errorf("shell: %w", waitErr)
+		select {
+		case <-finished:
+		case <-effCtx.Done():
+			_ = stdoutPipe.Close()
+			_ = stderrPipe.Close()
+			<-finished // сканеры гарантированно завершились
 		}
-	}
-	cancel() // освобождаем ресурсы таймаута
+
+		close(stdoutCh)
+		close(stderrCh)
+
+		waitErr := cmd.Wait()
+		switch {
+		case waitErr == nil:
+			doneCh <- nil
+		default:
+			var exitErr *exec.ExitError
+			switch {
+			case errors.As(waitErr, &exitErr):
+				doneCh <- r.classify(effCtx, command, exitErr, "")
+			case errors.Is(waitErr, exec.ErrNotFound):
+				doneCh <- &CommandNotFoundError{Command: command}
+			default:
+				doneCh <- fmt.Errorf("shell: %w", waitErr)
+			}
+		}
+		cancel() // освобождаем ресурсы таймаута
+	}()
 
 	return stdoutCh, stderrCh, doneCh, nil
 }

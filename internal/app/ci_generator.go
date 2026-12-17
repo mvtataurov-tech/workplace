@@ -77,7 +77,7 @@ func (c *CIConfig) normalize() error {
 	c.Steps = steps
 
 	if len(c.Steps) == 0 {
-		return fmt.Errorf("app: ci: не задано ни одного шага")
+		return fmt.Errorf("app: ci: список шагов пуст: нет шагов для workflow")
 	}
 	return nil
 }
@@ -130,13 +130,13 @@ func (g *CICDGenerator) Generate(cfg CIConfig, commit bool) (string, error) {
 	// 3. Git-коммит workflow.
 	if commit && g.git != nil {
 		message := "ci: add GitHub Actions workflow"
-		files := []string{filepath.ToSlash(filepath.Join(g.outputDir, WorkflowPath))}
+		files := []string{WorkflowPath}
 		if err := g.git.Commit(message, files); err != nil {
-			return filepath.ToSlash(path), fmt.Errorf("app: ci: git commit %q: %w", message, err)
+			return WorkflowPath, fmt.Errorf("app: ci: git commit %q: %w", message, err)
 		}
 	}
 
-	return filepath.ToSlash(path), nil
+	return WorkflowPath, nil
 }
 
 // RenderWorkflowYAML рендерит содержимое workflow-файла (чистая функция,
