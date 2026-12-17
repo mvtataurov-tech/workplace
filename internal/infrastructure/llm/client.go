@@ -36,11 +36,11 @@ var _ LLMProvider = (*LLMClient)(nil)
 func NewLLMClient(config Config) *LLMClient {
 	cfg := config.WithDefaults()
 
-	// HTTP-клиент с общим таймаутом на запрос.
-	httpClient := &http.Client{Timeout: cfg.Timeout}
-
 	openaiCfg := openai.DefaultConfig(cfg.APIKey)
 	openaiCfg.BaseURL = cfg.Endpoint // endpoint для LM Studio / Ollama
+
+	// HTTP-клиент с общим таймаутом на запрос.
+	openaiCfg.HTTPClient = &http.Client{Timeout: cfg.Timeout}
 
 	return &LLMClient{
 		config: cfg,
@@ -161,8 +161,10 @@ func (c *LLMClient) buildRequest(messages []Message, opts ChatOptions) openai.Ch
 	return req
 }
 
-// toOpenAIRole преобразует строковую роль в тип go-openai.
-func toOpenAIRole(role string) openai.ChatMessageRole {
+// toOpenAIRole преобразует строковую роль в константу go-openai.
+// В go-openai роли — нетипизированные строковые константы,
+// поэтому возвращаемый тип — string.
+func toOpenAIRole(role string) string {
 	switch strings.ToLower(strings.TrimSpace(role)) {
 	case "system":
 		return openai.ChatMessageRoleSystem
@@ -190,7 +192,7 @@ func wrapError(op string, err error) error {
 	}
 
 	// Ошибка самого API (неверный ключ, лимиты и т.п.).
-	var apiErr *openai.Error
+	var apiErr *openai.APIError
 	if errors.As(err, &apiErr) {
 		return fmt.Errorf("%s: ошибка API [%s]: %s", op, apiErr.Code, apiErr.Message)
 	}
