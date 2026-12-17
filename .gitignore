@@ -2,3 +2,7 @@
 .workplace/llm.json
 .workplace/chat-history.json
 .workplace/chat-history.json.corrupt
+
+# Кэш ответов LLM и журнал запросов — локальные данные проекта
+.workplace/cache/
+.workplace/logs/

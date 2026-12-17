@@ -71,7 +71,13 @@ func (p *Project) NewClient(cfg Config) (*LLMClient, error) {
 
 // Close закрывает журнал.
 func (p *Project) Close() error {
-	if p == nil || p.Logger == nil {
+	if p == nil {
+		return nil
+	}
+	if p.Cache != nil {
+		p.Cache.Flush() // отложенные счётчики статистики
+	}
+	if p.Logger == nil {
 		return nil
 	}
 	return p.Logger.Close()

@@ -29,12 +29,16 @@ type fakeLLM struct {
 	chatErr   error
 	cancelled chan struct{}
 
-	mu      sync.Mutex
-	gotHist []llm.Message
-	gotOpts llm.ChatOptions
+	mu       sync.Mutex
+	gotHist  []llm.Message
+	gotOpts  llm.ChatOptions
+	chatOpts llm.ChatOptions // параметры последнего Chat
 }
 
-func (f *fakeLLM) Chat(_ context.Context, _ []llm.Message, _ llm.ChatOptions) (*llm.Response, error) {
+func (f *fakeLLM) Chat(_ context.Context, _ []llm.Message, opts llm.ChatOptions) (*llm.Response, error) {
+	f.mu.Lock()
+	f.chatOpts = opts
+	f.mu.Unlock()
 	if f.chatErr != nil {
 		return nil, f.chatErr
 	}

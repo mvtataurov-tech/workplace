@@ -57,7 +57,7 @@ func (l *FileLogger) LogEvent(e Event) {
 		fmt.Fprintf(&b, " tokens=%d", e.Tokens)
 	}
 	if e.Err != nil {
-		fmt.Fprintf(&b, " err=%q", Redact(e.Err.Error()))
+		fmt.Fprintf(&b, " err=%q", truncateRunes(Redact(e.Err.Error()), maxLogErrRunes))
 	}
 	b.WriteByte('\n')
 
@@ -89,4 +89,15 @@ func (l *FileLogger) Close() error {
 	err := l.f.Close()
 	l.f = nil
 	return err
+}
+
+// maxLogErrRunes — предел длины текста ошибки в журнале (ответ сервера бывает огромным).
+const maxLogErrRunes = 300
+
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
 }

@@ -78,22 +78,27 @@ func LoadCacheConfig(path string) (CacheConfig, error) {
 	if raw.Cache == nil {
 		return cfg, nil
 	}
+	// Некорректное значение не отменяет остальные: берём всё, что верно,
+	// а по неверному оставляем значение по умолчанию и сообщаем об ошибке.
+	var errs []error
 	if raw.Cache.Enabled != nil {
 		cfg.Enabled = *raw.Cache.Enabled
 	}
 	if raw.Cache.TTL != nil {
 		if raw.Cache.TTL.D() <= 0 {
-			return DefaultCacheConfig(), fmt.Errorf("llm: cache.ttl в %s должен быть положительным", path)
+			errs = append(errs, fmt.Errorf("llm: cache.ttl в %s должен быть положительным", path))
+		} else {
+			cfg.TTL = raw.Cache.TTL.D()
 		}
-		cfg.TTL = raw.Cache.TTL.D()
 	}
 	if raw.Cache.MaxSize != nil {
 		if *raw.Cache.MaxSize <= 0 {
-			return DefaultCacheConfig(), fmt.Errorf("llm: cache.max_size в %s должен быть положительным", path)
+			errs = append(errs, fmt.Errorf("llm: cache.max_size в %s должен быть положительным", path))
+		} else {
+			cfg.MaxSize = int64(*raw.Cache.MaxSize)
 		}
-		cfg.MaxSize = int64(*raw.Cache.MaxSize)
 	}
-	return cfg, nil
+	return cfg, errors.Join(errs...)
 }
 
 // OpenCache создаёт кэш в dir с настройками из YAML-файла configPath.
@@ -101,12 +106,15 @@ func LoadCacheConfig(path string) (CacheConfig, error) {
 // ошибка возвращается для показа пользователю.
 func OpenCache(configPath, dir string) (*Cache, error) {
 	cfg, err := LoadCacheConfig(configPath)
-	return NewCacheWithConfig(dir, cfg), err
+	c := NewCacheWithConfig(dir, cfg)
+	c.PurgeExpired() // просроченное с прошлых запусков не должно занимать диск
+	return c, err
 }
 
 // CacheKey — всё, от чего зависит ответ модели. Одинаковый ключ — тот же ответ.
 type CacheKey struct {
 	Messages     []Message `json:"messages"`
+	Endpoint     string    `json:"endpoint,omitempty"` // другой сервер — другой ответ
 	Model        string    `json:"model,omitempty"`
 	SystemPrompt string    `json:"system,omitempty"`
 	Temperature  *float32  `json:"temperature,omitempty"`
@@ -170,11 +178,19 @@ func (s CacheStats) String() string {
 type Cache struct {
 	dir string
 
-	mu    sync.Mutex
-	cfg   CacheConfig
-	stats CacheStats
-	now   func() time.Time
+	mu      sync.Mutex
+	cfg     CacheConfig
+	stats   CacheStats // всего: значения на диске + накопленное этим процессом
+	pending CacheStats // ещё не записано в stats.json (прирост этого процесса)
+	saved   time.Time  // когда статистика последний раз писалась на диск
+	size    int64      // оценка размера записей (чтобы не читать каталог при каждой записи)
+	sized   bool
+	now     func() time.Time
 }
+
+// statsFlushInterval — как часто счётчики сбрасываются на диск: не при каждом
+// обращении к кэшу. При выходе нужно вызвать Flush (Project.Close делает это).
+const statsFlushInterval = 2 * time.Second
 
 // NewCache создаёт кэш в каталоге dir с настройками по умолчанию.
 func NewCache(dir string) *Cache { return NewCacheWithConfig(dir, DefaultCacheConfig()) }
@@ -284,13 +300,16 @@ func (c *Cache) Lookup(key CacheKey) (*CacheEntry, bool) {
 	_ = os.Chtimes(path, now, now)
 	c.stats.Hits++
 	c.stats.TokensSaved += e.TokensUsed
-	c.saveStatsLocked()
+	c.pending.Hits++
+	c.pending.TokensSaved += e.TokensUsed
+	c.saveStatsLocked(false)
 	return &e, true
 }
 
 func (c *Cache) missLocked() {
 	c.stats.Misses++
-	c.saveStatsLocked()
+	c.pending.Misses++
+	c.saveStatsLocked(false)
 }
 
 // Store записывает ответ в кэш (атомарно) и вытесняет старые записи, если
@@ -319,6 +338,11 @@ func (c *Cache) Store(key CacheKey, e CacheEntry) error {
 	}
 	if err := writeFileAtomic(c.path(key.Hash()), data); err != nil {
 		return fmt.Errorf("llm: запись кэша: %w", err)
+	}
+	// Порядок вытеснения задают часы кэша (в тестах — подменённые).
+	_ = os.Chtimes(c.path(key.Hash()), e.Timestamp, e.Timestamp)
+	if c.sized {
+		c.size += int64(len(data))
 	}
 	c.evictLocked()
 	return nil
@@ -350,16 +374,29 @@ func (c *Cache) listLocked() []cacheFileInfo {
 	return out
 }
 
-// evictLocked удаляет просроченные записи, затем самые давно использованные,
-// пока размер не уложится в max_size.
+// evictLocked укладывает каталог в max_size: сначала удаляются просроченные
+// записи, затем самые давно использованные. Каталог читается только когда
+// оценка размера превысила лимит.
 func (c *Cache) evictLocked() {
+	if c.sized && c.size <= c.cfg.MaxSize {
+		return
+	}
 	files := c.listLocked()
 	var total int64
 	for _, f := range files {
 		total += f.size
 	}
+	c.size, c.sized = total, true
 	if total <= c.cfg.MaxSize {
 		return
+	}
+
+	// Просроченные записи бесполезны — убираем их первыми.
+	c.purgeExpiredLocked()
+	files = c.listLocked()
+	total = 0
+	for _, f := range files {
+		total += f.size
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].used.Before(files[j].used) })
 	for _, f := range files {
@@ -370,6 +407,24 @@ func (c *Cache) evictLocked() {
 			total -= f.size
 		}
 	}
+	c.size = total
+}
+
+// PurgeExpired удаляет записи с истёкшим TTL и возвращает их число.
+func (c *Cache) PurgeExpired() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.purgeExpiredLocked()
+}
+
+func (c *Cache) purgeExpiredLocked() int {
+	now := c.now()
+	n, _ := c.removeLocked(func(e *CacheEntry) bool { return now.Sub(e.Timestamp) > c.cfg.TTL })
+	c.sized = false
+	return n
 }
 
 // Clear удаляет все записи кэша (статистика сохраняется) и возвращает
@@ -380,6 +435,7 @@ func (c *Cache) Clear() (int, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.sized = false
 	return c.removeLocked(func(*CacheEntry) bool { return true })
 }
 
@@ -503,13 +559,46 @@ func (c *Cache) Stats() CacheStats {
 // ResetStats обнуляет счётчики попаданий, промахов и сэкономленных токенов.
 func (c *Cache) ResetStats() {
 	c.mu.Lock()
-	c.stats = CacheStats{}
-	c.saveStatsLocked()
+	c.stats, c.pending = CacheStats{}, CacheStats{}
+	c.writeStatsLocked(CacheStats{})
 	c.mu.Unlock()
 }
 
-func (c *Cache) saveStatsLocked() {
-	if data, err := json.Marshal(c.stats); err == nil {
+// Flush немедленно записывает накопленную статистику на диск.
+func (c *Cache) Flush() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.saveStatsLocked(true)
+	c.mu.Unlock()
+}
+
+// saveStatsLocked сбрасывает прирост счётчиков на диск (раз в
+// statsFlushInterval или принудительно). К значениям на диске прирост
+// прибавляется, а не затирает их: так счётчики не теряются, когда рядом
+// работает другой процесс (TUI и веб).
+func (c *Cache) saveStatsLocked(force bool) {
+	if c.pending == (CacheStats{}) {
+		return
+	}
+	now := c.now()
+	if !force && now.Sub(c.saved) < statsFlushInterval {
+		return
+	}
+	disk := CacheStats{}
+	if data, err := os.ReadFile(filepath.Join(c.dir, statsFileName)); err == nil {
+		_ = json.Unmarshal(data, &disk)
+	}
+	disk.Hits += c.pending.Hits
+	disk.Misses += c.pending.Misses
+	disk.TokensSaved += c.pending.TokensSaved
+	c.writeStatsLocked(disk)
+	c.stats, c.pending, c.saved = disk, CacheStats{}, now
+}
+
+func (c *Cache) writeStatsLocked(s CacheStats) {
+	if data, err := json.Marshal(s); err == nil {
 		_ = writeFileAtomic(filepath.Join(c.dir, statsFileName), data)
 	}
 }

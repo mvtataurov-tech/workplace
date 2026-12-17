@@ -163,7 +163,7 @@ type EventLogger interface {
 }
 
 // secretRe — ключи API в тексте ошибок (sk-..., Bearer ...) маскируются.
-var secretRe = regexp.MustCompile(`(sk-[A-Za-z0-9_\-]{6,}|Bearer\s+[A-Za-z0-9._\-]{8,})`)
+var secretRe = regexp.MustCompile(`(?i)(sk-[A-Za-z0-9_\-]{6,}|bearer\s+[A-Za-z0-9._~+/=\-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|xox[abprs]-[A-Za-z0-9\-]{8,}|AKIA[0-9A-Z]{12,}|(?:api[_-]?key|apikey|token|secret|password)["']?\s*[:=]\s*["']?[^\s"',;&]{4,})`)
 
 // Redact маскирует секреты в строке.
 func Redact(s string) string { return secretRe.ReplaceAllString(s, "***") }
@@ -228,7 +228,10 @@ func classify(err error) errInfo {
 			}
 		}
 	}
-	if info.status == http.StatusNotFound || code == "model_not_found" || strings.Contains(low, "model_not_found") {
+	// 404 сам по себе — неверный путь/адрес, а не отсутствие модели: переключаемся
+	// на запасную модель, только если ошибка говорит именно о модели.
+	if code == "model_not_found" || strings.Contains(low, "model_not_found") ||
+		(info.status == http.StatusNotFound && strings.Contains(low, "model")) {
 		info.modelAbsent = true
 	}
 	if errors.Is(err, context.DeadlineExceeded) || isTimeout(err) {

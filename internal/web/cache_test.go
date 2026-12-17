@@ -121,3 +121,16 @@ func TestChatEmitsStatusEvents(t *testing.T) {
 	e.do(t, "POST", "/api/chat", `{"retry":true}`)
 	assert.True(t, f.gotOpts.NoCache, "повтор идёт мимо кэша")
 }
+
+func TestCacheHitEventNotDuplicatedAsStatus(t *testing.T) {
+	f := &cachedLLM{
+		cache: llm.NewCache(t.TempDir()),
+		event: &llm.Event{Kind: llm.EventCacheHit},
+	}
+	f.chunks = []llm.StreamChunk{{Content: "ok", Cached: true}, {Done: true}}
+	e := newCachedEnv(t, f)
+
+	_, body := e.do(t, "POST", "/api/chat", `{"message":"hi"}`)
+	evs := readSSE(t, strings.NewReader(body))
+	assert.Equal(t, []string{"start", "status", "token", "done"}, names(evs), "одно сообщение «ответ из кэша»")
+}

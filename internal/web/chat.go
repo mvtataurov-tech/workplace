@@ -101,7 +101,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	s.history = append(s.history, llm.Message{Role: "user", Content: text})
 	s.persistLocked() // вопрос сохраняется сразу: он переживёт и падение сервера
 	history := append([]llm.Message(nil), s.history...)
-	provider, cfg := s.provider, s.cfg
+	provider, cfg := s.provider, s.effectiveLocked()
 	s.busy = true
 	s.mu.Unlock()
 
@@ -147,6 +147,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		StreamUsage: cfg.StreamUsage,
 		NoCache:     req.Retry, // повтор нужен ради нового ответа
 		OnEvent: func(e llm.Event) {
+			if e.Kind == llm.EventCacheHit {
+				return // о попадании в кэш сообщает чанк Cached, иначе статус дублируется
+			}
 			send("status", map[string]any{"kind": string(e.Kind), "message": e.Message(), "delayMs": e.Delay.Milliseconds()})
 		},
 	})
@@ -228,7 +231,7 @@ func (s *Server) serveChatCommand(w http.ResponseWriter, f http.Flusher, cmd str
 	w.WriteHeader(http.StatusOK)
 
 	s.mu.Lock()
-	model, maxTokens := s.cfg.Model, s.cfg.MaxTokens
+	model, maxTokens := s.effectiveLocked().Model, s.cfg.MaxTokens
 	s.mu.Unlock()
 	if !sse(w, f, "start", map[string]any{"model": model, "maxTokens": maxTokens, "command": cmd}) {
 		return

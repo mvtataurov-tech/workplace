@@ -309,7 +309,7 @@ llm:
   retry: {max_attempts: 3, initial_delay: 1s, max_delay: 8s}
 ```
 
-Команды чата: `/cache-stats` (попадания, промахи, сэкономленные токены), `/clear-cache`. Журнал ошибок — `.workplace/logs/llm.log`. Подробности — в [doc/cache-retry.md](doc/cache-retry.md).
+Команды чата: `/cache-stats` (попадания, промахи, сэкономленные токены), `/clear-cache`. Журнал ошибок — `.workplace/logs/llm.log` (кэш и журнал не попадают в git: `.gitignore`). Ответы запасной модели и оборванные ответы не кэшируются. Подробности — в [doc/cache-retry.md](doc/cache-retry.md).
 
 ## Веб-версия
 

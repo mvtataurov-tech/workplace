@@ -162,3 +162,81 @@ func TestCacheOf(t *testing.T) {
 	assert.Nil(t, CacheOf(nil))
 	assert.Nil(t, CacheOf(NewLLMClient(Config{Endpoint: "http://x/v1", Model: "m"})))
 }
+
+func TestFallbackAnswerNotCachedUnderPrimaryKey(t *testing.T) {
+	cfg := Config{Model: "gpt-4", FallbackModel: "gpt-3.5-turbo"}
+	client, sc, cache := cachedClient(t, cfg,
+		errHandler(404, `{"error":{"message":"model gpt-4 not found","code":"model_not_found"}}`),
+		okHandler, okHandler)
+
+	_, err := client.Chat(context.Background(), hello, ChatOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 0, cache.Stats().Entries, "ответ запасной модели не кладётся в кэш основной")
+
+	resp, err := client.Chat(context.Background(), hello, ChatOptions{})
+	require.NoError(t, err)
+	assert.False(t, resp.Cached)
+	assert.Equal(t, []string{"gpt-4", "gpt-3.5-turbo", "gpt-4"}, sc.models)
+}
+
+func TestStreamFinishLengthNotCached(t *testing.T) {
+	sse := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"обрыв\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")
+	}
+	client, sc, cache := cachedClient(t, Config{}, sse, sse)
+	for i := 0; i < 2; i++ {
+		ch, err := client.Stream(context.Background(), hello, ChatOptions{})
+		require.NoError(t, err)
+		for c := range ch {
+			require.NoError(t, c.Err)
+		}
+	}
+	assert.Equal(t, 2, sc.calls)
+	assert.Equal(t, 0, cache.Stats().Entries)
+}
+
+func TestCacheKeyDependsOnEndpoint(t *testing.T) {
+	client, _, _ := cachedClient(t, Config{Endpoint: "http://a.example/v1"}, okHandler)
+	a := client.cacheKey(hello, ChatOptions{})
+	client.config.Endpoint = "http://b.example/v1"
+	b := client.cacheKey(hello, ChatOptions{})
+	assert.NotEqual(t, a.Hash(), b.Hash())
+}
+
+func TestNotFoundWithoutModelDoesNotFallBack(t *testing.T) {
+	cfg := Config{Model: "gpt-4", FallbackModel: "gpt-3.5-turbo"}
+	client, sc, _ := cachedClient(t, cfg, errHandler(404, `{"error":{"message":"Not Found"}}`), okHandler)
+	_, err := client.Chat(context.Background(), hello, ChatOptions{})
+	require.Error(t, err)
+	assert.Equal(t, []string{"gpt-4"}, sc.models)
+}
+
+func TestRedactWiderPatterns(t *testing.T) {
+	for _, in := range []string{
+		"key sk-abcdef123456", "Authorization: Bearer abcdefgh.ijkl", "ghp_abcdefghij1234567890",
+		`{"api_key":"supersecret1"}`, "apikey=abcd1234", "xoxb-1234567890-abc",
+	} {
+		out := Redact(in)
+		assert.NotContains(t, out, "abcdef123456", in)
+		assert.NotContains(t, out, "supersecret1", in)
+		assert.NotContains(t, out, "abcd1234", in)
+		assert.NotContains(t, out, "1234567890", in)
+		assert.NotContains(t, out, "ijkl", in)
+	}
+	assert.Equal(t, "обычный текст", Redact("обычный текст"))
+}
+
+func TestTruncateRunes(t *testing.T) {
+	assert.Equal(t, "ab…", truncateRunes("abcdef", 2))
+	assert.Equal(t, "abc", truncateRunes("abc", 5))
+}
+
+func TestApplyProjectConfigKeepsModelOnBadRetry(t *testing.T) {
+	t.Setenv(EnvModel, "")
+	cfg, err := ApplyProjectConfig(Config{Model: "a"}, writeYAML(t, "llm:\n  model: b\n  fallback_model: c\n  retry:\n    max_attempts: -3\n"))
+	require.Error(t, err)
+	assert.Equal(t, "b", cfg.Model)
+	assert.Equal(t, "c", cfg.FallbackModel)
+	assert.Nil(t, cfg.Retry)
+}
