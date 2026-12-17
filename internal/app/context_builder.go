@@ -2,9 +2,8 @@ package app
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/mvtataurov-tech/workplace/internal/domain"
@@ -43,13 +42,27 @@ type ContextBuilder struct {
 	store     contextSource
 	maxTokens int    // суммарный лимит токенов контекста
 	sourceDir string // директория с исходным кодом (опционально)
+
+	tokenizer Tokenizer       // подсчёт токенов (по умолчанию RuneTokenizer)
+	cache     *fileTokenCache // кэш токенов файлов с инвалидацией по mtime/size
+
+	reportMu   sync.Mutex
+	lastReport ContextReport // отчёт последней сборки BuildForStory
 }
 
 // NewContextBuilder создаёт сборщик контекста с дефолтным лимитом токенов.
-func NewContextBuilder(store contextSource) *ContextBuilder {
+// Необязательный второй аргумент — токенизатор (по умолчанию RuneTokenizer:
+// одна руна ≈ один токен).
+func NewContextBuilder(store contextSource, tokenizer ...Tokenizer) *ContextBuilder {
+	var tk Tokenizer = RuneTokenizer{}
+	if len(tokenizer) > 0 && tokenizer[0] != nil {
+		tk = tokenizer[0]
+	}
 	return &ContextBuilder{
 		store:     store,
 		maxTokens: DefaultMaxTokens,
+		tokenizer: tk,
+		cache:     newFileTokenCache(),
 	}
 }
 
@@ -86,54 +99,6 @@ func (b *ContextBuilder) BuildForStage(stage domain.Stage) ([]llm.Message, error
 		"Ты — помощник по этапу жизненного цикла «%s». Ниже артефакты этого этапа.",
 		stage,
 	)
-	return assembleMessages(system, parts, b.maxTokens), nil
-}
-
-// BuildForStory собирает контекст для реализации истории:
-// Story + Architecture + Requirements + исходный код (если задан).
-// При нехватке токенов секции обрезаются по приоритету:
-// Story > Architecture > Requirements > Source.
-func (b *ContextBuilder) BuildForStory(storyID string) ([]llm.Message, error) {
-	story, err := b.store.Load(storyID)
-	if err != nil {
-		return nil, fmt.Errorf("app: загрузка истории %q: %w", storyID, err)
-	}
-	if story.Type != domain.ArtifactStory {
-		return nil, fmt.Errorf("app: артефакт %q не является историей (тип %q)", storyID, story.Type)
-	}
-
-	parts := []contextPart{
-		{title: "История: " + story.Title, content: story.Content, priority: priorityStory},
-	}
-
-	// Архитектура (опциональная секция).
-	if archs, err := b.store.ListByStage(domain.StageArchitecture); err == nil && len(archs) > 0 {
-		parts = append(parts, contextPart{
-			title:    "Архитектура",
-			content:  joinArtifactContents(archs),
-			priority: priorityArchitecture,
-		})
-	}
-
-	// Требования (опциональная секция).
-	if reqs, err := b.store.ListByStage(domain.StageRequirements); err == nil && len(reqs) > 0 {
-		parts = append(parts, contextPart{
-			title:    "Требования",
-			content:  joinArtifactContents(reqs),
-			priority: priorityRequirements,
-		})
-	}
-
-	// Исходный код (если директория задана).
-	if code := b.readSourceFiles(); code != "" {
-		parts = append(parts, contextPart{
-			title:    "Исходный код",
-			content:  code,
-			priority: prioritySource,
-		})
-	}
-
-	system := "Ты — разработчик. Реализуй историю с учётом требований и архитектуры проекта."
 	return assembleMessages(system, parts, b.maxTokens), nil
 }
 
@@ -219,32 +184,4 @@ func joinArtifactContents(artifacts []*domain.Artifact) string {
 		fmt.Fprintf(&b, "## %s\n\n%s\n\n", a.Title, a.Content)
 	}
 	return b.String()
-}
-
-// readSourceFiles читает *.go файлы из sourceDir (плоский обзор,
-// максимум 20 файлов). Пустая директория или ошибка — пустая строка.
-func (b *ContextBuilder) readSourceFiles() string {
-	if b.sourceDir == "" {
-		return ""
-	}
-
-	matches, err := filepath.Glob(filepath.Join(b.sourceDir, "*.go"))
-	if err != nil {
-		return ""
-	}
-
-	var sb strings.Builder
-	count := 0
-	for _, path := range matches {
-		if count >= 20 {
-			break // ограничение на объём кода в контексте
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		fmt.Fprintf(&sb, "// filename: %s\n%s\n\n", filepath.Base(path), string(data))
-		count++
-	}
-	return sb.String()
 }

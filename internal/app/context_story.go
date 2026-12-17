@@ -1,0 +1,546 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/mvtataurov-tech/workplace/internal/domain"
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
+)
+
+// ContextPriority — компонент контекста истории. Порядок в
+// ContextOptions.Priority — от важнейшего к наименее важному:
+// при нехватке токенов обрезается с конца.
+type ContextPriority int
+
+const (
+	Story        ContextPriority = iota + 1 // текущая история — никогда не обрезается
+	Architecture                            // артефакты архитектуры
+	Requirements                            // артефакты требований
+	Code                                    // файлы исходного кода
+)
+
+// String — название компонента.
+func (p ContextPriority) String() string {
+	switch p {
+	case Story:
+		return "story"
+	case Architecture:
+		return "architecture"
+	case Requirements:
+		return "requirements"
+	case Code:
+		return "code"
+	}
+	return fmt.Sprintf("priority(%d)", int(p))
+}
+
+// DefaultPriority — порядок приоритетов по умолчанию.
+var DefaultPriority = []ContextPriority{Story, Architecture, Requirements, Code}
+
+// ContextOptions — параметры сборки контекста истории.
+type ContextOptions struct {
+	// MaxTokens — лимит токенов всего контекста (0 → лимит билдера).
+	MaxTokens int
+
+	// Priority — компоненты от важнейшего к наименее важному.
+	// Пусто → DefaultPriority. Если список задан, в контекст входят
+	// только перечисленные компоненты (так компонент можно отключить);
+	// Story включается всегда, даже если не указана.
+	Priority []ContextPriority
+}
+
+// ErrStoryTooLarge — история (вместе с системным промптом) не помещается
+// в лимит токенов. История никогда не обрезается, поэтому сборка
+// завершается ошибкой, а не тихо превышает лимит.
+var ErrStoryTooLarge = errors.New("app: история не помещается в лимит токенов")
+
+// Параметры обрезки.
+const (
+	// minPartialTokens — минимальный остаток бюджета, при котором
+	// имеет смысл включать файл частично.
+	minPartialTokens = 32
+
+	// maxContextFiles — максимум файлов кода в контексте.
+	maxContextFiles = 20
+
+	summaryMarker = "\n…(кратко)"
+	codeMarker    = "\n// …(обрезано)"
+	textMarker    = "\n…(обрезано)"
+)
+
+// Режимы включения компонента в отчёте.
+const (
+	ModeFull      = "full"      // включён полностью
+	ModeSummary   = "summary"   // только краткое содержание
+	ModeTruncated = "truncated" // обрезан до бюджета
+	ModePartial   = "partial"   // код: часть файлов / часть файла
+	ModeOmitted   = "omitted"   // не поместился или отсутствует
+)
+
+// SectionReport — что стало с компонентом контекста.
+type SectionReport struct {
+	Name   string
+	Mode   string
+	Tokens int // токенов в итоговом сообщении (0 для omitted)
+}
+
+// FileReport — что стало с файлом кода.
+type FileReport struct {
+	Path     string
+	Relevant bool // упомянут в истории
+	Mode     string
+	Tokens   int // токенов файла целиком (из кэша)
+}
+
+// ContextReport — отчёт последней сборки: делает обрезку наблюдаемой
+// и проверяемой.
+type ContextReport struct {
+	MaxTokens  int
+	UsedTokens int
+	Sections   []SectionReport
+	Files      []FileReport
+}
+
+// LastReport возвращает отчёт последнего вызова BuildForStory.
+func (b *ContextBuilder) LastReport() ContextReport {
+	b.reportMu.Lock()
+	defer b.reportMu.Unlock()
+	return b.lastReport
+}
+
+// CacheStats — статистика кэша токенов файлов (попадания / промахи).
+func (b *ContextBuilder) CacheStats() (hits, misses int) { return b.cache.stats() }
+
+// InvalidateCache сбрасывает кэш токенов файла; пустой path — весь кэш.
+// Обычно не нужен: запись сама инвалидируется при изменении файла.
+func (b *ContextBuilder) InvalidateCache(path string) { b.cache.invalidate(path) }
+
+// SetTokenizer подменяет токенизатор и сбрасывает кэш (счётчики
+// прежнего токенизатора недействительны).
+func (b *ContextBuilder) SetTokenizer(tk Tokenizer) {
+	if tk == nil {
+		return
+	}
+	b.tokenizer = tk
+	b.cache.invalidate("")
+}
+
+// BuildForStory собирает контекст реализации истории:
+// системный промпт + Story + Architecture + Requirements + код.
+//
+// Алгоритм (детерминированный):
+//  1. Story и системный промпт включаются полностью и вычитаются из
+//     бюджета; не помещаются — ErrStoryTooLarge.
+//  2. Остаток раздаётся компонентам сверху вниз по Priority. Каждый
+//     получает не больше, чем ему нужно целиком.
+//  3. Архитектура и требования, не поместившись, заменяются кратким
+//     содержанием (заголовки + первый абзац раздела), а если и оно
+//     велико — обрезаются до бюджета.
+//  4. Файлы кода ранжируются: упомянутые в истории (в порядке
+//     упоминания), затем остальные по пути. Файл включается целиком,
+//     иначе — частично (если остаток ≥ minPartialTokens), иначе пропускается.
+//
+// Итоговая сумма токенов проверяется токенизатором и не превышает лимит.
+func (b *ContextBuilder) BuildForStory(storyID string, opts ...ContextOptions) ([]llm.Message, error) {
+	var o ContextOptions
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	maxTokens := o.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = b.maxTokens
+	}
+	order := normalizePriority(o.Priority)
+
+	story, err := b.store.Load(storyID)
+	if err != nil {
+		return nil, fmt.Errorf("app: загрузка истории %q: %w", storyID, err)
+	}
+	if story.Type != domain.ArtifactStory {
+		return nil, fmt.Errorf("app: артефакт %q не является историей (тип %q)", storyID, story.Type)
+	}
+
+	const system = "Ты — разработчик. Реализуй историю с учётом требований и архитектуры проекта."
+	storyMsg := renderSection("История: "+story.Title, story.Content)
+
+	fixed := b.tokenizer.Count(system) + b.tokenizer.Count(storyMsg)
+	if fixed > maxTokens {
+		return nil, fmt.Errorf("%w: нужно %d токенов, лимит %d", ErrStoryTooLarge, fixed, maxTokens)
+	}
+
+	// Исходные данные компонентов (читаются один раз).
+	in := b.gatherInputs(order, story)
+
+	// Сборка; при расхождении оценки и фактического подсчёта (токенизатор
+	// не аддитивен) бюджет уменьшается на перерасход и сборка повторяется.
+	shrink := 0
+	for attempt := 0; attempt < 8; attempt++ {
+		res := b.allocate(order, in, maxTokens-fixed-shrink)
+
+		messages := []llm.Message{{Role: "system", Content: system}, {Role: "user", Content: storyMsg}}
+		messages = append(messages, res.messages...)
+
+		total := 0
+		for _, m := range messages {
+			total += b.tokenizer.Count(m.Content)
+		}
+		if total <= maxTokens {
+			b.storeReport(ContextReport{
+				MaxTokens: maxTokens, UsedTokens: total,
+				Sections: append([]SectionReport{{Name: Story.String(), Mode: ModeFull, Tokens: b.tokenizer.Count(storyMsg)}}, res.sections...),
+				Files:    res.files,
+			})
+			return messages, nil
+		}
+		shrink += total - maxTokens
+	}
+	return nil, fmt.Errorf("app: не удалось уложить контекст истории %q в %d токенов", storyID, maxTokens)
+}
+
+func (b *ContextBuilder) storeReport(r ContextReport) {
+	b.reportMu.Lock()
+	b.lastReport = r
+	b.reportMu.Unlock()
+}
+
+// normalizePriority возвращает порядок компонентов без дублей и без Story
+// (Story всегда первая и обрабатывается отдельно).
+func normalizePriority(p []ContextPriority) []ContextPriority {
+	if len(p) == 0 {
+		p = DefaultPriority
+	}
+	seen := map[ContextPriority]bool{Story: true}
+	var out []ContextPriority
+	for _, c := range p {
+		if !seen[c] && c >= Architecture && c <= Code {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// contextInputs — данные компонентов до обрезки.
+type contextInputs struct {
+	arch, req string // тексты артефактов ("" — нет)
+	files     []rankedFile
+	storyText string
+}
+
+type rankedFile struct {
+	path     string // полный путь
+	relevant bool
+}
+
+func (b *ContextBuilder) gatherInputs(order []ContextPriority, story *domain.Artifact) contextInputs {
+	var in contextInputs
+	in.storyText = story.Title + "\n" + story.Content
+
+	for _, c := range order {
+		switch c {
+		case Architecture:
+			if list, err := b.store.ListByStage(domain.StageArchitecture); err == nil && len(list) > 0 {
+				in.arch = joinArtifactContents(list)
+			}
+		case Requirements:
+			if list, err := b.store.ListByStage(domain.StageRequirements); err == nil && len(list) > 0 {
+				in.req = joinArtifactContents(list)
+			}
+		case Code:
+			in.files = b.rankFiles(in.storyText)
+		}
+	}
+	return in
+}
+
+// rankFiles возвращает файлы *.go из sourceDir в порядке релевантности:
+// сначала упомянутые в истории, затем остальные по пути.
+func (b *ContextBuilder) rankFiles(storyText string) []rankedFile {
+	if b.sourceDir == "" {
+		return nil
+	}
+	matches, err := filepath.Glob(filepath.Join(b.sourceDir, "*.go"))
+	if err != nil || len(matches) == 0 {
+		return nil
+	}
+	sort.Strings(matches)
+
+	mentioned := mentionedFiles(storyText, matches)
+	isRel := make(map[string]bool, len(mentioned))
+	for _, m := range mentioned {
+		isRel[m] = true
+	}
+
+	ranked := make([]rankedFile, 0, len(matches))
+	for _, m := range mentioned {
+		ranked = append(ranked, rankedFile{path: m, relevant: true})
+	}
+	for _, m := range matches {
+		if !isRel[m] {
+			ranked = append(ranked, rankedFile{path: m})
+		}
+	}
+	if len(ranked) > maxContextFiles {
+		ranked = ranked[:maxContextFiles]
+	}
+	return ranked
+}
+
+// allocResult — итог раздачи бюджета.
+type allocResult struct {
+	messages []llm.Message
+	sections []SectionReport
+	files    []FileReport
+}
+
+// allocate раздаёт бюджет компонентам по приоритету.
+func (b *ContextBuilder) allocate(order []ContextPriority, in contextInputs, budget int) allocResult {
+	var res allocResult
+
+	for _, c := range order {
+		switch c {
+		case Architecture, Requirements:
+			title, text := "Архитектура", in.arch
+			if c == Requirements {
+				title, text = "Требования", in.req
+			}
+			if strings.TrimSpace(text) == "" {
+				res.sections = append(res.sections, SectionReport{Name: c.String(), Mode: ModeOmitted})
+				continue
+			}
+			content, mode := b.fitText(title, text, budget)
+			if content == "" {
+				res.sections = append(res.sections, SectionReport{Name: c.String(), Mode: ModeOmitted})
+				continue
+			}
+			msg := renderSection(title, content)
+			cost := b.tokenizer.Count(msg)
+			budget -= cost
+			res.messages = append(res.messages, llm.Message{Role: "user", Content: msg})
+			res.sections = append(res.sections, SectionReport{Name: c.String(), Mode: mode, Tokens: cost})
+
+		case Code:
+			msg, mode, files := b.fitCode(in.files, budget)
+			res.files = append(res.files, files...)
+			if msg == "" {
+				res.sections = append(res.sections, SectionReport{Name: c.String(), Mode: ModeOmitted})
+				continue
+			}
+			cost := b.tokenizer.Count(msg)
+			budget -= cost
+			res.messages = append(res.messages, llm.Message{Role: "user", Content: msg})
+			res.sections = append(res.sections, SectionReport{Name: c.String(), Mode: mode, Tokens: cost})
+		}
+	}
+	return res
+}
+
+// fitText вписывает текстовую секцию в бюджет: целиком → краткое
+// содержание → обрезка. Пустая строка — секция не поместилась.
+func (b *ContextBuilder) fitText(title, text string, budget int) (string, string) {
+	header := b.tokenizer.Count(renderSection(title, ""))
+	bodyBudget := budget - header
+	if bodyBudget <= 0 {
+		return "", ModeOmitted
+	}
+	if b.tokenizer.Count(renderSection(title, text)) <= budget {
+		return text, ModeFull
+	}
+
+	summary := summarizeMarkdown(text)
+	if summary+summaryMarker != text && b.tokenizer.Count(summary+summaryMarker) <= bodyBudget {
+		return summary + summaryMarker, ModeSummary
+	}
+	cut := b.truncateToTokens(summary, bodyBudget, textMarker)
+	if strings.TrimSpace(cut) == "" {
+		return "", ModeOmitted
+	}
+	return cut, ModeTruncated
+}
+
+// fitCode вписывает файлы кода в бюджет (см. BuildForStory).
+func (b *ContextBuilder) fitCode(files []rankedFile, budget int) (string, string, []FileReport) {
+	var reports []FileReport
+	if len(files) == 0 {
+		return "", ModeOmitted, nil
+	}
+
+	header := b.tokenizer.Count(renderSection("Исходный код", ""))
+	avail := budget - header
+
+	var sb strings.Builder
+	mode := ModeFull
+	included := 0
+
+	for _, f := range files {
+		name := filepath.Base(f.path)
+		tokens, content, loaded, err := b.cache.count(f.path, b.tokenizer)
+		if err != nil {
+			continue // файл исчез или нечитаем — пропускаем
+		}
+		rep := FileReport{Path: name, Relevant: f.relevant, Tokens: tokens, Mode: ModeOmitted}
+
+		prefix := fmt.Sprintf("// filename: %s\n", name)
+		overhead := b.tokenizer.Count(prefix) + b.tokenizer.Count("\n\n")
+		readContent := func() (string, bool) {
+			if loaded {
+				return content, true
+			}
+			data, err := os.ReadFile(f.path)
+			if err != nil {
+				return "", false
+			}
+			return string(data), true
+		}
+
+		switch {
+		case avail >= tokens+overhead:
+			if text, ok := readContent(); ok {
+				sb.WriteString(prefix + text + "\n\n")
+				avail -= tokens + overhead
+				rep.Mode = ModeFull
+				included++
+			}
+		case avail-overhead-b.tokenizer.Count(codeMarker) >= minPartialTokens:
+			if text, ok := readContent(); ok {
+				room := avail - overhead
+				cut := b.truncateToTokens(text, room, codeMarker)
+				sb.WriteString(prefix + cut + "\n\n")
+				avail -= b.tokenizer.Count(prefix) + b.tokenizer.Count(cut) + b.tokenizer.Count("\n\n")
+				rep.Mode = ModePartial
+				mode = ModePartial
+				included++
+			}
+		}
+		if rep.Mode == ModeOmitted {
+			mode = ModePartial // часть файлов не вошла
+		}
+		reports = append(reports, rep)
+	}
+
+	if included == 0 {
+		return "", ModeOmitted, reports
+	}
+	return renderSection("Исходный код", sb.String()), mode, reports
+}
+
+// truncateToTokens обрезает текст так, чтобы вместе с маркером он
+// укладывался в budget токенов. Режет по рунам (бинарным поиском) и,
+// если во второй половине префикса есть перевод строки, — по строке.
+func (b *ContextBuilder) truncateToTokens(text string, budget int, marker string) string {
+	if b.tokenizer.Count(text) <= budget {
+		return text
+	}
+	if budget <= b.tokenizer.Count(marker) {
+		return ""
+	}
+	runes := []rune(text)
+	lo, hi := 0, len(runes) // наибольший n: Count(prefix(n)+marker) ≤ budget
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if b.tokenizer.Count(string(runes[:mid])+marker) <= budget {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	prefix := string(runes[:lo])
+	if i := strings.LastIndex(prefix, "\n"); i > len(prefix)/2 {
+		prefix = prefix[:i]
+	}
+	if strings.TrimSpace(prefix) == "" {
+		return ""
+	}
+	return prefix + marker
+}
+
+// renderSection — формат сообщения секции (как у остальных сборщиков).
+func renderSection(title, body string) string {
+	return fmt.Sprintf("### %s\n\n%s", title, body)
+}
+
+// summarizeMarkdown оставляет заголовки и первый абзац после каждого
+// заголовка (а также первый абзац текста до первого заголовка).
+func summarizeMarkdown(text string) string {
+	var out []string
+	wantPara, inPara := true, false
+
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(trimmed, "#"):
+			out = append(out, line)
+			wantPara, inPara = true, false
+		case trimmed == "":
+			if inPara {
+				wantPara, inPara = false, false
+				out = append(out, "")
+			}
+		case wantPara:
+			out = append(out, line)
+			inPara = true
+		}
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+// --- Релевантность файлов -----------------------------------------------------
+
+// fileMentionRe — токены, похожие на имя файла: «main.go», «internal/app/x.go».
+var fileMentionRe = regexp.MustCompile(`[A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+`)
+
+// GetRelevantFiles возвращает файлы из files, упомянутые в истории
+// (заголовок + содержимое), в порядке первого упоминания. Совпадение —
+// по полному пути или по хвосту пути на границе «/» («main.go» находит
+// cmd/app/main.go, но не domain.go).
+func (b *ContextBuilder) GetRelevantFiles(story domain.Story, files []string) []string {
+	return mentionedFiles(story.Title+"\n"+story.Content, files)
+}
+
+func mentionedFiles(text string, files []string) []string {
+	type hit struct {
+		file string
+		pos  int
+	}
+	first := make(map[string]int)
+
+	for _, loc := range fileMentionRe.FindAllStringIndex(text, -1) {
+		token := normalizeMention(text[loc[0]:loc[1]])
+		for _, f := range files {
+			norm := filepath.ToSlash(f)
+			if norm == token || strings.HasSuffix(norm, "/"+token) {
+				if _, seen := first[f]; !seen {
+					first[f] = loc[0]
+				}
+			}
+		}
+	}
+
+	hits := make([]hit, 0, len(first))
+	for f, pos := range first {
+		hits = append(hits, hit{f, pos})
+	}
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].pos != hits[j].pos {
+			return hits[i].pos < hits[j].pos
+		}
+		return hits[i].file < hits[j].file
+	})
+	out := make([]string, len(hits))
+	for i, h := range hits {
+		out[i] = h.file
+	}
+	return out
+}
+
+func normalizeMention(tok string) string {
+	tok = filepath.ToSlash(tok)
+	tok = strings.TrimPrefix(tok, "./")
+	return strings.Trim(tok, "./")
+}
