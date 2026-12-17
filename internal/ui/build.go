@@ -137,8 +137,11 @@ func (b *BuildModel) Start(command, workDir string) tea.Cmd {
 		b.pump = pump
 		b.cancel = cancel
 
-		// Насос: горутины-читатели стримов пишут сообщения в pump,
-		// после их завершения — сообщение о завершении команды.
+		// Насос: две горутины-читателя пишут строки в pump; после их
+		// завершения внешняя горутина отправляет buildDoneMsg и закрывает
+		// pump. Важно: wait и отправка — В ТЕЛЕ внешней горутины, иначе
+		// defer close(pump) сработал бы сразу и читатели упали бы
+		// с «send on closed channel».
 		go func() {
 			defer close(pump)
 
@@ -156,10 +159,9 @@ func (b *BuildModel) Start(command, workDir string) tea.Cmd {
 					pump <- buildLineMsg{line: line, isErr: true}
 				}
 			}()
-			go func() {
-				readers.Wait()
-				pump <- buildDoneMsg{err: <-doneCh, duration: time.Since(b.startedAt)}
-			}()
+
+			readers.Wait()
+			pump <- buildDoneMsg{err: <-doneCh, duration: time.Since(b.startedAt)}
 		}()
 
 		// Первое сообщение доставляем сразу из команды bubbletea.

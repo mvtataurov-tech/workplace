@@ -21,23 +21,23 @@ import (
 // =====================================================================
 
 func TestLLMClientChat(t *testing.T) {
-    config := Config{
-        Endpoint: "https://api.openai.com/v1",
-        APIKey:   os.Getenv("OPENAI_API_KEY"),
-        Model:    "gpt-3.5-turbo",
-    }
+	config := Config{
+		Endpoint: "https://api.openai.com/v1",
+		APIKey:   os.Getenv("OPENAI_API_KEY"),
+		Model:    "gpt-3.5-turbo",
+	}
 	if config.APIKey == "" {
 		t.Skip("OPENAI_API_KEY не задан — пропускаем интеграционный тест")
 	}
 
-    client := NewLLMClient(config)
+	client := NewLLMClient(config)
 
-    response, err := client.Chat(context.Background(), []Message{
-        {Role: "user", Content: "Say hello"},
-    }, ChatOptions{})
+	response, err := client.Chat(context.Background(), []Message{
+		{Role: "user", Content: "Say hello"},
+	}, ChatOptions{})
 
-    require.NoError(t, err)
-    assert.NotEmpty(t, response.Content)
+	require.NoError(t, err)
+	assert.NotEmpty(t, response.Content)
 }
 
 func TestLLMClientStream(t *testing.T) {
@@ -109,18 +109,13 @@ func mockHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // mockChunkJSON — один чанк SSE-ответа.
+//
+// ВАЖНО: JSON обязан быть ОДНОСТРОЧНЫМ. В протоколе SSE значением
+// события «data:» служит одна строка; многострочный JSON разобрался бы
+// только через несколько строк «data:», а go-openai парсит каждую строку
+// после префикса отдельно — и упал с «unexpected end of JSON input».
 func mockChunkJSON(content string) string {
-	return fmt.Sprintf(`{
-		"id": "chatcmpl-1",
-		"object": "chat.completion.chunk",
-		"created": 0,
-		"model": "mock-model",
-		"choices": [{
-			"index": 0,
-			"delta": {"content": %q},
-			"finish_reason": null
-		}]
-	}`, content)
+	return fmt.Sprintf(`{"id":"chatcmpl-1","object":"chat.completion.chunk","created":0,"model":"mock-model","choices":[{"index":0,"delta":{"content":%q},"finish_reason":null}]}`, content)
 }
 
 // newMockClient создаёт клиент, указывающий на httptest-сервер.

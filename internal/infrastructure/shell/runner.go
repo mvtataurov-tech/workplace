@@ -24,6 +24,12 @@ const maxLineSize = 1 << 20
 // читатель не блокировал процесс надолго.
 const channelBuffer = 64
 
+// waitGracePeriod — сколько cmd.Wait ждёт завершения I/O-копирования после
+// выхода процесса. Нужен, когда потомки команды (sleep, демоны) удерживают
+// write-энд пайпов: exec.CommandContext убивает только сам shell, а Wait
+// без этого запаса висел бы до естественного выхода всех наследников.
+const waitGracePeriod = time.Second
+
 // --- Типы ошибок ---------------------------------------------------------
 
 // CommandNotFoundError — shell или сама команда не найдены:
@@ -134,6 +140,9 @@ func (r *Runner) newCmd(ctx context.Context, command, workDir string) (*exec.Cmd
 	if workDir != "" {
 		cmd.Dir = workDir
 	}
+	// Запас на завершение I/O после kill/выхода: потомки команды могут
+	// держать пайпы открытыми (см. waitGracePeriod).
+	cmd.WaitDelay = waitGracePeriod
 	return cmd, ctx, cancel
 }
 
@@ -249,7 +258,8 @@ func (r *Runner) StreamEx(ctx context.Context, command, workDir string) (<-chan 
 	stderrCh := make(chan string, channelBuffer)
 	doneCh := make(chan error, 1)
 
-	// Читатели строк должны завершиться до cmd.Wait() — Wait закрывает пайпы.
+	// Сканеры читают пайпы построчно. Читатели должны завершиться до
+	// cmd.Wait() — Wait закрывает пайпы.
 	var readers sync.WaitGroup
 	readers.Add(2)
 	go func() {
@@ -261,28 +271,45 @@ func (r *Runner) StreamEx(ctx context.Context, command, workDir string) (<-chan 
 		scanLines(stderrPipe, stderrCh)
 	}()
 
+	// Завершение стрима: ждём либо естественного конца читателей, либо
+	// отмены контекста. При отмене exec.CommandContext убивает только сам
+	// shell — потомки (sleep и т.п.) могут удержать write-энд пайпов, и
+	// сканеры зависнут. Тогда принудительно закрываем read-энды: Read
+	// вернёт ошибку, сканеры выйдут — и только после этого закрываем
+	// каналы строк (иначе «send on closed channel»).
+	finished := make(chan struct{})
 	go func() {
 		readers.Wait()
-		close(stdoutCh)
-		close(stderrCh)
-
-		waitErr := cmd.Wait()
-		switch {
-		case waitErr == nil:
-			doneCh <- nil
-		default:
-			var exitErr *exec.ExitError
-			switch {
-			case errors.As(waitErr, &exitErr):
-				doneCh <- r.classify(effCtx, command, exitErr, "")
-			case errors.Is(waitErr, exec.ErrNotFound):
-				doneCh <- &CommandNotFoundError{Command: command}
-			default:
-				doneCh <- fmt.Errorf("shell: %w", waitErr)
-			}
-		}
-		cancel() // освобождаем ресурсы таймаута
+		close(finished)
 	}()
+
+	select {
+	case <-finished:
+	case <-effCtx.Done():
+		_ = stdoutPipe.Close()
+		_ = stderrPipe.Close()
+		<-finished // сканеры гарантированно завершились
+	}
+
+	close(stdoutCh)
+	close(stderrCh)
+
+	waitErr := cmd.Wait()
+	switch {
+	case waitErr == nil:
+		doneCh <- nil
+	default:
+		var exitErr *exec.ExitError
+		switch {
+		case errors.As(waitErr, &exitErr):
+			doneCh <- r.classify(effCtx, command, exitErr, "")
+		case errors.Is(waitErr, exec.ErrNotFound):
+			doneCh <- &CommandNotFoundError{Command: command}
+		default:
+			doneCh <- fmt.Errorf("shell: %w", waitErr)
+		}
+	}
+	cancel() // освобождаем ресурсы таймаута
 
 	return stdoutCh, stderrCh, doneCh, nil
 }
@@ -295,6 +322,7 @@ func scanLines(pipe io.Reader, out chan<- string) {
 	for scanner.Scan() {
 		out <- strings.TrimRight(scanner.Text(), "\r")
 	}
-	// Ошибки сканера (например, строка длиннее maxLineSize) считаются
-	// концом потока: команда при этом всё равно дойдёт до Wait().
+	// Ошибки сканера (например, строка длиннее maxLineSize или закрытый
+	// пайп при отмене) считаются концом потока: команда всё равно дойдёт
+	// до Wait().
 }

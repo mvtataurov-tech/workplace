@@ -23,9 +23,9 @@ var (
 
 // GitManager — реализация GitProvider через git CLI (os/exec).
 type GitManager struct {
-	path string            // директория репозитория
-	bin  string            // имя/путь бинарника git (поле открыто для тестов)
-	logger func(cmd string) // хук логирования команд (опционально)
+	path   string            // директория репозитория
+	bin    string            // имя/путь бинарника git (поле открыто для тестов)
+	logger func(cmd string)  // хук логирования команд (опционально)
 }
 
 // Проверка реализации интерфейса на этапе компиляции.
@@ -96,6 +96,15 @@ func (g *GitManager) Commit(message string, files []string) error {
 		if _, err := g.run(args...); err != nil {
 			return err
 		}
+	}
+
+	// Нечего коммитить? Проверка НЕ зависит от локали git:
+	// «git diff --cached --quiet» возвращает код 0, когда в индексе нет
+	// отличий (и любой другой код — когда отличия есть или команда не
+	// применима, например, репозиторий без коммитов — тогда коммит
+	// пробует сам git).
+	if _, err := g.run("diff", "--cached", "--quiet"); err == nil {
+		return ErrNothingToCommit
 	}
 
 	_, err := g.run("commit", "-m", message)
@@ -216,15 +225,18 @@ func classifyError(op string, err error, diagnostic string) error {
 	}
 
 	diagnostic = strings.TrimSpace(diagnostic)
+	lower := strings.ToLower(diagnostic)
 
 	// Конфликт слияния / переключения веток.
-	lower := strings.ToLower(diagnostic)
 	if strings.Contains(lower, "conflict") {
 		return fmt.Errorf("git %s: конфликт слияния: %s", op, diagnostic)
 	}
 
-	// Нечего коммитить (сообщение может быть в stdout или stderr).
-	if strings.Contains(lower, "nothing to commit") {
+	// Нечего коммитить — fallback по тексту сообщения (основная проверка
+	// в Commit — «git diff --cached --quiet», не зависящая от локали).
+	// Английский и русский варианты (зависят от локали git).
+	if strings.Contains(lower, "nothing to commit") ||
+		strings.Contains(diagnostic, "нечего коммитить") {
 		return fmt.Errorf("%w (%s)", ErrNothingToCommit, diagnostic)
 	}
 
