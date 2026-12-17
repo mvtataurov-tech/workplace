@@ -7,6 +7,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -36,30 +37,6 @@ const approvalCommand = "утверждаю"
 const ciDialogPrompt = "CI/CD: введите шаги через «;» в формате [имя:] команда.\n" +
 	"Пустой ввод — стандартный Go CI (build + test). Esc — отмена."
 
-// --- Стили тёмной темы -------------------------------------------------
-
-var (
-	bgColor     = lipgloss.Color("#2b2b2b") // тёмно-серый фон
-	fgColor     = lipgloss.Color("#ffffff") // белый текст
-	accentColor = lipgloss.Color("#7aa2f7") // акцентный (голубой) для выделения
-)
-
-var (
-	// appStyle — общий стиль всего приложения.
-	appStyle = lipgloss.NewStyle().
-			Background(bgColor).
-			Foreground(fgColor)
-
-	// titleStyle — заголовки панелей.
-	titleStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(accentColor)
-
-	// focusStyle — подпись индикатора фокуса внизу сайдбара.
-	focusStyle = lipgloss.NewStyle().
-			Faint(true)
-)
-
 // App — корневой компонент приложения (модель bubbletea).
 type App struct {
 	stages            []string // список этапов жизненного цикла
@@ -76,18 +53,74 @@ type App struct {
 	ciGenerator  *workapp.CICDGenerator // генератор GitHub Actions workflow
 	tasks        *TaskTracker           // дерево задач Epic → Feature → Story
 	taskService  *workapp.TaskService   // бизнес-логика таск-трекера
+
+	keymap    Keymap     // горячие клавиши (настраиваются через конфиг)
+	help      *HelpPanel // модальная справка
+	showHelp  bool       // справка открыта
+	artifacts artifactSaver
+	branchSrc branchProvider
+	branch    string // текущая ветка Git (кэш для статус-бара)
+	model     string // модель LLM для статус-бара
+	dirty     bool   // есть несохранённый ответ LLM
+	notice    string // кратковременное сообщение в статус-баре
+
+	lastBuildCmd   string // последняя команда сборки (для перезапуска)
+	rebuildPending bool   // после отмены текущей сборки запустить новую
+	replies        int    // сколько ответов LLM уже учтено как «несохранённые»
 }
 
-// NewApp создаёт приложение с LLM-клиентом из конфигурации по умолчанию:
-// JSON-файл не указан, настройки берутся из переменных окружения
-// WORKPLACE_LLM_ENDPOINT / WORKPLACE_LLM_API_KEY / WORKPLACE_LLM_MODEL.
+// artifactSaver — хранилище артефактов, необходимое для сохранения (Ctrl+S).
+// storage.FileStore его удовлетворяет.
+type artifactSaver interface {
+	Save(artifact *domain.Artifact) error
+	ListByStage(stage domain.Stage) ([]*domain.Artifact, error)
+}
+
+// branchProvider — источник имени текущей ветки (git.GitManager).
+type branchProvider interface {
+	GetCurrentBranch() (string, error)
+}
+
+// branchMsg — результат асинхронного определения текущей ветки.
+type branchMsg struct{ branch string }
+
+// branchTickMsg — периодическое обновление ветки в статус-баре.
+type branchTickMsg struct{}
+
+// branchRefreshInterval — период обновления ветки (её могут менять извне).
+const branchRefreshInterval = 10 * time.Second
+
+// deployCommandEnv — переменная окружения с командой деплоя.
+const deployCommandEnv = "WORKPLACE_DEPLOY_CMD"
+
+// NewApp создаёт приложение с LLM-клиентом и настройками интерфейса из
+// конфигурации по умолчанию: LLM — из переменных окружения
+// WORKPLACE_LLM_ENDPOINT / WORKPLACE_LLM_API_KEY / WORKPLACE_LLM_MODEL,
+// тема и горячие клавиши — из .workplace/config.yaml (если файл есть).
+// Ошибки конфига не фатальны: применяются значения по умолчанию,
+// а причина показывается в чате.
 func NewApp() *App {
 	cfg, _ := llm.LoadConfig("")
-	return NewAppWithClient(llm.NewLLMClient(cfg))
+	uiCfg, cfgErr := LoadConfig(DefaultConfigPath)
+
+	a := NewAppWithConfig(llm.NewLLMClient(cfg), uiCfg)
+	if cfgErr != nil {
+		a.chat.AddSystemMessage("⚠ Конфиг интерфейса: " + cfgErr.Error())
+	}
+	return a
 }
 
-// NewAppWithClient создаёт приложение с указанным LLM-клиентом.
+// NewAppWithClient создаёт приложение с указанным LLM-клиентом и
+// настройками интерфейса по умолчанию (тёмная тема, стандартные клавиши).
 func NewAppWithClient(client llm.LLMProvider) *App {
+	return NewAppWithConfig(client, DefaultConfig())
+}
+
+// NewAppWithConfig создаёт приложение с LLM-клиентом и настройками
+// интерфейса: применяет тему и раскладку клавиш из cfg.
+func NewAppWithConfig(client llm.LLMProvider, cfg Config) *App {
+	ApplyTheme(cfg.Theme)
+
 	a := &App{
 		stages: []string{
 			"Epic",
@@ -98,7 +131,14 @@ func NewAppWithClient(client llm.LLMProvider) *App {
 			"Implementation",
 			"Build",
 		},
-		focus: FocusSidebar, // по фокус на сайдбаре
+		focus:  FocusSidebar, // по умолчанию фокус на сайдбаре
+		keymap: cfg.Keymap,
+	}
+	a.help = NewHelpPanel(cfg.Keymap)
+
+	// Модель LLM для статус-бара: клиент с Config() сообщает её сам.
+	if c, ok := client.(interface{ Config() llm.Config }); ok {
+		a.model = c.Config().Model
 	}
 	a.sidebar = NewSidebar(a.stages)
 	a.chat = NewChatPanel(client)
@@ -109,10 +149,10 @@ func NewAppWithClient(client llm.LLMProvider) *App {
 	// Stage Manager и CI-генератор: артефакты в .workplace/, git-репозиторий —
 	// текущая директория запуска (корень проекта).
 	gitMgr := gitmanager.NewGitManager(".")
-	a.stageManager = workapp.NewStageManager(
-		storage.NewFileStore(storage.DefaultDir),
-		gitMgr,
-	)
+	fileStore := storage.NewFileStore(storage.DefaultDir)
+	a.artifacts = fileStore
+	a.branchSrc = gitMgr
+	a.stageManager = workapp.NewStageManager(fileStore, gitMgr)
 	a.ciGenerator = workapp.NewCICDGenerator(gitMgr)
 
 	// Таск-трекер: features/ и stories/ в .workplace/, ветки — через git.
@@ -129,7 +169,29 @@ func NewAppWithClient(client llm.LLMProvider) *App {
 
 // Init — обязательный метод интерфейса tea.Model.
 func (a *App) Init() tea.Cmd {
-	return nil // команд на старте нет
+	// Определяем текущую ветку и запускаем периодическое обновление.
+	return tea.Batch(a.refreshBranchCmd(), branchTick())
+}
+
+// branchTick — команда-таймер следующего обновления ветки.
+func branchTick() tea.Cmd {
+	return tea.Tick(branchRefreshInterval, func(time.Time) tea.Msg { return branchTickMsg{} })
+}
+
+// refreshBranchCmd асинхронно определяет текущую ветку Git
+// (git вызывается не в View, а в команде bubbletea).
+func (a *App) refreshBranchCmd() tea.Cmd {
+	src := a.branchSrc
+	if src == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		branch, err := src.GetCurrentBranch()
+		if err != nil {
+			branch = "" // не репозиторий или git недоступен
+		}
+		return branchMsg{branch: branch}
+	}
 }
 
 // NextStage переключает выделение на следующий этап.
@@ -156,6 +218,9 @@ func (a *App) CurrentStage() string {
 // (WORKPLACE_BUILD_CMD) или DefaultBuildCommand.
 func (a *App) startBuild(command string) tea.Cmd {
 	a.showBuild = true
+	if command = strings.TrimSpace(command); command != "" {
+		a.lastBuildCmd = command // для перезапуска горячей клавишей
+	}
 	return a.build.Start(command, ".")
 }
 
@@ -227,6 +292,12 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		var cmd tea.Cmd
 		a.build, cmd = a.build.Update(msg)
+
+		// Перезапуск (Ctrl+R) во время сборки: старая завершилась — стартуем новую.
+		if _, done := msg.(buildDoneMsg); done && a.rebuildPending {
+			a.rebuildPending = false
+			return a, a.startBuild(a.lastBuildCommand())
+		}
 		return a, cmd
 
 	case llmChunkMsg:
@@ -235,13 +306,37 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// переключился на сайдбар.
 		var cmd tea.Cmd
 		a.chat, cmd = a.chat.Update(msg)
+
+		// Завершённый ответ — несохранённое изменение до Ctrl+S.
+		if a.chat.replies != a.replies {
+			a.replies = a.chat.replies
+			a.dirty = true
+		}
 		return a, cmd
+
+	case branchMsg:
+		a.branch = msg.branch
+		return a, nil
+
+	case branchTickMsg:
+		return a, tea.Batch(a.refreshBranchCmd(), branchTick())
 
 	case taskSyncMsg:
 		a.handleTaskSync(msg)
-		return a, nil
+		return a, a.refreshBranchCmd()
 
 	case tea.KeyMsg:
+		a.notice = "" // сообщение в статус-баре живёт до следующей клавиши
+
+		// Модальная справка поглощает все клавиши.
+		if a.showHelp {
+			return a.handleHelpKey(msg.String())
+		}
+
+		// Настраиваемые горячие клавиши работают в любом фокусе.
+		if handled, cmd := a.handleHotkey(msg.String()); handled {
+			return a, cmd
+		}
 		// Фокус на дереве задач: навигация, Enter, синхронизация.
 		if a.focus == FocusTasks {
 			if handled, cmd := a.handleTaskKey(msg.String()); handled {
@@ -251,14 +346,18 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch msg.String() {
 		case "ctrl+c", "q":
+			// «q» — выход только вне чата, иначе букву нельзя набрать.
+			if msg.String() == "q" && a.focus == FocusChat && !a.showBuild {
+				break
+			}
 			// Выход из приложения (сборку при необходимости отменяем).
 			if a.build.Running() {
 				a.build.Cancel()
 			}
 			return a, tea.Quit
 
-		case "esc":
-			// Esc: во время сборки — отмена команды; в диалоге CI —
+		case a.keymap.Close:
+			// Esc (клавиша close): во время сборки — отмена команды; в диалоге CI —
 			// отмена диалога; иначе выход из приложения.
 			if a.build.Running() {
 				a.build.Cancel()
@@ -313,7 +412,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Клавиша «h» на сайдбаре: справка в чате.
 		if msg.String() == "h" && a.focus == FocusSidebar {
 			a.chat.ClearInput()
-			a.chat.AddSystemMessage(helpText())
+			a.chat.AddSystemMessage(helpTextFor(a.keymap))
 			return a, nil
 		}
 
@@ -326,6 +425,12 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if a.ciDialog {
 				a.ciDialog = false
 				return a, a.runCIGenerate(input)
+			}
+
+			// Команды со слэшем: /approve, /build, /deploy, /theme, /clear, /help.
+			if handled, cmd := a.runSlashCommand(input); handled {
+				a.chat.ClearInput()
+				return a, cmd
 			}
 
 			if handled, cmd := a.runTaskCommand(input); handled {
@@ -341,7 +446,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 			case isHelpCommand(input):
 				a.chat.ClearInput()
-				a.chat.AddSystemMessage(helpText())
+				a.chat.AddSystemMessage(helpTextFor(a.keymap))
 				return a, nil
 			}
 
@@ -376,8 +481,15 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // View — отрисовка интерфейса: сайдбар слева, справа чат или
-// code_view панель сборки (если открыта).
+// code_view панель сборки (если открыта), внизу статус-бар; поверх —
+// модальная справка, если она открыта.
 func (a *App) View() string {
+	// Нижняя строка занята статус-баром.
+	bodyHeight := a.height - 1
+	if bodyHeight < 0 {
+		bodyHeight = 0
+	}
+
 	// Сайдбар занимает фиксированную ширину, остальное место — правой панели.
 	// Статусы этапов берутся из Stage Manager и показываются иконками.
 	sidebarView := a.sidebar.WithExtra(a.tasksSection()).View(
@@ -394,13 +506,31 @@ func (a *App) View() string {
 	// Правая панель: build при открытой сборке, иначе чат.
 	var rightView string
 	if a.showBuild {
-		rightView = a.build.View(rightWidth, a.height, a.focus == FocusChat)
+		rightView = a.build.View(rightWidth, bodyHeight, a.focus == FocusChat)
 	} else {
-		rightView = a.chat.View(a.CurrentStage(), rightWidth, a.height, a.focus == FocusChat)
+		rightView = a.chat.View(a.CurrentStage(), rightWidth, bodyHeight, a.focus == FocusChat)
 	}
 
 	// Соединяем панели горизонтально.
 	body := lipgloss.JoinHorizontal(lipgloss.Top, sidebarView, rightView)
+	if a.showHelp {
+		body = lipgloss.Place(a.width, bodyHeight, lipgloss.Center, lipgloss.Center,
+			a.help.View(a.width, bodyHeight),
+			lipgloss.WithWhitespaceBackground(bgColor))
+	}
+	main := appStyle.Width(a.width).Height(bodyHeight).Render(body)
 
-	return appStyle.Width(a.width).Height(a.height).Render(body)
+	return lipgloss.JoinVertical(lipgloss.Left, main, a.statusBar())
+}
+
+// statusBar отрисовывает статус-бар: ветка, модель, тема, индикатор сохранения.
+func (a *App) statusBar() string {
+	return RenderStatusBar(StatusInfo{
+		Branch: a.branch,
+		Model:  a.model,
+		Theme:  CurrentTheme().Name,
+		Dirty:  a.dirty,
+		Notice: a.notice,
+		Help:   a.keymap.Help,
+	}, a.width)
 }

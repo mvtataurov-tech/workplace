@@ -9,7 +9,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
 )
@@ -38,22 +37,6 @@ type buildDoneMsg struct {
 	err      error
 	duration time.Duration
 }
-
-// --- Стили code_view панели -------------------------------------------------
-
-var (
-	// stderrLineStyle — цвет строк stderr (красный).
-	stderrLineStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#f7768e"))
-
-	// okLineStyle — индикатор и итог успешного выполнения (зелёный).
-	okLineStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#9ece6a"))
-
-	// failLineStyle — итоговая строка ошибки (красный).
-	failLineStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#f7768e"))
-
-	// runningLineStyle — индикатор «выполняется» (акцентный, жирный).
-	runningLineStyle = lipgloss.NewStyle().Bold(true).Foreground(accentColor)
-)
 
 // buildLine — одна строка вывода команды в истории панели.
 type buildLine struct {

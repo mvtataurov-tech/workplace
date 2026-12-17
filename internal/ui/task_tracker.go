@@ -31,13 +31,6 @@ func (k TaskKind) String() string {
 	return "story"
 }
 
-// Цвета статусов: draft — серый, in_progress — жёлтый, done — зелёный.
-var (
-	taskDraftStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("#808080"))
-	taskInProgressStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#e0af68"))
-	taskDoneStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("#9ece6a"))
-)
-
 // taskStatusIcon возвращает иконку и стиль статуса задачи.
 func taskStatusIcon(status domain.TaskStatus) (string, lipgloss.Style) {
 	switch status {

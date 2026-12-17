@@ -2,7 +2,7 @@
 
 TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubbletea) — рабочее место с навигацией по этапам жизненного цикла разработки, чат-панелью с LLM, хранилищем артефактов, git-менеджером, генерацией кода по историям, shell runner для сборки и **генерацией CI/CD workflow**.
 
-> 📋 **Полный перечень требований:** [doc/requirements.md](doc/requirements.md) · [doc/shell-runner.md](doc/shell-runner.md) · [doc/cicd.md](doc/cicd.md) · [doc/task-tracker.md](doc/task-tracker.md)
+> 📋 **Полный перечень требований:** [doc/requirements.md](doc/requirements.md) · [doc/shell-runner.md](doc/shell-runner.md) · [doc/cicd.md](doc/cicd.md) · [doc/task-tracker.md](doc/task-tracker.md) · [doc/ui.md](doc/ui.md)
 
 ## Возможности
 
@@ -34,9 +34,29 @@ TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubb
 | `ci` + `Enter` | Диалог генерации GitHub Actions workflow (шаги через `;`) |
 | `ci <шаги>` + `Enter` | Немедленная генерация ci.yml, например `ci Build: go build ./... ; Test: go test ./...` |
 | `c` | Закрыть панель сборки (вернуться в чат) |
-| `h` / `help` / `?` / `справка` | Справка по управлению и командам |
+| `?` | Модальная справка: горячие клавиши, описание этапа, команды чата |
+| `h` / `help` / `справка` | Справка по управлению в чате |
+| `Ctrl+S` | Сохранить последний ответ AI как артефакт текущего этапа |
+| `Ctrl+Enter` | Утвердить текущий этап (в терминалах приходит как `Ctrl+J`) |
+| `Ctrl+B` | Открыть / закрыть таск-трекер |
+| `Ctrl+L` | Очистить чат |
+| `Ctrl+R` | Перезапустить сборку |
+| `Ctrl+T` | Переключить тему (dark / light / high-contrast) |
+| `/approve`, `/build [cmd]`, `/deploy [cmd]`, `/theme [имя]`, `/clear`, `/help` | Команды чата со слэшем |
 | `Esc` во время сборки / диалога CI | Отмена команды / отмена диалога |
 | `Esc` / `q` / `Ctrl+C` | Выход из приложения |
+
+Темы и клавиши настраиваются в `.workplace/config.yaml` (пример: [configs/config.example.yaml](configs/config.example.yaml), подробности: [doc/ui.md](doc/ui.md)):
+
+```yaml
+theme: dark            # dark | light | high-contrast
+keybindings:
+  save: ctrl+s
+  approve: ctrl+enter
+  task_tracker: ctrl+b
+```
+
+В нижней строке — статус-бар: ветка Git, модель LLM, тема и индикатор несохранённых изменений.
 
 > 💡 Chat-команды можно набирать на любой раскладке — ввод проверяется по рунам UTF-8, а не байтам.
 
@@ -49,7 +69,7 @@ doc/requirements.md                — документ требований к 
 doc/shell-runner.md                — требования Shell Runner (SR-01…SR-14)
 doc/cicd.md                        — CI/CD генерация и полировка (CD-01…CD-12)
 scripts/run.sh, scripts/test.sh    — скрипты локального запуска и тестов
-internal/ui/                       — TUI: app / sidebar / chat / build / help
+internal/ui/                       — TUI: app / sidebar / chat / build / help / styles (темы) / keymap / config / statusbar
 internal/domain/                   — Artifact, Stage, статусы
 internal/app/stage_manager.go      — переходы и утверждение этапов
 internal/app/context_builder.go    — сборка промпта из артефактов + лимит токенов
