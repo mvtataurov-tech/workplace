@@ -25,6 +25,7 @@ type Focus int
 const (
 	FocusSidebar Focus = iota // фокус на левом сайдбаре
 	FocusChat                 // фокус на правой панели (чат или build)
+	FocusTasks                // фокус на дереве задач в сайдбаре
 )
 
 // approvalCommand — команда утверждения текущего этапа,
@@ -73,6 +74,8 @@ type App struct {
 	ciDialog     bool                   // идёт диалог генерации CI/CD workflow
 	stageManager *workapp.StageManager  // менеджер этапов и их утверждения
 	ciGenerator  *workapp.CICDGenerator // генератор GitHub Actions workflow
+	tasks        *TaskTracker           // дерево задач Epic → Feature → Story
+	taskService  *workapp.TaskService   // бизнес-логика таск-трекера
 }
 
 // NewApp создаёт приложение с LLM-клиентом из конфигурации по умолчанию:
@@ -111,6 +114,15 @@ func NewAppWithClient(client llm.LLMProvider) *App {
 		gitMgr,
 	)
 	a.ciGenerator = workapp.NewCICDGenerator(gitMgr)
+
+	// Таск-трекер: features/ и stories/ в .workplace/, ветки — через git.
+	// Корень дерева — первый эпик из хранилища артефактов.
+	a.tasks = NewTaskTracker()
+	taskSvc := workapp.NewTaskService(storage.NewTaskStore(storage.DefaultDir), gitMgr)
+	if epics, err := storage.NewFileStore(storage.DefaultDir).ListByStage(domain.StageEpic); err == nil && len(epics) > 0 {
+		taskSvc.SetEpic(epics[0].ID, epics[0].Title)
+	}
+	a.SetTaskService(taskSvc)
 
 	return a
 }
@@ -225,7 +237,18 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.chat, cmd = a.chat.Update(msg)
 		return a, cmd
 
+	case taskSyncMsg:
+		a.handleTaskSync(msg)
+		return a, nil
+
 	case tea.KeyMsg:
+		// Фокус на дереве задач: навигация, Enter, синхронизация.
+		if a.focus == FocusTasks {
+			if handled, cmd := a.handleTaskKey(msg.String()); handled {
+				return a, cmd
+			}
+		}
+
 		switch msg.String() {
 		case "ctrl+c", "q":
 			// Выход из приложения (сборку при необходимости отменяем).
@@ -249,11 +272,12 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, tea.Quit
 
 		case "tab":
-			// Tab — переключение фокуса между сайдбаром и правой панелью.
-			if a.focus == FocusSidebar {
-				a.focus = FocusChat
-			} else {
+			// Tab — переключение фокуса между сайдбаром и правой панелью
+			// (из дерева задач — в правую панель).
+			if a.focus == FocusChat {
 				a.focus = FocusSidebar
+			} else {
+				a.focus = FocusChat
 			}
 			return a, nil
 
@@ -280,6 +304,12 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, a.startBuild(defaultBuildCommand())
 		}
 
+		// Клавиша «t» на сайдбаре: фокус на дерево задач.
+		if msg.String() == "t" && a.focus == FocusSidebar {
+			a.focus = FocusTasks
+			return a, nil
+		}
+
 		// Клавиша «h» на сайдбаре: справка в чате.
 		if msg.String() == "h" && a.focus == FocusSidebar {
 			a.chat.ClearInput()
@@ -296,6 +326,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if a.ciDialog {
 				a.ciDialog = false
 				return a, a.runCIGenerate(input)
+			}
+
+			if handled, cmd := a.runTaskCommand(input); handled {
+				a.chat.ClearInput()
+				return a, cmd
 			}
 
 			switch {
@@ -345,13 +380,13 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (a *App) View() string {
 	// Сайдбар занимает фиксированную ширину, остальное место — правой панели.
 	// Статусы этапов берутся из Stage Manager и показываются иконками.
-	sidebarView := a.sidebar.View(
+	sidebarView := a.sidebar.WithExtra(a.tasksSection()).View(
 		a.currentStageIndex,
 		a.focus == FocusSidebar,
 		a.stageManager.Statuses(),
 	)
 
-	rightWidth := a.width - 26 // 24 (ширина сайдбара) + разделитель
+	rightWidth := a.width - SidebarWidth - 2 // сайдбар + рамка/разделитель
 	if rightWidth < 10 {
 		rightWidth = 10
 	}

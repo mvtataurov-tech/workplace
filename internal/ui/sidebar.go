@@ -9,7 +9,10 @@ import (
 )
 
 // SidebarWidth — фиксированная ширина сайдбара в символах.
-const SidebarWidth = 24
+const SidebarWidth = 30
+
+// SidebarInnerWidth — ширина содержимого сайдбара (без внутренних отступов).
+const SidebarInnerWidth = SidebarWidth - 4
 
 var (
 	// sidebarStyle — рамка и фон левого сайдбара.
@@ -41,6 +44,14 @@ var (
 // SidebarModel — левый сайдбар со списком этапов и их статусами.
 type SidebarModel struct {
 	stages []string // список этапов
+	extra  string   // дополнительная секция под этапами (дерево задач)
+}
+
+// WithExtra возвращает копию сайдбара с дополнительной секцией
+// (дерево задач), которая выводится под списком этапов.
+func (s SidebarModel) WithExtra(extra string) SidebarModel {
+	s.extra = extra
+	return s
 }
 
 // NewSidebar создаёт сайдбар с указанными этапами.
@@ -94,6 +105,13 @@ func (s SidebarModel) View(current int, focused bool, statuses []domain.Status) 
 		b.WriteString(style.Render(cursor + stage))
 		b.WriteString(" ")
 		b.WriteString(iconStyle.Render(icon))
+		b.WriteString("\n")
+	}
+
+	// Дополнительная секция (дерево задач).
+	if s.extra != "" {
+		b.WriteString("\n")
+		b.WriteString(s.extra)
 		b.WriteString("\n")
 	}
 

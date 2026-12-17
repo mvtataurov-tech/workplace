@@ -32,7 +32,7 @@ func newStoryStore() *mockStore {
 	return &mockStore{
 		artifacts: map[domain.Stage][]*domain.Artifact{
 			domain.StageStories: {
-				{ID: "story_001", Type: domain.Story, Title: "Вход по логину",
+				{ID: "story_001", Type: domain.ArtifactStory, Title: "Вход по логину",
 					Content: "# История\nКак пользователь, я хочу входить по логину и паролю.",
 					Status:  domain.Draft},
 			},
@@ -121,7 +121,7 @@ func TestContextBuilderTokenLimit(t *testing.T) {
 	store := &mockStore{
 		artifacts: map[domain.Stage][]*domain.Artifact{
 			domain.StageStories: {
-				{ID: "story_001", Type: domain.Story, Title: "Вход",
+				{ID: "story_001", Type: domain.ArtifactStory, Title: "Вход",
 					Content: "Реализовать вход по логину и паролю.", Status: domain.Draft},
 			},
 			domain.StageRequirements: {

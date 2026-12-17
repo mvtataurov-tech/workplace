@@ -246,3 +246,33 @@ func classifyError(op string, err error, diagnostic string) error {
 	}
 	return fmt.Errorf("git %s: %w", op, err)
 }
+
+// PullRequestState возвращает состояние pull request ветки через gh:
+// «OPEN», «MERGED» или «CLOSED». Если PR для ветки ещё нет — пустая
+// строка без ошибки. Нужен таск-трекеру для синхронизации статусов.
+func (g *GitManager) PullRequestState(branch string) (string, error) {
+	if strings.TrimSpace(branch) == "" {
+		return "", fmt.Errorf("git: пустое имя ветки")
+	}
+	g.logCommand(fmt.Sprintf("gh pr view %s --json state", branch))
+
+	cmd := exec.Command("gh", "pr", "view", branch, "--json", "state", "-q", ".state")
+	cmd.Dir = g.path
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		var execErr *exec.Error
+		if errors.As(err, &execErr) && errors.Is(execErr.Err, exec.ErrNotFound) {
+			return "", ErrGHNotFound
+		}
+		// «no pull requests found for branch …» — PR ещё не создан.
+		if strings.Contains(strings.ToLower(stderr.String()), "no pull requests found") {
+			return "", nil
+		}
+		return "", classifyError("pr view", err, stderr.String())
+	}
+	return strings.ToUpper(strings.TrimSpace(stdout.String())), nil
+}

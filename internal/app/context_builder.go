@@ -98,7 +98,7 @@ func (b *ContextBuilder) BuildForStory(storyID string) ([]llm.Message, error) {
 	if err != nil {
 		return nil, fmt.Errorf("app: загрузка истории %q: %w", storyID, err)
 	}
-	if story.Type != domain.Story {
+	if story.Type != domain.ArtifactStory {
 		return nil, fmt.Errorf("app: артефакт %q не является историей (тип %q)", storyID, story.Type)
 	}
 

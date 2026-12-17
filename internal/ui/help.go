@@ -8,6 +8,7 @@ func helpText() string {
 	lines := []string{
 		"── Управление ──",
 		"Tab — фокус сайдбар/панель · ↑↓ (k/j) — выбор этапа",
+		"t — дерево задач (←→ свернуть/развернуть, ↑↓ выбор, Enter — детали, r — sync, Esc/t — назад)",
 		"b — запуск сборки · c — закрыть панель сборки",
 		"h / ? — эта справка",
 		"Esc во время сборки — отмена команды",
@@ -18,6 +19,8 @@ func helpText() string {
 		"build [команда] — запуск сборки (по умолчанию go build ./...)",
 		"ci — диалог генерации GitHub Actions workflow",
 		"ci [имя:] cmd ; [имя:] cmd — генерация ci.yml с шагами + git-коммит",
+		"feature <id> <название> — новая фича; story <id> <feature_id> <название> — история + ветка",
+		"status <story_id> <draft|in_progress|done> · sync — статусы по PR",
 		"help / ? / справка — эта справка",
 	}
 	return strings.Join(lines, "\n")

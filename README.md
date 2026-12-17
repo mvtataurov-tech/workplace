@@ -2,7 +2,7 @@
 
 TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubbletea) — рабочее место с навигацией по этапам жизненного цикла разработки, чат-панелью с LLM, хранилищем артефактов, git-менеджером, генерацией кода по историям, shell runner для сборки и **генерацией CI/CD workflow**.
 
-> 📋 **Полный перечень требований:** [doc/requirements.md](doc/requirements.md) · [doc/shell-runner.md](doc/shell-runner.md) · [doc/cicd.md](doc/cicd.md)
+> 📋 **Полный перечень требований:** [doc/requirements.md](doc/requirements.md) · [doc/shell-runner.md](doc/shell-runner.md) · [doc/cicd.md](doc/cicd.md) · [doc/task-tracker.md](doc/task-tracker.md)
 
 ## Возможности
 
@@ -16,6 +16,7 @@ TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubb
 - **Stage Manager**: Draft → Review → Approved; команда «утверждаю» в чате
 - **Context Builder + Code Generator**: контекст из артефактов с лимитом токенов; генерация кода по истории (LLM → code blocks → файлы → git-коммит)
 - **Shell Runner**: команды сборки и деплоя (`b` в TUI) со стримингом stdout/stderr в code_view панель, таймаутами и отменой через context
+- **Таск-трекер**: сворачиваемое дерево Epic → Feature → Story в сайдбаре, цветные статусы, feature-ветка для каждой истории, синхронизация статусов с PR (`t` в сайдбаре; `feature` / `story` / `status` / `sync` в чате)
 - **CI/CD генерация**: команда `ci` — диалог шагов → `.github/workflows/ci.yml` + git-коммит; справка `help`
 
 ## Управление
@@ -26,6 +27,8 @@ TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubb
 | `↑` / `↓` (или `k` / `j`) | Выбор этапа в сайдбаре |
 | `Enter` | Отправка сообщения в чате |
 | `утверждаю` + `Enter` | Утверждение текущего этапа (git-коммит «Approve \\<stage\\>») |
+| `t` | Фокус на дереве задач: `↑↓` выбор, `←→` свернуть/развернуть, `Enter` детали, `r` синхронизация с Git, `Esc` назад |
+| `story <id> <feature_id> <название>` | Новая история + ветка `feature/<id>` (также `feature …`, `status …`, `sync`) |
 | `b` | Запуск сборки (`WORKPLACE_BUILD_CMD`, иначе `go build ./...`) |
 | `build <cmd>` / `:build <cmd>` / `собрать <cmd>` + `Enter` | Сборка своей командой из чата |
 | `ci` + `Enter` | Диалог генерации GitHub Actions workflow (шаги через `;`) |
@@ -51,6 +54,8 @@ internal/domain/                   — Artifact, Stage, статусы
 internal/app/stage_manager.go      — переходы и утверждение этапов
 internal/app/context_builder.go    — сборка промпта из артефактов + лимит токенов
 internal/app/code_generator.go     — генерация кода: LLM → файлы → git-коммит
+internal/app/task_service.go          — таск-трекер: дерево, ветки историй, синхронизация с PR
+internal/ui/task_tracker.go        — дерево задач в сайдбаре
 internal/app/ci_generator.go       — генерация GitHub Actions workflow + коммит
 internal/infrastructure/llm/       — LLM-клиент (provider/client/config)
 internal/infrastructure/shell/     — Shell Runner (provider/runner): Run + Stream

@@ -50,9 +50,9 @@ func StageForType(t ArtifactType) (Stage, error) {
 		return StageRequirements, nil
 	case Architecture:
 		return StageArchitecture, nil
-	case Feature:
+	case ArtifactFeature:
 		return StageFeatures, nil
-	case Story:
+	case ArtifactStory:
 		return StageStories, nil
 	default:
 		return "", fmt.Errorf("domain: неизвестный тип артефакта %q", t)
