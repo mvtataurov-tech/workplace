@@ -21,4 +21,6 @@ echo "==> Проверка компиляции"
 go build ./...
 
 echo "==> Запуск TUI (аргументы: $*)"
-go run ./cmd/workplace "$@"
+# exec — процесс TUI заменяет оболочку: сигналы терминала (Ctrl+C,
+# SIGHUP) и код выхода идут напрямую приложению, без прослойки bash.
+exec go run ./cmd/workplace "$@"
