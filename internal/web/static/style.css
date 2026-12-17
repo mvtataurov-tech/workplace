@@ -114,3 +114,11 @@ label.inline input { width: auto; margin: 0; }
 small { display: block; color: var(--muted); margin-top: 2px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0 12px; }
 input:disabled, textarea:disabled { opacity: .6; }
+
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; padding: 4px 10px; font-size: 13px; background: transparent; color: var(--muted); }
+.seg button + button { border-left: 1px solid var(--border); }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
+.seg button:hover:not(:disabled) { border-color: var(--border); }
+.seg button[aria-pressed="true"]:hover { color: var(--accent-text); }
+@media (max-width: 560px) { .topbar { flex-wrap: wrap; } }

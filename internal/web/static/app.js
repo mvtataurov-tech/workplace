@@ -8,7 +8,7 @@ const els = {
   progress: $('progress'), status: $('status'), bar: $('bar'), barFill: $('bar-fill'), barText: $('bar-text'),
   notice: $('notice'), composer: $('composer'), input: $('input'),
   send: $('send-btn'), stop: $('stop-btn'), retry: $('retry-btn'),
-  clear: $('clear-btn'), themeBtn: $('theme-btn'), settingsBtn: $('settings-btn'),
+  clear: $('clear-btn'), themeSeg: $('theme-seg'), settingsBtn: $('settings-btn'),
 };
 
 const MIN_SPEED_WINDOW_MS = 250; // раньше скорость не показываем
@@ -39,20 +39,25 @@ function showNotice(text, ok) {
 // ---- Тема -----------------------------------------------------------------
 
 const THEMES = ['system', 'light', 'dark'];
-const THEME_NAMES = { system: 'система', light: 'светлая', dark: 'тёмная' };
 
 function applyTheme(t) {
   if (t === 'system') document.documentElement.removeAttribute('data-theme');
   else document.documentElement.dataset.theme = t;
-  els.themeBtn.textContent = 'Тема: ' + THEME_NAMES[t];
+  for (const b of els.themeSeg.querySelectorAll('button')) {
+    b.setAttribute('aria-pressed', String(b.dataset.themeValue === t));
+  }
 }
-let theme = localStorage.getItem('workplace-theme');
-if (!THEMES.includes(theme)) theme = 'system';
-applyTheme(theme);
-els.themeBtn.addEventListener('click', () => {
-  theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
-  localStorage.setItem('workplace-theme', theme);
-  applyTheme(theme);
+function setTheme(t) {
+  if (!THEMES.includes(t)) t = 'system';
+  try { localStorage.setItem('workplace-theme', t); } catch (_) { /* приватный режим */ }
+  applyTheme(t);
+}
+let savedTheme = null;
+try { savedTheme = localStorage.getItem('workplace-theme'); } catch (_) { /* недоступно */ }
+applyTheme(THEMES.includes(savedTheme) ? savedTheme : 'system');
+els.themeSeg.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-theme-value]');
+  if (b) setTheme(b.dataset.themeValue);
 });
 
 // ---- Сообщения ------------------------------------------------------------

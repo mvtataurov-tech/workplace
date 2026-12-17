@@ -460,3 +460,121 @@ func TestStaticAssets(t *testing.T) {
 		assert.Contains(t, body, want, path)
 	}
 }
+
+// --- Сохранение истории ---------------------------------------------------------
+
+func newHistoryEnv(t *testing.T, f *fakeLLM, histPath string) *env {
+	t.Helper()
+	for _, k := range []string{llm.EnvEndpoint, llm.EnvAPIKey, llm.EnvModel, llm.EnvMaxTokens, llm.EnvStreamUsage} {
+		t.Setenv(k, "")
+	}
+	s, err := New(Options{
+		ConfigPath:  filepath.Join(t.TempDir(), "llm.json"),
+		HistoryPath: histPath,
+		NewProvider: func(llm.Config) llm.LLMProvider { return f },
+	})
+	require.NoError(t, err)
+	ts := httptest.NewServer(s)
+	t.Cleanup(ts.Close)
+	return &env{srv: s, ts: ts, llm: f}
+}
+
+func TestHistorySurvivesRestart(t *testing.T) {
+	hist := filepath.Join(t.TempDir(), "sub", "chat.json")
+	f := &fakeLLM{chunks: []llm.StreamChunk{{Content: "ответ"}, {Done: true}}}
+
+	e1 := newHistoryEnv(t, f, hist)
+	e1.do(t, "POST", "/api/chat", `{"message":"вопрос"}`)
+
+	info, err := os.Stat(hist)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+	// «Перезапуск»: новый сервер читает тот же файл.
+	e2 := newHistoryEnv(t, f, hist)
+	_, state := e2.do(t, "GET", "/api/state", "")
+	assert.Contains(t, state, "вопрос")
+	assert.Contains(t, state, "ответ")
+
+	// Новый вопрос уходит в LLM вместе с загруженным контекстом.
+	e2.do(t, "POST", "/api/chat", `{"message":"ещё"}`)
+	f.mu.Lock()
+	assert.Len(t, f.gotHist, 3)
+	assert.Equal(t, "вопрос", f.gotHist[0].Content)
+	f.mu.Unlock()
+
+	// Очистка удаляет файл, и после перезапуска история пуста.
+	e2.do(t, "POST", "/api/chat/clear", `{}`)
+	_, err = os.Stat(hist)
+	assert.True(t, os.IsNotExist(err))
+	e3 := newHistoryEnv(t, f, hist)
+	_, state = e3.do(t, "GET", "/api/state", "")
+	assert.Contains(t, state, `"history":[]`)
+}
+
+func TestHistoryKeepsPartialAnswerAndQuestionOnCancel(t *testing.T) {
+	hist := filepath.Join(t.TempDir(), "chat.json")
+	f := &fakeLLM{chunks: []llm.StreamChunk{{Content: "раз"}}, hold: true, cancelled: make(chan struct{})}
+	e := newHistoryEnv(t, f, hist)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, "POST", e.ts.URL+"/api/chat", strings.NewReader(`{"message":"q"}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() {
+		if strings.HasPrefix(sc.Text(), "event: token") {
+			break
+		}
+	}
+	cancel()
+	<-f.cancelled
+
+	require.Eventually(t, func() bool {
+		saved := loadHistory(hist)
+		return len(saved) == 2 && saved[1].Content == "раз"
+	}, 3*time.Second, 20*time.Millisecond)
+}
+
+func TestHistoryCorruptFileIsSetAside(t *testing.T) {
+	hist := filepath.Join(t.TempDir(), "chat.json")
+	require.NoError(t, os.WriteFile(hist, []byte("{не json"), 0o600))
+
+	e := newHistoryEnv(t, &fakeLLM{}, hist)
+	_, state := e.do(t, "GET", "/api/state", "")
+	assert.Contains(t, state, `"history":[]`)
+
+	_, err := os.Stat(hist + ".corrupt")
+	assert.NoError(t, err, "повреждённый файл сохранён для разбора")
+	_, err = os.Stat(hist)
+	assert.True(t, os.IsNotExist(err))
+}
+
+func TestHistoryTrimAndFilter(t *testing.T) {
+	var long []llm.Message
+	for i := 0; i < maxHistoryMessages; i++ {
+		long = append(long, llm.Message{Role: "user", Content: "u"}, llm.Message{Role: "assistant", Content: "a"})
+	}
+	got := trimHistory(long)
+	assert.LessOrEqual(t, len(got), maxHistoryMessages)
+	assert.Equal(t, "user", got[0].Role, "история начинается с вопроса")
+
+	// Лишние роли и пустые сообщения при загрузке отбрасываются.
+	path := filepath.Join(t.TempDir(), "h.json")
+	raw := `{"version":1,"messages":[{"role":"system","content":"x"},{"role":"user","content":"ok"},{"role":"assistant","content":""}]}`
+	require.NoError(t, os.WriteFile(path, []byte(raw), 0o600))
+	assert.Equal(t, []llm.Message{{Role: "user", Content: "ok"}}, loadHistory(path))
+
+	// Неподдерживаемая версия — как повреждённый файл.
+	require.NoError(t, os.WriteFile(path, []byte(`{"version":99,"messages":[]}`), 0o600))
+	assert.Empty(t, loadHistory(path))
+}
+
+func TestNoHistoryPathMeansMemoryOnly(t *testing.T) {
+	e := newHistoryEnv(t, &fakeLLM{chunks: []llm.StreamChunk{{Content: "x"}, {Done: true}}}, "")
+	e.do(t, "POST", "/api/chat", `{"message":"hi"}`)
+	_, state := e.do(t, "GET", "/api/state", "")
+	assert.Contains(t, state, "hi")
+}

@@ -1,2 +1,4 @@
 # Локальные настройки веб-версии (могут содержать ключ API)
 .workplace/llm.json
+.workplace/chat-history.json
+.workplace/chat-history.json.corrupt

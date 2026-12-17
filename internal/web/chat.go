@@ -93,6 +93,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.history = append(s.history, llm.Message{Role: "user", Content: text})
+	s.persistLocked() // вопрос сохраняется сразу: он переживёт и падение сервера
 	history := append([]llm.Message(nil), s.history...)
 	provider, cfg := s.provider, s.cfg
 	s.busy = true
@@ -106,6 +107,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			s.history = append(s.history, llm.Message{Role: "assistant", Content: reply.String()})
 		}
 		s.busy = false
+		s.persistLocked()
 		s.mu.Unlock()
 	}()
 

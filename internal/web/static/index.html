@@ -12,7 +12,11 @@
     <span id="model" class="chip" title="Модель LLM"></span>
     <span class="spacer"></span>
     <button id="clear-btn" class="ghost" type="button">Очистить</button>
-    <button id="theme-btn" class="ghost" type="button" title="Тема: система / светлая / тёмная">Тема</button>
+    <div id="theme-seg" class="seg" role="group" aria-label="Тема оформления">
+      <button type="button" data-theme-value="system" title="Как в системе">Авто</button>
+      <button type="button" data-theme-value="light">Светлая</button>
+      <button type="button" data-theme-value="dark">Тёмная</button>
+    </div>
     <button id="settings-btn" class="ghost" type="button">Настройки</button>
   </header>
 

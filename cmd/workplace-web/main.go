@@ -8,7 +8,8 @@
 //	go run ./cmd/workplace-web -config configs/llm-studio.example.json
 //
 // Настройки, сохранённые в интерфейсе, пишутся в файл -config
-// (по умолчанию .workplace/llm.json). Переменные окружения WORKPLACE_LLM_*
+// (по умолчанию .workplace/llm.json). История чата хранится в
+// .workplace/chat-history.json (флаг -history). Переменные окружения WORKPLACE_LLM_*
 // перекрывают файл.
 package main
 
@@ -30,9 +31,13 @@ import (
 // defaultConfigPath — файл настроек по умолчанию.
 const defaultConfigPath = ".workplace/llm.json"
 
+// defaultHistoryPath — файл истории чата по умолчанию.
+const defaultHistoryPath = ".workplace/chat-history.json"
+
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8080", "адрес прослушивания (host:port)")
 	configPath := flag.String("config", defaultConfigPath, "JSON-файл настроек LLM (его редактирует окно «Настройки»)")
+	historyPath := flag.String("history", defaultHistoryPath, "файл истории чата (пустая строка — не сохранять между запусками)")
 	allowRemote := flag.Bool("allow-remote", false, "разрешить доступ не с localhost (в интерфейсе нет авторизации!)")
 	flag.Parse()
 
@@ -42,7 +47,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	srv, err := web.New(web.Options{ConfigPath: *configPath, AllowAnyHost: *allowRemote})
+	srv, err := web.New(web.Options{ConfigPath: *configPath, HistoryPath: *historyPath, AllowAnyHost: *allowRemote})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ошибка настройки: %v\n", err)
 		os.Exit(1)
@@ -71,9 +76,16 @@ func main() {
 		}
 	}()
 
-	fmt.Printf("workplace-web: http://%s  (настройки: %s, остановка: Ctrl+C)\n", *addr, *configPath)
+	fmt.Printf("workplace-web: http://%s  (настройки: %s, история: %s, остановка: Ctrl+C)\n", *addr, *configPath, historyLabel(*historyPath))
 	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintf(os.Stderr, "ошибка сервера: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func historyLabel(p string) string {
+	if p == "" {
+		return "не сохраняется"
+	}
+	return p
 }

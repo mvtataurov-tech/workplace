@@ -33,6 +33,9 @@ type ProviderFactory func(llm.Config) llm.LLMProvider
 type Options struct {
 	// ConfigPath — JSON-файл настроек LLM (редактируется через интерфейс).
 	ConfigPath string
+	// HistoryPath — файл, в котором история чата переживает перезапуск
+	// (пусто — история только в памяти).
+	HistoryPath string
 	// NewProvider — фабрика провайдера; по умолчанию llm.NewLLMClient.
 	NewProvider ProviderFactory
 	// AllowAnyHost отключает проверку заголовка Host (нужна при публикации
@@ -64,7 +67,10 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 
-	s := &Server{opts: opts, mux: http.NewServeMux(), cfg: cfg, provider: opts.NewProvider(cfg)}
+	s := &Server{
+		opts: opts, mux: http.NewServeMux(), cfg: cfg, provider: opts.NewProvider(cfg),
+		history: loadHistory(opts.HistoryPath),
+	}
 
 	static, err := fs.Sub(staticFiles, "static")
 	if err != nil {
@@ -225,6 +231,7 @@ func (s *Server) handleClear(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	s.history = nil
+	s.persistLocked()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
