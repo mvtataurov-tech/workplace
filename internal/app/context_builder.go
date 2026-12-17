@@ -39,9 +39,10 @@ type contextPart struct {
 // ContextBuilder собирает промпт (сообщения LLM) из артефактов проекта
 // с учётом лимита токенов.
 type ContextBuilder struct {
-	store     contextSource
-	maxTokens int    // суммарный лимит токенов контекста
-	sourceDir string // директория с исходным кодом (опционально)
+	store      contextSource
+	maxTokens  int      // суммарный лимит токенов контекста
+	sourceDir  string   // директория с исходным кодом (опционально)
+	sourceExts []string // расширения файлов исходного кода (по умолчанию .go)
 
 	tokenizer Tokenizer       // подсчёт токенов (по умолчанию RuneTokenizer)
 	cache     *fileTokenCache // кэш токенов файлов с инвалидацией по mtime/size
@@ -76,6 +77,12 @@ func (b *ContextBuilder) SetMaxTokens(n int) {
 // SetSourceDir задаёт директорию с исходным кодом для контекста историй.
 func (b *ContextBuilder) SetSourceDir(dir string) {
 	b.sourceDir = dir
+}
+
+// SetSourceExtensions задаёт расширения файлов исходного кода, которые
+// попадают в контекст (например, ".py"). Пустой список — вернуть .go.
+func (b *ContextBuilder) SetSourceExtensions(exts []string) {
+	b.sourceExts = append([]string(nil), exts...)
 }
 
 // BuildForStage собирает контекст для этапа: системный промпт +

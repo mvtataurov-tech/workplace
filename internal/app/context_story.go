@@ -259,14 +259,24 @@ func (b *ContextBuilder) gatherInputs(order []ContextPriority, story *domain.Art
 	return in
 }
 
-// rankFiles возвращает файлы *.go из sourceDir в порядке релевантности:
+// rankFiles возвращает файлы с расширениями sourceExts (по умолчанию *.go) из sourceDir в порядке релевантности:
 // сначала упомянутые в истории, затем остальные по пути.
 func (b *ContextBuilder) rankFiles(storyText string) []rankedFile {
 	if b.sourceDir == "" {
 		return nil
 	}
-	matches, err := filepath.Glob(filepath.Join(b.sourceDir, "*.go"))
-	if err != nil || len(matches) == 0 {
+	exts := b.sourceExts
+	if len(exts) == 0 {
+		exts = []string{".go"}
+	}
+	var matches []string
+	for _, ext := range exts {
+		found, err := filepath.Glob(filepath.Join(b.sourceDir, "*"+ext))
+		if err == nil {
+			matches = append(matches, found...)
+		}
+	}
+	if len(matches) == 0 {
 		return nil
 	}
 	sort.Strings(matches)

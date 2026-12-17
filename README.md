@@ -224,7 +224,34 @@ package main
 ```
 ````
 
-Блок без директивы `// filename:` сохраняется как `generated_N.go`.
+Блок без директивы `// filename:` сохраняется как `generated_N` с расширением языка.
+
+#### Языки программирования
+
+Поддерживаются Go, Python, JavaScript, TypeScript, Java и Rust. Язык, фреймворк и
+тестовый фреймворк задаются в `.workplace/config.yaml` (остальные ключи файла — `theme`,
+`keybindings` — не затрагиваются):
+
+```yaml
+language: python        # go | python | javascript | typescript | java | rust (алиасы: js, ts, py)
+framework: django
+test_framework: pytest
+validate: true          # false — не запускать линтеры после генерации
+```
+
+Если `language` не указан, он определяется по файлам проекта: `go.mod` → Go,
+`package.json` → JavaScript (с `tsconfig.json` — TypeScript), `requirements.txt` → Python,
+`pom.xml` / `build.gradle` → Java, `Cargo.toml` → Rust; иначе Go.
+
+```go
+cfg, err := app.LoadProjectConfig(".workplace/config.yaml", ".") // err — предупреждение, cfg рабочий
+generator := app.NewCodeGenerator(llmClient, fileStore, gitManager, cfg)
+```
+
+Промпт зависит от языка (`llm.CodePrompt`: практики, стиль, пример кода). После записи файлов
+запускаются форматтеры и линтеры: Go — `gofmt`, `go vet`; Python — `black`, `flake8`;
+JavaScript/TypeScript — `prettier`, `eslint`; Rust — `rustfmt`, `cargo clippy`. Недоступный
+инструмент пропускается, замечания не прерывают генерацию — итог в `generator.LastReport()`.
 
 ## Stage Manager
 
