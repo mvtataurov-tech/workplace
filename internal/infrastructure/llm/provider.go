@@ -15,7 +15,18 @@ type ChatOptions struct {
 	Model        string   // модель; пусто — берётся из Config.Model
 	SystemPrompt string   // системная инструкция (добавляется первой)
 	Temperature  *float32 // температура генерации (nil — дефолт API)
-	MaxTokens    int      // максимум токенов в ответе (0 — без ограничения)
+	MaxTokens    int      // максимум токенов в ответе (0 — из Config.MaxTokens, иначе без ограничения)
+
+	// StreamUsage просит сервер прислать точную статистику токенов в конце
+	// потока (stream_options.include_usage). Выключено по умолчанию: часть
+	// OpenAI-совместимых серверов не принимает этот параметр.
+	StreamUsage bool
+}
+
+// Usage — статистика токенов, которую сообщает сервер.
+type Usage struct {
+	PromptTokens     int // токены промпта
+	CompletionTokens int // токены сгенерированного ответа
 }
 
 // Response — ответ LLM на запрос.
@@ -28,10 +39,15 @@ type Response struct {
 }
 
 // StreamChunk — фрагмент потокового ответа.
+//
+// Фрагмент с текстом несёт Content; фрагмент со статистикой — только Usage
+// (приходит перед завершающим чанком, если включён ChatOptions.StreamUsage
+// и сервер её поддерживает).
 type StreamChunk struct {
 	Content string // текст фрагмента
 	Done    bool   // последний ли это чанк
 	Err     error  // ошибка стрима (заполняется вместе с Done при сбое)
+	Usage   *Usage // точная статистика токенов (nil, если сервер её не прислал)
 }
 
 // LLMProvider — интерфейс провайдера LLM.
@@ -41,6 +57,8 @@ type LLMProvider interface {
 	Chat(ctx context.Context, messages []Message, opts ChatOptions) (*Response, error)
 
 	// Stream отправляет диалог и возвращает канал потоковых фрагментов.
-	// Канал закрывается после чанка с Done == true.
+	// Канал закрывается после чанка с Done == true. Отмена ctx прерывает
+	// запрос и закрывает соединение; после отмены завершающий чанк может
+	// не прийти — закрытый канал означает конец потока.
 	Stream(ctx context.Context, messages []Message, opts ChatOptions) (<-chan StreamChunk, error)
 }

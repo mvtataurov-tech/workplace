@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	openai "github.com/sashabaranov/go-openai"
 )
@@ -26,7 +27,10 @@ var (
 // Подходит для любого OpenAI-совместимого API (OpenAI, LM Studio, Ollama).
 type LLMClient struct {
 	config Config
-	client *openai.Client
+	client *openai.Client // запросы Chat (общий таймаут)
+
+	// streamClient — клиент для Stream: без общего таймаута на тело ответа.
+	streamClient *openai.Client
 }
 
 // Проверка реализации интерфейса на этапе компиляции.
@@ -42,9 +46,19 @@ func NewLLMClient(config Config) *LLMClient {
 	// HTTP-клиент с общим таймаутом на запрос.
 	openaiCfg.HTTPClient = &http.Client{Timeout: cfg.Timeout}
 
+	// Для стриминга общий таймаут http.Client не годится: он ограничивает и
+	// чтение тела, то есть обрывал бы любой ответ длиннее Timeout. Здесь
+	// таймаут действует на ожидание заголовков ответа, а длительность потока
+	// ограничивается отменой контекста.
+	streamCfg := openaiCfg
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = cfg.Timeout
+	streamCfg.HTTPClient = &http.Client{Transport: transport}
+
 	return &LLMClient{
-		config: cfg,
-		client: openai.NewClientWithConfig(openaiCfg),
+		config:       cfg,
+		client:       openai.NewClientWithConfig(openaiCfg),
+		streamClient: openai.NewClientWithConfig(streamCfg),
 	}
 }
 
@@ -75,13 +89,21 @@ func (c *LLMClient) Chat(ctx context.Context, messages []Message, opts ChatOptio
 	}, nil
 }
 
+// terminalGrace — сколько ждать потребителя с завершающим чанком после
+// отмены контекста.
+const terminalGrace = 200 * time.Millisecond
+
 // Stream отправляет диалог и возвращает канал потоковых фрагментов.
 // Канал закрывается после получения [DONE] или при ошибке —
 // в последнем чанке будет Done == true (и, возможно, Err).
 func (c *LLMClient) Stream(ctx context.Context, messages []Message, opts ChatOptions) (<-chan StreamChunk, error) {
 	req := c.buildRequest(messages, opts)
 
-	stream, err := c.client.CreateChatCompletionStream(ctx, req)
+	if opts.StreamUsage {
+		req.StreamOptions = &openai.StreamOptions{IncludeUsage: true}
+	}
+
+	stream, err := c.streamClient.CreateChatCompletionStream(ctx, req)
 	if err != nil {
 		return nil, wrapError("stream", err)
 	}
@@ -89,29 +111,64 @@ func (c *LLMClient) Stream(ctx context.Context, messages []Message, opts ChatOpt
 	chunks := make(chan StreamChunk)
 
 	go func() {
+		// Закрытие stream рвёт HTTP-соединение; при отмене ctx оно уже
+		// закрыто транспортом, повторный Close безопасен.
 		defer close(chunks)
 		defer stream.Close()
+
+		// send доставляет фрагмент потребителю, но не зависает, если тот
+		// отменил ctx и перестал читать.
+		send := func(chunk StreamChunk) bool {
+			select {
+			case chunks <- chunk:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		}
+
+		// finish доставляет завершающий чанк. Пока ctx жив, потребитель
+		// читает — ждём его. После отмены даём короткую отсрочку: если
+		// потребитель ещё слушает, он получит причину завершения.
+		finish := func(chunk StreamChunk) {
+			if ctx.Err() == nil {
+				chunks <- chunk
+				return
+			}
+			select {
+			case chunks <- chunk:
+			case <-time.After(terminalGrace):
+			}
+		}
 
 		for {
 			part, err := stream.Recv()
 			switch {
 			case errors.Is(err, io.EOF):
 				// Поток успешно завершён.
-				chunks <- StreamChunk{Done: true}
+				finish(StreamChunk{Done: true})
 				return
 			case err != nil:
-				// Ошибка чтения потока (сеть, API, отмена).
-				chunks <- StreamChunk{Done: true, Err: wrapError("stream", err)}
+				// Ошибка чтения потока (сеть, API, отмена, обрыв).
+				finish(StreamChunk{Done: true, Err: wrapError("stream", err)})
 				return
 			}
 
+			// Статистика токенов (последний чанк при include_usage).
+			if part.Usage != nil {
+				usage := &Usage{
+					PromptTokens:     part.Usage.PromptTokens,
+					CompletionTokens: part.Usage.CompletionTokens,
+				}
+				if !send(StreamChunk{Usage: usage}) {
+					finish(StreamChunk{Done: true, Err: wrapError("stream", ctx.Err())})
+					return
+				}
+			}
+
 			if len(part.Choices) > 0 && part.Choices[0].Delta.Content != "" {
-				// Отправляем фрагмент; учитываем отмену контекста,
-				// чтобы не зависнуть, если потребитель перестал читать.
-				select {
-				case chunks <- StreamChunk{Content: part.Choices[0].Delta.Content}:
-				case <-ctx.Done():
-					chunks <- StreamChunk{Done: true, Err: wrapError("stream", ctx.Err())}
+				if !send(StreamChunk{Content: part.Choices[0].Delta.Content}) {
+					finish(StreamChunk{Done: true, Err: wrapError("stream", ctx.Err())})
 					return
 				}
 			}
@@ -154,8 +211,11 @@ func (c *LLMClient) buildRequest(messages []Message, opts ChatOptions) openai.Ch
 	if opts.Temperature != nil {
 		req.Temperature = *opts.Temperature
 	}
-	if opts.MaxTokens > 0 {
+	switch {
+	case opts.MaxTokens > 0:
 		req.MaxTokens = opts.MaxTokens
+	case c.config.MaxTokens > 0:
+		req.MaxTokens = c.config.MaxTokens
 	}
 
 	return req

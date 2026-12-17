@@ -265,6 +265,9 @@ func (a *App) runSlashCommand(input string) (bool, tea.Cmd) {
 		a.setTheme(t)
 		return true, nil
 
+	case "retry", "повторить":
+		return true, a.retryLast()
+
 	case "clear":
 		if !a.chat.Clear() {
 			a.chat.AddSystemMessage("⚠ Нельзя очистить чат во время ответа AI")
