@@ -37,14 +37,14 @@ type gitCommitter interface {
 type StageManager struct {
 	store        artifactStorer
 	git          gitCommitter
-	current      domain.Stage            // текущий этап
+	current      domain.Stage                   // текущий этап
 	statuses     map[domain.Stage]domain.Status // статусы всех этапов
-	artifactsDir string                  // папка артефактов (для git)
+	artifactsDir string                         // папка артефактов (для git)
 }
 
 // NewStageManager создаёт Stage Manager: все этапы начинаются со статуса Draft,
 // текущий — первый (Epic).
-tfunc NewStageManager(store artifactStorer, git gitCommitter) *StageManager {
+func NewStageManager(store artifactStorer, git gitCommitter) *StageManager {
 	m := &StageManager{
 		store:        store,
 		git:          git,
