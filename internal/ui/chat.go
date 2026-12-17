@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"strings"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -131,6 +132,21 @@ func (c *ChatModel) nextChunkCmd() tea.Cmd {
 	}
 }
 
+// isPrintableKey — является ли строка клавиши одним печатаемым
+// символом (любая раскладка, UTF-8):
+//   - ровно одна руна (НЕ байт: «ж» — 2 байта, но 1 руна);
+//   - не control-символ (< 0x20; пробел 0x20 разрешён).
+//
+// Специальные клавиши bubbletea («up», «enter», «tab») дают
+// многосимвольные строки и отсеиваются первой проверкой.
+func isPrintableKey(s string) bool {
+	if utf8.RuneCountInString(s) != 1 {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(s)
+	return r >= 0x20
+}
+
 // Update обрабатывает сообщения чат-панели: клавиши ввода и фрагменты
 // потокового ответа LLM.
 func (c *ChatModel) Update(msg tea.Msg) (ChatModel, tea.Cmd) {
@@ -153,9 +169,10 @@ func (c *ChatModel) Update(msg tea.Msg) (ChatModel, tea.Cmd) {
 			}
 
 		default:
-			// Одиночный печатаемый символ — добавляем в строку ввода,
-			// пока не достигнут лимит длины (edge case: бесконечный набор).
-			if s := msg.String(); len(s) == 1 && len([]rune(c.input)) < maxInputRunes {
+			// Одиночный печатаемый символ — добавляем в строку ввода.
+			// Длина проверяется в рунах, а не в байтах, поэтому работает
+			// любая раскладка (кириллица, немецкие умлауты и т.д.).
+			if s := msg.String(); isPrintableKey(s) && len([]rune(c.input)) < maxInputRunes {
 				c.input += s
 			}
 		}

@@ -9,6 +9,7 @@ TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubb
 - **Сайдбар** со списком этапов: Epic → Requirements → Architecture → Features → Stories → Implementation → Build — с иконками статусов (○ draft, ◑ review, ✓ approved)
 - **Чат-панель** с полем ввода, историей сообщений и стриминговым ответом LLM
 - Тёмная тема (`#2b2b2b` / белый текст)
+- **Любая раскладка ввода**: длина символа проверяется в рунах (UTF-8), поэтому русские команды («утверждаю», «собрать», «справка») и обычный ввод работают из коробки
 - **LLM-клиент**: OpenAI-совместимый API (OpenAI, LM Studio, Ollama), Chat + Stream
 - **Artifact Store**: артефакты как Markdown + YAML front-matter в `.workplace/`
 - **Git Manager**: ветки, коммиты, PR — через git CLI
@@ -33,6 +34,8 @@ TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubb
 | `h` / `help` / `?` / `справка` | Справка по управлению и командам |
 | `Esc` во время сборки / диалога CI | Отмена команды / отмена диалога |
 | `Esc` / `q` / `Ctrl+C` | Выход из приложения |
+
+> 💡 Chat-команды можно набирать на любой раскладке — ввод проверяется по рунам UTF-8, а не байтам.
 
 ## Структура проекта
 
@@ -229,4 +232,4 @@ type LLMProvider interface {
 ./scripts/test.sh        # или go test ./...
 ```
 
-Интеграционные тесты LLM требуют `OPENAI_API_KEY` (иначе skip); git-тесты — установленного git; shell-тесты используют `/bin/sh`; остальные работают на моках и `httptest`. Сквозной сценарий `TestFullWorkflow` покрывает весь путь: этапы → код → сборка → CI. Всего ~80 тестов в 6 пакетах.
+Интеграционные тесты LLM требуют `OPENAI_API_KEY` (иначе skip); git-тесты — установленного git; shell-тесты используют `/bin/sh`; остальные работают на моках и `httptest`. Сквозной сценарий `TestFullWorkflow` покрывает весь путь: этапы → код → сборка → CI. Всего ~85 тестов в 6 пакетах.
