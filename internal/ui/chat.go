@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -16,8 +17,41 @@ import (
 const maxInputRunes = 1024
 
 // llmChunkMsg — сообщение bubbletea с фрагментом потокового ответа LLM.
+//
+// gen — номер запроса: фрагменты отменённого или устаревшего запроса
+// отбрасываются. stream — канал, из которого пришёл фрагмент (нужен для
+// чтения следующих). Нулевые значения допустимы (фрагмент без привязки к
+// запросу, например в тестах).
 type llmChunkMsg struct {
-	chunk llm.StreamChunk
+	chunk  llm.StreamChunk
+	gen    int
+	stream <-chan llm.StreamChunk
+}
+
+// streamTickMsg — периодическое сообщение для перерисовки индикатора
+// (секундомер, скорость, бегущая полоса) между фрагментами ответа.
+type streamTickMsg struct{}
+
+// streamTickInterval — период перерисовки индикатора стриминга.
+const streamTickInterval = 200 * time.Millisecond
+
+// streamTick возвращает команду, доставляющую streamTickMsg.
+func streamTick() tea.Cmd {
+	return tea.Tick(streamTickInterval, func(time.Time) tea.Msg { return streamTickMsg{} })
+}
+
+// EnvStreamUsage — переменная окружения: «1»/«true» просит у сервера точное
+// число токенов ответа (stream_options.include_usage). Выключено по умолчанию:
+// не все OpenAI-совместимые серверы поддерживают параметр.
+const EnvStreamUsage = "WORKPLACE_LLM_STREAM_USAGE"
+
+// isRetryCommand — распознаёт команду повтора запроса.
+func isRetryCommand(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "/retry", "retry", "повторить", "/повторить":
+		return true
+	}
+	return false
 }
 
 // ChatModel — правая панель для чата: поле ввода, история сообщений
@@ -31,6 +65,99 @@ type ChatModel struct {
 	streaming bool                   // идёт ли стриминг ответа
 	replies   int                    // сколько ответов LLM получено за сессию
 	lastReply string                 // последний завершённый ответ LLM (для сохранения артефакта)
+
+	// Стриминг: отмена, прогресс, повтор.
+	ctx         context.Context    // контекст текущего запроса
+	cancel      context.CancelFunc // отмена текущего запроса (закрывает соединение)
+	gen         int                // номер текущего запроса; растёт при отправке и отмене
+	progress    StreamProgress     // состояние индикатора
+	maxTokens   int                // ожидаемый максимум токенов ответа (0 — неизвестен)
+	streamUsage bool               // просить у сервера точное число токенов
+	canRetry    bool               // последний запрос прерван и его можно повторить
+	now         func() time.Time   // источник времени (подменяется в тестах)
+}
+
+// clock возвращает текущее время (с учётом подмены в тестах).
+func (c ChatModel) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+// SetMaxTokens задаёт ожидаемый максимум токенов ответа: от него зависит
+// заполнение прогресс-бара и оценка времени до завершения. Он же
+// передаётся в запрос как лимит ответа. 0 — не ограничивать.
+func (c *ChatModel) SetMaxTokens(n int) {
+	if n < 0 {
+		n = 0
+	}
+	c.maxTokens = n
+}
+
+// SetStreamUsage включает запрос точного числа токенов у сервера.
+func (c *ChatModel) SetStreamUsage(on bool) { c.streamUsage = on }
+
+// IsStreaming сообщает, что запрос к LLM идёт: от отправки сообщения до
+// завершения, отмены или ошибки (включая ожидание первого токена).
+func (c ChatModel) IsStreaming() bool { return c.loading }
+
+// TokenCount — число токенов ответа, полученных в текущем (или последнем)
+// запросе. Без usage от сервера это оценка: один фрагмент потока ≈ один токен.
+func (c ChatModel) TokenCount() int { return c.progress.Tokens }
+
+// Progress возвращает копию состояния индикатора.
+func (c ChatModel) Progress() StreamProgress { return c.progress }
+
+// CanRetry сообщает, можно ли повторить прерванный запрос.
+func (c ChatModel) CanRetry() bool { return c.canRetry && !c.loading }
+
+// CancelStreaming прерывает текущий запрос: отменяет контекст (HTTP-
+// соединение закрывается, горутина чтения завершается), оставляет уже
+// полученную часть ответа и предлагает повторить. Возвращает false,
+// если запроса не было.
+func (c *ChatModel) CancelStreaming() bool {
+	if !c.loading {
+		return false
+	}
+	if c.cancel != nil {
+		c.cancel()
+		c.cancel = nil
+	}
+	c.gen++ // фрагменты отменённого запроса больше не принимаются
+
+	// Пустое сообщение ассистента (ничего не успело прийти) убираем.
+	if c.streaming && len(c.messages) > 0 {
+		if last := c.messages[len(c.messages)-1]; last.Role == "assistant" && last.Content == "" {
+			c.messages = c.messages[:len(c.messages)-1]
+		}
+	}
+
+	c.loading = false
+	c.streaming = false
+	c.stream = nil
+	c.canRetry = true
+	c.progress.State = StreamCancelled
+	c.progress.Finished = c.clock()
+	return true
+}
+
+// Retry повторяет прерванный (отменённый или упавший) запрос: последнее
+// сообщение пользователя и всё, что после него, убираются из истории,
+// после чего сообщение отправляется заново.
+func (c *ChatModel) Retry() tea.Cmd {
+	if c.loading || !c.canRetry {
+		return nil
+	}
+	for i := len(c.messages) - 1; i >= 0; i-- {
+		if c.messages[i].Role == "user" {
+			text := c.messages[i].Content
+			c.messages = c.messages[:i]
+			c.canRetry = false
+			return c.SendMessage(text)
+		}
+	}
+	return nil
 }
 
 // NewChatPanel создаёт чат-панель с указанным LLM-клиентом.
@@ -67,6 +194,8 @@ func (c *ChatModel) Clear() bool {
 	c.messages = nil
 	c.input = ""
 	c.lastReply = ""
+	c.canRetry = false
+	c.progress = StreamProgress{}
 	return true
 }
 
@@ -90,36 +219,57 @@ func (c *ChatModel) SendMessage(text string) tea.Cmd {
 	c.messages = append(c.messages, llm.Message{Role: "user", Content: text})
 	c.input = ""
 	c.loading = true
+	c.streaming = false
+	c.canRetry = false
 
-	// Снимок истории на момент отправки — его увидит LLM.
+	// Контекст создаём синхронно: CancelStreaming должен работать сразу
+	// после SendMessage, ещё до выполнения возвращаемой команды.
+	ctx, cancel := context.WithCancel(context.Background())
+	c.ctx, c.cancel = ctx, cancel
+	c.gen++
+	gen := c.gen
+
+	now := c.clock()
+	c.progress = StreamProgress{State: StreamWaiting, Max: c.maxTokens, Started: now}
+
+	// Снимок истории и зависимостей на момент отправки — замыкание не
+	// обращается к c, чтобы не гоняться с обновлением модели.
 	history := append([]llm.Message(nil), c.messages...)
+	client := c.client
+	opts := llm.ChatOptions{MaxTokens: c.maxTokens, StreamUsage: c.streamUsage}
 
 	return func() tea.Msg {
-		chunks, err := c.client.Stream(context.Background(), history, llm.ChatOptions{})
+		chunks, err := client.Stream(ctx, history, opts)
 		if err != nil {
 			// Ошибка запуска стрима (сеть, API) — вернём её как чанк.
-			return llmChunkMsg{chunk: llm.StreamChunk{Done: true, Err: err}}
+			return llmChunkMsg{gen: gen, chunk: llm.StreamChunk{Done: true, Err: err}}
 		}
+		return readChunk(ctx, gen, chunks)
+	}
+}
 
-		c.stream = chunks // сохраняем канал для чтения следующих фрагментов
-
-		chunk, ok := <-chunks
+// readChunk блокирующе читает следующий фрагмент потока; при отмене
+// контекста возвращает ошибку отмены (сообщение будет отброшено по gen).
+func readChunk(ctx context.Context, gen int, chunks <-chan llm.StreamChunk) tea.Msg {
+	select {
+	case <-ctx.Done():
+		return llmChunkMsg{gen: gen, stream: chunks, chunk: llm.StreamChunk{Done: true, Err: ctx.Err()}}
+	case chunk, ok := <-chunks:
 		if !ok {
-			return llmChunkMsg{chunk: llm.StreamChunk{Done: true}}
+			return llmChunkMsg{gen: gen, stream: chunks, chunk: llm.StreamChunk{Done: true}}
 		}
-		return llmChunkMsg{chunk: chunk}
+		return llmChunkMsg{gen: gen, stream: chunks, chunk: chunk}
 	}
 }
 
 // nextChunkCmd — команда чтения следующего фрагмента из активного потока.
 func (c *ChatModel) nextChunkCmd() tea.Cmd {
-	return func() tea.Msg {
-		chunk, ok := <-c.stream
-		if !ok {
-			return llmChunkMsg{chunk: llm.StreamChunk{Done: true}}
-		}
-		return llmChunkMsg{chunk: chunk}
+	stream, gen := c.stream, c.gen
+	ctx := c.ctx
+	if ctx == nil {
+		ctx = context.Background()
 	}
+	return func() tea.Msg { return readChunk(ctx, gen, stream) }
 }
 
 // isPrintableKey — является ли строка клавиши одним печатаемым
@@ -142,7 +292,18 @@ func isPrintableKey(s string) bool {
 func (c *ChatModel) Update(msg tea.Msg) (ChatModel, tea.Cmd) {
 	switch msg := msg.(type) {
 	case llmChunkMsg:
+		// Фрагменты отменённого или устаревшего запроса игнорируем.
+		if msg.gen != 0 && msg.gen != c.gen {
+			return *c, nil
+		}
+		if msg.stream != nil {
+			c.stream = msg.stream
+		}
 		return c.handleChunk(msg.chunk)
+
+	case streamTickMsg:
+		// Сообщение нужно только для перерисовки: View считает время сам.
+		return *c, nil
 
 	case tea.KeyMsg:
 		switch msg.String() {
@@ -175,17 +336,28 @@ func (c *ChatModel) Update(msg tea.Msg) (ChatModel, tea.Cmd) {
 // дописывает текст в сообщение ассистента, показывает ошибки,
 // завершает стриминг по чанку Done.
 func (c *ChatModel) handleChunk(chunk llm.StreamChunk) (ChatModel, tea.Cmd) {
+	now := c.clock()
+
 	// --- Ошибка стрима: показываем её прямо в чате ---
 	if chunk.Err != nil {
-		c.loading = false
-		c.streaming = false
-		c.stream = nil
+		hadText := c.streaming && len(c.messages) > 0 && c.messages[len(c.messages)-1].Content != ""
+		c.finishRequest()
+		c.canRetry = true
+		c.progress.State = StreamFailed
+		c.progress.Finished = now
 
 		errText := "⚠ Ошибка: " + chunk.Err.Error()
+		if hadText {
+			errText = "⚠ Стриминг прерван: " + chunk.Err.Error()
+		}
 		if len(c.messages) > 0 && c.messages[len(c.messages)-1].Role == "assistant" {
 			// Дописываем ошибку к уже начатому ответу.
 			i := len(c.messages) - 1
-			c.messages[i].Content += "\n" + errText
+			if c.messages[i].Content == "" {
+				c.messages[i].Content = errText
+			} else {
+				c.messages[i].Content += "\n" + errText
+			}
 		} else {
 			c.messages = append(c.messages, llm.Message{Role: "assistant", Content: errText})
 		}
@@ -198,18 +370,32 @@ func (c *ChatModel) handleChunk(chunk llm.StreamChunk) (ChatModel, tea.Cmd) {
 		c.streaming = true
 	}
 
+	// Точное число токенов от сервера заменяет оценку.
+	if chunk.Usage != nil && chunk.Usage.CompletionTokens > 0 {
+		c.progress.Tokens = chunk.Usage.CompletionTokens
+		c.progress.Exact = true
+	}
+
 	// Дописываем текст фрагмента в последнее сообщение.
 	if chunk.Content != "" && len(c.messages) > 0 {
 		i := len(c.messages) - 1
 		c.messages[i].Content += chunk.Content
+
+		if c.progress.FirstToken.IsZero() {
+			c.progress.FirstToken = now
+		}
+		c.progress.State = StreamGenerating
+		if !c.progress.Exact {
+			c.progress.Tokens++ // один фрагмент потока ≈ один токен
+		}
 	}
 
 	// --- Поток завершён ---
 	if chunk.Done {
 		wasStreaming := c.streaming
-		c.loading = false
-		c.streaming = false
-		c.stream = nil
+		c.finishRequest()
+		c.progress.State = StreamDone
+		c.progress.Finished = now
 
 		// Завершённый ответ запоминаем для сохранения в артефакт.
 		if wasStreaming && len(c.messages) > 0 {
@@ -231,6 +417,51 @@ func (c *ChatModel) handleChunk(chunk llm.StreamChunk) (ChatModel, tea.Cmd) {
 	return *c, c.nextChunkCmd()
 }
 
+// finishRequest сбрасывает признаки активного запроса и освобождает
+// контекст (после завершения cancel безопасен и закрывает соединение,
+// если оно ещё живо).
+func (c *ChatModel) finishRequest() {
+	if c.cancel != nil {
+		c.cancel()
+		c.cancel = nil
+	}
+	c.ctx = nil
+	c.loading = false
+	c.streaming = false
+	c.stream = nil
+}
+
+// statusLines возвращает строки индикатора над полем ввода: статус и,
+// во время генерации, прогресс-бар. Окончание запроса показывается до
+// следующего сообщения.
+func (c ChatModel) statusLines(width int) []string {
+	if c.progress.State == StreamIdle {
+		return nil
+	}
+	now := c.clock()
+	var lines []string
+	switch c.progress.State {
+	case StreamDone:
+		lines = append(lines, okLineStyle.Render(c.progress.StatusLine(now)))
+	case StreamCancelled, StreamFailed:
+		lines = append(lines, failLineStyle.Render(c.progress.StatusLine(now)))
+	default:
+		lines = append(lines, runningLineStyle.Render(c.progress.StatusLine(now)))
+	}
+	if bar := c.progress.BarLine(now, barWidthFor(width)); bar != "" {
+		lines = append(lines, runningLineStyle.Render(bar))
+	}
+	return lines
+}
+
+// barWidthFor выбирает ширину полосы: 20 ячеек, на узких панелях — 10.
+func barWidthFor(width int) int {
+	if width < 70 {
+		return 10
+	}
+	return 20
+}
+
 // View отрисовывает чат-панель.
 //
 // Параметры:
@@ -250,7 +481,8 @@ func (c ChatModel) View(stage string, width, height int, focused bool) string {
 
 	// Область сообщений. Оставляем место под заголовок (1),
 	// строку ввода (1) и рамку (2).
-	messagesHeight := height - 5
+	status := c.statusLines(width)
+	messagesHeight := height - 5 - len(status)
 	if messagesHeight < 1 {
 		messagesHeight = 1
 	}
@@ -289,9 +521,9 @@ func (c ChatModel) View(stage string, width, height int, focused bool) string {
 		}
 	}
 
-	// Индикатор загрузки: LLM думает (первый фрагмент ещё не пришёл).
-	if c.loading && !c.streaming {
-		b.WriteString(hintStyle.Render("  AI думает…"))
+	// Статус и прогресс-бар стриминга (ожидание, генерация, итог).
+	for _, line := range status {
+		b.WriteString("  " + line)
 		b.WriteString("\n")
 	}
 

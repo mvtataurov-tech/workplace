@@ -44,7 +44,8 @@ TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubb
 | `Ctrl+T` | Переключить тему (dark / light / high-contrast) |
 | `/approve`, `/build [cmd]`, `/deploy [cmd]`, `/theme [имя]`, `/clear`, `/help` | Команды чата со слэшем |
 | `Esc` во время сборки / диалога CI | Отмена команды / отмена диалога |
-| `Esc` / `q` / `Ctrl+C` | Выход из приложения |
+| `Esc` / `q` | Выход из приложения |
+| `Ctrl+C` | Во время ответа LLM — отмена стриминга; иначе выход |
 
 Темы и клавиши настраиваются в `.workplace/config.yaml` (пример: [configs/config.example.yaml](configs/config.example.yaml), подробности: [doc/ui.md](doc/ui.md)):
 
@@ -264,7 +265,11 @@ type LLMProvider interface {
 }
 ```
 
-Конфигурация (приоритет: **env > JSON-файл > дефолты**): `WORKPLACE_LLM_ENDPOINT`, `WORKPLACE_LLM_API_KEY`, `WORKPLACE_LLM_MODEL` или `-config configs/llm-studio.example.json`. Ошибки: `llm.ErrTimeout`, `llm.ErrNetwork`, коды API.
+Конфигурация (приоритет: **env > JSON-файл > дефолты**): `WORKPLACE_LLM_ENDPOINT`, `WORKPLACE_LLM_API_KEY`, `WORKPLACE_LLM_MODEL`, `WORKPLACE_LLM_MAX_TOKENS` или `-config configs/llm-studio.example.json`. Ошибки: `llm.ErrTimeout`, `llm.ErrNetwork`, коды API.
+
+## Стриминг ответов
+
+Подробности — в [doc/streaming.md](doc/streaming.md): прогресс-бар (токены, ток/сек, оценка времени), статусы, отмена `Ctrl+C`, повтор `/retry`.
 
 ## Тесты
 

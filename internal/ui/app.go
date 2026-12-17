@@ -6,6 +6,7 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -66,6 +67,7 @@ type App struct {
 
 	lastBuildCmd   string // последняя команда сборки (для перезапуска)
 	rebuildPending bool   // после отмены текущей сборки запустить новую
+	streamTicking  bool   // запущен ли таймер перерисовки индикатора стриминга
 	replies        int    // сколько ответов LLM уже учтено как «несохранённые»
 }
 
@@ -142,6 +144,15 @@ func NewAppWithConfig(client llm.LLMProvider, cfg Config) *App {
 	}
 	a.sidebar = NewSidebar(a.stages)
 	a.chat = NewChatPanel(client)
+
+	// Ожидаемый размер ответа (для прогресс-бара) и точный подсчёт токенов.
+	if c, ok := client.(interface{ Config() llm.Config }); ok {
+		a.chat.SetMaxTokens(c.Config().MaxTokens)
+	}
+	switch strings.ToLower(os.Getenv(EnvStreamUsage)) {
+	case "1", "true", "yes":
+		a.chat.SetStreamUsage(true)
+	}
 
 	// Shell Runner для панели сборки: стандартный раннер с таймаутом.
 	a.build = NewBuildModel(shell.NewShellRunner())
@@ -312,7 +323,15 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.replies = a.chat.replies
 			a.dirty = true
 		}
-		return a, cmd
+		return a, a.withStreamTick(cmd)
+
+	case streamTickMsg:
+		// Перерисовка индикатора: таймер живёт, пока идёт запрос.
+		if a.chat.IsStreaming() {
+			return a, streamTick()
+		}
+		a.streamTicking = false
+		return a, nil
 
 	case branchMsg:
 		a.branch = msg.branch
@@ -327,6 +346,14 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		a.notice = "" // сообщение в статус-баре живёт до следующей клавиши
+
+		// Ctrl+C во время ответа LLM отменяет стриминг (соединение
+		// закрывается), а не выходит из приложения; повторный Ctrl+C — выход.
+		if msg.String() == "ctrl+c" && a.chat.IsStreaming() {
+			a.chat.CancelStreaming()
+			a.notice = "стриминг отменён"
+			return a, nil
+		}
 
 		// Модальная справка поглощает все клавиши.
 		if a.showHelp {
@@ -444,6 +471,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.chat.ClearInput()
 				return a, nil
 
+			case isRetryCommand(input):
+				a.chat.ClearInput()
+				return a, a.retryLast()
+
 			case isHelpCommand(input):
 				a.chat.ClearInput()
 				a.chat.AddSystemMessage(helpTextFor(a.keymap))
@@ -474,10 +505,30 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if a.focus == FocusChat && !a.showBuild {
 		var cmd tea.Cmd
 		a.chat, cmd = a.chat.Update(msg)
-		return a, cmd
+		return a, a.withStreamTick(cmd)
 	}
 
 	return a, nil
+}
+
+// withStreamTick добавляет к команде таймер перерисовки индикатора,
+// если запрос к LLM идёт, а таймер ещё не запущен.
+func (a *App) withStreamTick(cmd tea.Cmd) tea.Cmd {
+	if a.chat.IsStreaming() && !a.streamTicking {
+		a.streamTicking = true
+		return tea.Batch(cmd, streamTick())
+	}
+	return cmd
+}
+
+// retryLast повторяет последний прерванный запрос к LLM.
+func (a *App) retryLast() tea.Cmd {
+	cmd := a.chat.Retry()
+	if cmd == nil {
+		a.chat.AddSystemMessage("⚠ Нечего повторять: нет прерванного запроса")
+		return nil
+	}
+	return a.withStreamTick(cmd)
 }
 
 // View — отрисовка интерфейса: сайдбар слева, справа чат или

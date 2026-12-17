@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -12,6 +14,9 @@ const (
 	EnvEndpoint = "WORKPLACE_LLM_ENDPOINT" // базовый URL API
 	EnvAPIKey   = "WORKPLACE_LLM_API_KEY"  // ключ API
 	EnvModel    = "WORKPLACE_LLM_MODEL"    // модель по умолчанию
+
+	// EnvMaxTokens — лимит токенов ответа (положительное число).
+	EnvMaxTokens = "WORKPLACE_LLM_MAX_TOKENS"
 )
 
 // Значения конфигурации по умолчанию.
@@ -34,6 +39,10 @@ type Config struct {
 
 	// Model — модель по умолчанию для запросов.
 	Model string `json:"model"`
+
+	// MaxTokens — лимит токенов ответа по умолчанию (0 — без ограничения).
+	// Используется как запрос к API и как «100 %» прогресс-бара стриминга.
+	MaxTokens int `json:"maxTokens,omitempty"`
 
 	// TimeoutSeconds — таймаут HTTP-запросов в секундах (поле JSON).
 	TimeoutSeconds int `json:"timeoutSeconds,omitempty"`
@@ -102,6 +111,9 @@ func LoadConfig(path string) (Config, error) {
 		if fileCfg.Model != "" {
 			cfg.Model = fileCfg.Model
 		}
+		if fileCfg.MaxTokens > 0 {
+			cfg.MaxTokens = fileCfg.MaxTokens
+		}
 		if fileCfg.TimeoutSeconds > 0 {
 			cfg.Timeout = time.Duration(fileCfg.TimeoutSeconds) * time.Second
 		}
@@ -116,6 +128,14 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if v := os.Getenv(EnvModel); v != "" {
 		cfg.Model = v
+	}
+
+	if v := os.Getenv(EnvMaxTokens); v != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil || n <= 0 {
+			return cfg.WithDefaults(), fmt.Errorf("llm: %s=%q: ожидается положительное число", EnvMaxTokens, v)
+		}
+		cfg.MaxTokens = n
 	}
 
 	return cfg.WithDefaults(), nil
