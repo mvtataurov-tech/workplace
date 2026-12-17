@@ -191,7 +191,11 @@ func (g *GitManager) run(args ...string) (string, error) {
 
 	err := cmd.Run()
 	if err != nil {
-		return stdout.String(), classifyError(strings.Join(args, " "), err, stderr.String())
+		// В классификацию передаём и stdout, и stderr: часть диагностических
+		// сообщений git печатает в stdout (например, «nothing to commit,
+		// working tree clean» у git commit).
+		diagnostic := strings.TrimSpace(stdout.String()) + "\n" + stderr.String()
+		return stdout.String(), classifyError(strings.Join(args, " "), err, diagnostic)
 	}
 	return strings.TrimSpace(stdout.String()), nil
 }
@@ -205,28 +209,28 @@ func (g *GitManager) logCommand(cmd string) {
 
 // classifyError классифицирует ошибку выполнения git-команды:
 // бинарник не найден, конфликт слияния, нечего коммитить, прочее.
-func classifyError(op string, err error, stderr string) error {
+func classifyError(op string, err error, diagnostic string) error {
 	// Бинарник git (или gh) не найден в PATH.
 	if errors.Is(err, exec.ErrNotFound) {
 		return fmt.Errorf("%w (%v)", ErrGitNotFound, err)
 	}
 
-	stderr = strings.TrimSpace(stderr)
+	diagnostic = strings.TrimSpace(diagnostic)
 
 	// Конфликт слияния / переключения веток.
-	lower := strings.ToLower(stderr)
+	lower := strings.ToLower(diagnostic)
 	if strings.Contains(lower, "conflict") {
-		return fmt.Errorf("git %s: конфликт слияния: %s", op, stderr)
+		return fmt.Errorf("git %s: конфликт слияния: %s", op, diagnostic)
 	}
 
-	// Нечего коммитить.
+	// Нечего коммитить (сообщение может быть в stdout или stderr).
 	if strings.Contains(lower, "nothing to commit") {
-		return fmt.Errorf("%w (%s)", ErrNothingToCommit, stderr)
+		return fmt.Errorf("%w (%s)", ErrNothingToCommit, diagnostic)
 	}
 
-	// Прочие ошибки — с stderr для диагностики.
-	if stderr != "" {
-		return fmt.Errorf("git %s: %w: %s", op, err, stderr)
+	// Прочие ошибки — с диагностикой для отладки.
+	if diagnostic != "" {
+		return fmt.Errorf("git %s: %w: %s", op, err, diagnostic)
 	}
 	return fmt.Errorf("git %s: %w", op, err)
 }

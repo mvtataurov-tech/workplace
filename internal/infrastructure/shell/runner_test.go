@@ -2,7 +2,7 @@ package shell
 
 import (
 	"context"
-	"filepath"
+	"path/filepath"
 	"testing"
 	"time"
 

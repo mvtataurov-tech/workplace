@@ -60,59 +60,59 @@ func newTestManager() (*StageManager, *mockStore, *mockGit) {
 // =====================================================================
 
 func TestStageTransition(t *testing.T) {
-    manager, store, g := newTestManager()
+	manager, store, g := newTestManager()
 
-    err := manager.Transition(domain.Epic, domain.Approved)
-    assert.NoError(t, err)
+	err := manager.Transition(domain.StageEpic, domain.Approved)
+	assert.NoError(t, err)
 
-    // Текущий этап продвинулся на следующий.
-    assert.Equal(t, domain.Requirements, manager.GetCurrentStage())
+	// Текущий этап продвинулся на следующий.
+	assert.Equal(t, domain.StageRequirements, manager.GetCurrentStage())
 
-    // Артефакты этапа утверждены в хранилище.
-    assert.Equal(t, []string{"epic_001"}, store.updatedIDs)
-    require.Len(t, store.updatedStatuses, 1)
-    assert.Equal(t, domain.Approved, store.updatedStatuses[0])
+	// Артефакты этапа утверждены в хранилище.
+	assert.Equal(t, []string{"epic_001"}, store.updatedIDs)
+	require.Len(t, store.updatedStatuses, 1)
+	assert.Equal(t, domain.Approved, store.updatedStatuses[0])
 
-    // Git-коммит «Approve epic» с файлами артефактов.
-    require.Len(t, g.commits, 1)
-    assert.Equal(t, "Approve epic", g.commits[0])
-    assert.Equal(t, []string{".workplace/epic_001.md"}, g.files[0])
+	// Git-коммит «Approve epic» с файлами артефактов.
+	require.Len(t, g.commits, 1)
+	assert.Equal(t, "Approve epic", g.commits[0])
+	assert.Equal(t, []string{".workplace/epic_001.md"}, g.files[0])
 }
 
 func TestCannotSkipStages(t *testing.T) {
-    manager, _, _ := newTestManager()
+	manager, _, _ := newTestManager()
 
-    // Epic → Architecture — пропуск этапа запрещён.
-    canTransition := manager.CanTransition(domain.Epic, domain.Architecture)
-    assert.False(t, canTransition)
+	// Epic → Architecture — пропуск этапа запрещён.
+	canTransition := manager.CanTransition(domain.StageEpic, domain.StageArchitecture)
+	assert.False(t, canTransition)
 }
 
 func TestCanTransitionForwardRequiresApproval(t *testing.T) {
 	manager, _, _ := newTestManager()
 
 	// Соседний переход Epic → Requirements, но Epic ещё не Approved.
-	assert.False(t, manager.CanTransition(domain.Epic, domain.Requirements))
+	assert.False(t, manager.CanTransition(domain.StageEpic, domain.StageRequirements))
 
 	// Утверждаем эпик — прямой переход становится возможен.
-	require.NoError(t, manager.Transition(domain.Epic, domain.Approved))
-	assert.True(t, manager.CanTransition(domain.Epic, domain.Requirements))
+	require.NoError(t, manager.Transition(domain.StageEpic, domain.Approved))
+	assert.True(t, manager.CanTransition(domain.StageEpic, domain.StageRequirements))
 }
 
 func TestBackwardTransitionAllowed(t *testing.T) {
 	manager, _, _ := newTestManager()
 
 	// Возврат к предыдущему этапу разрешён всегда.
-	require.NoError(t, manager.Transition(domain.Epic, domain.Approved))
-	assert.True(t, manager.CanTransition(domain.Requirements, domain.Epic))
+	require.NoError(t, manager.Transition(domain.StageEpic, domain.Approved))
+	assert.True(t, manager.CanTransition(domain.StageRequirements, domain.StageEpic))
 }
 
 func TestReviewDoesNotAdvanceStage(t *testing.T) {
 	manager, _, g := newTestManager()
 
 	// Review — не Approved: этап не продвигается и коммита нет.
-	require.NoError(t, manager.Transition(domain.Epic, domain.Review))
+	require.NoError(t, manager.Transition(domain.StageEpic, domain.Review))
 
-	assert.Equal(t, domain.Review, manager.GetStageStatus(domain.Epic))
+	assert.Equal(t, domain.Review, manager.GetStageStatus(domain.StageEpic))
 	assert.Equal(t, domain.StageEpic, manager.GetCurrentStage()) // всё ещё Epic
 	assert.Empty(t, g.commits)                                    // коммита нет
 }
@@ -136,13 +136,13 @@ func TestTransitionInvalidArgs(t *testing.T) {
 	// Неизвестный этап.
 	assert.Error(t, manager.Transition(domain.Stage("bogus"), domain.Approved))
 	// Неизвестный статус.
-	assert.Error(t, manager.Transition(domain.Epic, domain.Status("weird")))
+	assert.Error(t, manager.Transition(domain.StageEpic, domain.Status("weird")))
 }
 
 func TestStatusesForSidebar(t *testing.T) {
 	manager, _, _ := newTestManager()
 
-	require.NoError(t, manager.Transition(domain.Epic, domain.Review))
+	require.NoError(t, manager.Transition(domain.StageEpic, domain.Review))
 
 	statuses := manager.Statuses()
 	require.Len(t, statuses, len(domain.AllStages))

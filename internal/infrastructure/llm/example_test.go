@@ -1,6 +1,9 @@
 // Примеры использования LLM-клиента.
 // Примеры не выполняются автоматически (нет комментария Output),
 // runnable-демо находится в cmd/llmdemo.
+//
+// Имена соответствуют конвенции go vet: Example<Тип>_<Метод>,
+// где тип и метод существуют в пакете (LLMProvider.Chat / .Stream).
 package llm
 
 import (
@@ -8,8 +11,8 @@ import (
 	"fmt"
 )
 
-// ExampleChat — обычный запрос к LLM.
-func ExampleChat() {
+// ExampleLLMProvider_Chat — обычный запрос к LLM.
+func ExampleLLMProvider_Chat() {
 	config := Config{
 		Endpoint: "https://api.openai.com/v1",
 		APIKey:   "sk-...",
@@ -28,8 +31,8 @@ func ExampleChat() {
 	fmt.Println(response.Content)
 }
 
-// ExampleStream — потоковый запрос с построчным выводом.
-func ExampleStream() {
+// ExampleLLMProvider_Stream — потоковый запрос с построчным выводом.
+func ExampleLLMProvider_Stream() {
 	// Конфигурация для LM Studio (локальный сервер).
 	config := Config{
 		Endpoint: "http://localhost:1234/v1",

@@ -65,25 +65,22 @@ func TestChatControlCharsIgnored(t *testing.T) {
 }
 
 // TestChatSpecialKeysNotInserted — служебные клавиши bubbletea
-// («up», «enter» и т.п.) не вставляются в строку ввода.
+// («up», «enter» и т.п.) не вставляются в строку ввода: их String()
+// многосимвольный, а control-символы отбрасываются явно.
 func TestChatSpecialKeysNotInserted(t *testing.T) {
-	c := NewChatPanel(nil)
-
-	for _, key := range []string{"up", "down", "tab", "backspace"} {
-		// Backspace на пустом вводе — no-op; остальные не печатаемые.
-		var cmd tea.Cmd
-		c, cmd = c.Update(tea.KeyMsg{Type: tea.KeyRunes})
-		_ = cmd
-		break // KeyRunes без рун → пустая строка → игнор
-	}
-
-	// Прямая проверка isPrintableKey.
+	// Служебные клавиши — многосимвольные строки.
 	assert.False(t, isPrintableKey("up"))
+	assert.False(t, isPrintableKey("down"))
 	assert.False(t, isPrintableKey("enter"))
+	assert.False(t, isPrintableKey("tab"))
 	assert.False(t, isPrintableKey(""))
+
+	// Печатаемые символы любой раскладки.
 	assert.True(t, isPrintableKey("а"))
 	assert.True(t, isPrintableKey("a"))
 	assert.True(t, isPrintableKey(" "))
+
+	// Control-символы отбрасываются.
 	assert.False(t, isPrintableKey("\x01"))
 }
 

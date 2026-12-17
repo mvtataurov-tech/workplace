@@ -31,17 +31,17 @@ func writeFile(t *testing.T, dir, name, content string) {
 // =====================================================================
 
 func TestGitInit(t *testing.T) {
-    requireGit(t)
+	requireGit(t)
 
 	tempDir := t.TempDir()
-    gitMgr := NewGitManager(tempDir)
+	gitMgr := NewGitManager(tempDir)
 
-    err := gitMgr.Init()
-    assert.NoError(t, err)
+	err := gitMgr.Init()
+	assert.NoError(t, err)
 
-    // Проверяем, что .git создан.
-    _, err = os.Stat(filepath.Join(tempDir, ".git"))
-    assert.NoError(t, err)
+	// Проверяем, что .git создан.
+	_, err = os.Stat(filepath.Join(tempDir, ".git"))
+	assert.NoError(t, err)
 }
 
 func TestGitInitIdempotent(t *testing.T) {
@@ -89,8 +89,9 @@ func TestGitBranchAndCommit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, defaultBranch, current)
 
-	// Проверяем через git log: оба коммита в истории.
-	log, err := g.run("log", "--oneline")
+	// Проверяем через git log --all: коммит «Add story» живёт на другой
+	// ветке и в логе текущей (дефолтной) не виден без --all.
+	log, err := g.run("log", "--oneline", "--all")
 	require.NoError(t, err)
 	assert.Contains(t, log, "Add epic")
 	assert.Contains(t, log, "Add story")

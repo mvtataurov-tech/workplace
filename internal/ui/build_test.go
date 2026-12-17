@@ -65,10 +65,11 @@ func drainBuild(t *testing.T, b *BuildModel, first tea.Msg) {
 		if _, ok := msg.(buildDoneMsg); ok {
 			return
 		}
-		var cmd tea.Cmd
-		b, cmd = b.Update(msg)
-		require.NotNil(t, cmd, "ожидалось следующее сообщение")
-		msg = cmd()
+		// Update возвращает значение BuildModel — присваиваем через указатель.
+		updated, next := b.Update(msg)
+		*b = updated
+		require.NotNil(t, next, "ожидалось следующее сообщение")
+		msg = next()
 	}
 	t.Fatal("сборка не завершилась")
 }
@@ -107,7 +108,8 @@ func TestBuildModelStartError(t *testing.T) {
 	require.True(t, ok)
 	assert.Error(t, done.err)
 
-	b, next := b.Update(msg)
+	updated, next := b.Update(msg)
+	b = updated
 	assert.False(t, b.Running())
 	assert.Nil(t, next)
 }
