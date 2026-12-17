@@ -1,6 +1,6 @@
 # Требования к проекту workplace
 
-> **Версия:** 1.2 · **Дата:** Дни 6–7 (TUI + LLM + Domain + Artifact Store + Git Manager + Stage Manager)
+> **Версия:** 1.3 · **Дата:** Дни 8–10 (TUI + LLM + Domain + Store + Git + Stage Manager + Context Builder + Code Generator)
 > **Статусы требований:** ✅ реализовано · 🚧 в работе · ⏳ запланировано
 
 ---
@@ -13,7 +13,8 @@
 - имеет **чат-панель с LLM** (OpenAI-совместимый API: OpenAI, LM Studio, Ollama) для работы с артефактами каждого этапа;
 - хранит **артефакты проекта** (эпики, требования, архитектура, функции, истории) в виде Markdown-файлов с YAML front-matter в папке `.workplace/`;
 - управляет **git-репозиторием** проекта через CLI: ветки по этапам, коммиты артефактов, pull request'ы;
-- ведёт **жизненный цикл этапов**: статусы Draft → Review → Approved, утверждение этапа из чата командой «утверждаю» с git-коммитом.
+- ведёт **жизненный цикл этапов**: Draft → Review → Approved, утверждение из чата командой «утверждаю»;
+- **собирает контекст для LLM** из артефактов с учётом лимита токенов и **генерирует код по истории**: LLM → парсинг code blocks → файлы → git-коммит.
 
 ### Глоссарий
 
@@ -25,6 +26,7 @@
 | **Front-matter** | YAML-блок `--- ... ---` в начале Markdown-файла с метаданными артефакта |
 | **Git Provider (GitProvider)** | Абстракция работы с git-репозиторием поверх CLI (`os/exec`) |
 | **Stage Manager** | Прикладной слой: переходы между этапами и их утверждение |
+| **Context Builder** | Сборка промпта для LLM из артефактов с обрезкой под лимит токенов |
 
 ---
 
@@ -57,7 +59,7 @@
 | LLM-04 | Настройка API key и модели (Config + переопределение в ChatOptions) | ✅ |
 | LLM-05 | Опции запроса: SystemPrompt, Temperature, MaxTokens | ✅ |
 | LLM-06 | Классификация ошибок: `ErrTimeout`, `ErrNetwork`, ошибки API (`*openai.APIError`), отмена контекста | ✅ |
-| LLM-07 | Конфигурация: JSON-файл + переменные окружения (`WORKPLACE_LLM_ENDPOINT/API_KEY/MODEL`); приоритет env > файл > дефолты | ✅ |
+| LLM-07 | Конфигурация: JSON-файл + переменные окружения; приоритет env > файл > дефолты | ✅ |
 | LLM-08 | Таймаут HTTP-запросов настраивается (`timeoutSeconds`) | ✅ |
 
 ### 2.3. Domain-модели (пакет `internal/domain`)
@@ -79,7 +81,7 @@
 | STR-02 | Формат хранения: Markdown + YAML front-matter (`id`, `type`, `status`, `title` + произвольная метадата) | ✅ |
 | STR-03 | Хранение в папке `.workplace/`: каждый артефакт — файл `<id>.md` | ✅ |
 | STR-04 | Парсинг front-matter: известные поля → структура, неизвестные → Metadata; снятие кавычек значений | ✅ |
-| STR-05 | Сериализация детерминирована (метадата сортируется по ключам — удобно для diff) | ✅ |
+| STR-05 | Сериализация детерминирована (метадата сортируется по ключам) | ✅ |
 | STR-06 | `Load` несуществующего артефакта → ошибка с `errors.Is(err, ErrNotFound)` | ✅ |
 | STR-07 | `ListByStage`: фильтр по этапу через тип артефакта, сортировка по ID; пустое хранилище → пустой список | ✅ |
 | STR-08 | Защита от path traversal в ID (`sanitizeID`) | ✅ |
@@ -93,27 +95,48 @@
 | GIT-03 | `Init()` — инициализация репозитория (идемпотентна) + настройка автора коммитов | ✅ |
 | GIT-04 | `CreateBranch(name)` — создание ветки с переключением (`git checkout -b`) | ✅ |
 | GIT-05 | `Checkout(branch)` — переключение на существующую ветку | ✅ |
-| GIT-06 | `Commit(message, files)` — `git add -- <files>` + `git commit -m`; валидация пустого сообщения; `--` защита от файлов с дефисом | ✅ |
-| GIT-07 | `CreatePullRequest(title, body, source, target)` — через GitHub CLI (`gh pr create`), парсинг номера и URL из ответа | ✅ |
-| GIT-08 | `GetCurrentBranch()` — имя текущей ветки (`git rev-parse --abbrev-ref HEAD`) | ✅ |
-| GIT-09 | Классификация ошибок: `ErrGitNotFound` (нет в PATH), `ErrNothingToCommit`, конфликт слияния, `ErrGHNotFound`; stderr включается в сообщение | ✅ |
-| GIT-10 | Логирование команд через хук `SetLogger(func(cmd string))` — все git/gh-команды видны для отладки и TUI | ✅ |
+| GIT-06 | `Commit(message, files)` — `git add -- <files>` + `git commit -m`; валидация пустого сообщения | ✅ |
+| GIT-07 | `CreatePullRequest(title, body, source, target)` — через GitHub CLI (`gh pr create`), парсинг номера и URL | ✅ |
+| GIT-08 | `GetCurrentBranch()` — имя текущей ветки | ✅ |
+| GIT-09 | Классификация ошибок: `ErrGitNotFound`, `ErrNothingToCommit`, конфликт слияния, `ErrGHNotFound` | ✅ |
+| GIT-10 | Логирование команд через хук `SetLogger(func(cmd string))` | ✅ |
 
 ### 2.6. Stage Manager (пакет `internal/app`)
 
 | ID | Требование | Статус |
 |---|---|---|
 | SM-01 | Stage Manager — прикладной слой переходов между этапами (интеграция Artifact Store + Git Manager) | ✅ |
-| SM-02 | Цепочка этапов: Epic → Requirements → Architecture → Features → Stories → Implementation → Build; статусы Draft → Review → Approved | ✅ |
-| SM-03 | `CanTransition(from, to)` — только соседние этапы (пропуск запрещён); прямой переход лишь если исходный Approved; обратный разрешён всегда | ✅ |
+| SM-02 | Цепочка этапов: Epic → … → Build; статусы Draft → Review → Approved | ✅ |
+| SM-03 | `CanTransition(from, to)` — только соседние этапы; прямой переход лишь если исходный Approved; обратный разрешён всегда | ✅ |
 | SM-04 | `Transition(stage, status)` — установка статуса этапа с валидацией | ✅ |
-| SM-05 | Утверждение текущего этапа: все его артефакты помечаются Approved в ArtifactStore (`UpdateStatus`) | ✅ |
-| SM-06 | При утверждении — git-коммит «Approve \<stage\>» с файлами артефактов `.workplace/<id>.md` | ✅ |
-| SM-07 | После утверждения текущего этапа — переход на следующий (последний этап остаётся) | ✅ |
+| SM-05 | Утверждение текущего этапа: артефакты этапа помечаются Approved в ArtifactStore | ✅ |
+| SM-06 | При утверждении — git-коммит «Approve \<stage\>» с файлами `.workplace/<id>.md` | ✅ |
+| SM-07 | После утверждения текущего этапа — переход на следующий (последний остаётся) | ✅ |
 | SM-08 | `GetCurrentStage()` / `GetStageStatus(stage)` / `Statuses()` — состояние для UI | ✅ |
-| SM-09 | Зависимости через узкие интерфейсы (`artifactStorer`, `gitCommitter`) — FileStore и GitManager подключаются структурно, моки в тестах | ✅ |
-| SM-10 | Команда «утверждаю» в чате → `Transition(currentStage, Approved)`; результат/ошибка показываются служебным сообщением в чате | ✅ |
-| SM-11 | Сайдбар отображает статусы этапов: ○ draft (тусклый), ◑ review (жёлтый), ✓ approved (зелёный) | ✅ |
+| SM-09 | Зависимости через узкие интерфейсы (`artifactStorer`, `gitCommitter`) — структурная подмена FileStore/GitManager и моков | ✅ |
+| SM-10 | Команда «утверждаю» в чате → `Transition(currentStage, Approved)`; результат/ошибка — служебное сообщение в чате | ✅ |
+| SM-11 | Сайдбар отображает статусы этапов: ○ draft, ◑ review, ✓ approved | ✅ |
+
+### 2.7. Context Builder (пакет `internal/app`)
+
+| ID | Требование | Статус |
+|---|---|---|
+| CTX-01 | `BuildForStage(stage) ([]Message, error)` — системный промпт + все артефакты этапа | ✅ |
+| CTX-02 | `BuildForStory(storyID) ([]Message, error)` — контекст реализации истории: Story + Architecture + Requirements + исходный код (если задан) | ✅ |
+| CTX-03 | Валидация: артефакт по ID должен быть историей (тип story), иначе ошибка | ✅ |
+| CTX-04 | Учёт лимита токенов (`SetMaxTokens`, дефолт 8000): обрезка секций с наименьшим приоритетом; приоритет **Story > Architecture > Requirements > Source** | ✅ |
+| CTX-05 | Оценка токенов — консервативная эвристика (1 руна ≈ 1 токен); исходный код — `*.go` из `SetSourceDir`, максимум 20 файлов | ✅ |
+
+### 2.8. Code Generator (пакет `internal/app`)
+
+| ID | Требование | Статус |
+|---|---|---|
+| CG-01 | `GenerateCode(storyID) error` — полный цикл: контекст → LLM → парсинг → файлы → git-коммит | ✅ |
+| CG-02 | Запрос к LLM через узкий интерфейс `codeLLM` (метод Chat); инструкция генерации — финальное сообщение промпта | ✅ |
+| CG-03 | Парсинг ответа: извлечение fenced code blocks (` ```go … ``` ` и ` ``` … ``` `) | ✅ |
+| CG-04 | Имя файла из директивы «`// filename: X`» в первых строках блока (директива удаляется из тела); без директивы — `generated_N.go` | ✅ |
+| CG-05 | Запись файлов в проект (`SetOutputDir`, дефолт `.`), автосоздание поддиректорий; защита от path traversal (`safeJoin`: абсолютные пути и `..` запрещены) | ✅ |
+| CG-06 | Git-коммит «feat(storyID): generated code» с путями созданных файлов | ✅ |
 
 ---
 
@@ -121,12 +144,13 @@
 
 | ID | Требование | Статус |
 |---|---|---|
-| NFR-01 | Язык: Go ≥ 1.21; минимальные зависимости (bubbletea, lipgloss, go-openai, testify); git — только через CLI, без библиотек | ✅ |
-| NFR-02 | Слоистая архитектура: `domain` не зависит ни от чего; `app` зависит только от `domain`; UI зависит от интерфейсов (`LLMProvider`, узкие порты Stage Manager), а не реализаций | ✅ |
-| NFR-03 | Тестируемость: моки через интерфейсы (`mockLLMClient`, `mockStore`, `mockGit`), HTTP-моки через `httptest`, файловые/git-тесты через `t.TempDir()` | ✅ |
+| NFR-01 | Язык: Go ≥ 1.21; минимальные зависимости (bubbletea, lipgloss, go-openai, testify); git — только через CLI | ✅ |
+| NFR-02 | Слоистая архитектура: `domain` не зависит ни от чего; `app` зависит только от `domain` (+ типы llm.Message); UI зависит от интерфейсов, а не реализаций | ✅ |
+| NFR-03 | Тестируемость: моки через узкие интерфейсы (`mockLLMClient`, `mockStore`, `mockGit`, `mockCodeLLM`), HTTP-моки через `httptest`, файловые/git-тесты через `t.TempDir()` | ✅ |
 | NFR-04 | Интеграционные тесты LLM пропускаются без `OPENAI_API_KEY`; git-тесты — без установленного git (`t.Skip`) | ✅ |
 | NFR-05 | Комментарии в коде и документации — на русском языке | ✅ |
-| NFR-06 | Корректная работа с UTF-8 (обработка рун при backspace) | ✅ |
+| NFR-06 | Корректная работа с UTF-8 (обработка рун при backspace, оценка токенов по рунам) | ✅ |
+| NFR-07 | Безопасность записи файлов из ответа LLM: `safeJoin` против path traversal | ✅ |
 
 ---
 
@@ -137,43 +161,40 @@ cmd/
 ├── workplace/main.go        — точка входа TUI (флаг -config, загрузка конфига LLM)
 └── llmdemo/main.go          — CLI-демо LLM-клиента (потоковый вывод)
 
+scripts/
+├── run.sh                   — запуск приложения локально (tidy + build + run)
+└── test.sh                  — прогон всех тестов
+
 internal/
 ├── domain/                  — доменный слой (без зависимостей от инфраструктуры)
 │   ├── artifact.go          — Artifact, ArtifactType, Status, валидация
 │   └── stage.go             — Stage, AllStages, ParseStage, StageForType
 ├── app/                     — прикладной слой
-│   └── stage_manager.go     — Stage Manager: переходы этапов, утверждение
-│                              (порты artifactStorer + gitCommitter)
+│   ├── stage_manager.go     — Stage Manager: переходы этапов, утверждение
+│   ├── context_builder.go   — Context Builder: промпты из артефактов + лимит токенов
+│   └── code_generator.go    — Code Generator: LLM → code blocks → файлы → commit
 ├── ui/                      — presentation-слой (bubbletea)
-│   ├── app.go               — корневая модель, маршрутизация сообщений,
-│   │                          команда «утверждаю», статусы в сайдбаре
+│   ├── app.go               — корневая модель, маршрутизация сообщений, «утверждаю»
 │   ├── sidebar.go           — сайдбар этапов с иконками статусов
 │   └── chat.go              — чат-панель + интеграция LLM (стриминг через tea.Cmd)
 └── infrastructure/
-    ├── llm/                 — LLM-клиент
-    │   ├── provider.go      — интерфейс LLMProvider + типы
-    │   ├── client.go        — реализация поверх go-openai, классификация ошибок
-    │   └── config.go        — Config: JSON + env + дефолты
-    ├── storage/             — хранилище артефактов
-    │   ├── store.go         — интерфейс ArtifactStore + ErrNotFound
-    │   ├── markdown.go      — сериализация/парсинг Markdown + YAML front-matter
-    │   └── file_store.go    — файловая реализация (.workplace/<id>.md)
-    └── git/                 — менеджер репозитория
-        ├── provider.go      — интерфейс GitProvider + PullRequest
-        └── manager.go       — реализация через os/exec, классификация ошибок, логирование
+    ├── llm/                 — LLM-клиент (provider/client/config)
+    ├── storage/             — хранилище артефактов (store/markdown/file_store)
+    └── git/                 — менеджер репозитория (provider/manager)
 ```
 
 ### Ключевые точки интеграции
 
-- **UI → LLM:** `ChatModel.SendMessage` возвращает `tea.Cmd`, который открывает стрим и доставляет по одному `llmChunkMsg` на фрагмент; `App.Update` маршрутизирует чанки в чат независимо от фокуса.
-- **Storage → Domain:** `FileStore.ListByStage` фильтрует артефакты через `domain.StageForType`; этап из сайдбара — естественный ключ выборки.
-- **Git → Storage:** `.workplace/` лежит внутри репозитория, поэтому каждый коммит артефакта версионирует знание проекта; ветка может соответствовать этапу (например, `epic/auth`).
-- **Stage Manager → Store + Git:** утверждение этапа = `UpdateStatus(approved)` для всех артефактов этапа + `Commit("Approve <stage>", files)`. Stage Manager зависит от узких интерфейсов — `storage.FileStore` и `git.GitManager` подключаются структурно без явных импортов.
-- **UI → Stage Manager:** сайдбар рисует статусы из `StageManager.Statuses()`; Enter с текстом «утверждаю» в чате перехватывается в `App.Update` до передачи в чат-панель.
+- **UI → LLM:** `ChatModel.SendMessage` возвращает `tea.Cmd`, доставляющий по одному `llmChunkMsg` на фрагмент; чанки обрабатываются независимо от фокуса.
+- **Storage → Domain:** `FileStore.ListByStage` фильтрует артефакты через `domain.StageForType`.
+- **Git → Storage:** `.workplace/` внутри репозитория — коммиты версионируют знание проекта.
+- **Stage Manager → Store + Git:** утверждение этапа = approved-статусы артефактов + коммит «Approve \<stage\>».
+- **UI → Stage Manager:** статусы в сайдбаре из `Statuses()`; Enter с «утверждаю» перехватывается в `App.Update`.
+- **Code Generator → Context Builder + LLM + Git:** история → контекст (Story/Architecture/Requirements/Source) → Chat → parse code blocks → файлы на диск → коммит «feat(storyID): generated code».
 
 ---
 
-## 5. Конфигурация
+## 5. Конфигурация и запуск
 
 ### Переменные окружения (наивысший приоритет)
 
@@ -201,6 +222,7 @@ internal/
 | Endpoint | `https://api.openai.com/v1` |
 | Модель | `gpt-3.5-turbo` |
 | Таймаут | 60 секунд |
+| Лимит токенов контекста (ContextBuilder) | 8000 |
 
 ### Git Manager и Stage Manager
 
@@ -208,8 +230,21 @@ internal/
 |---|---|
 | Путь к репозиторию (git) | текущая директория запуска TUI (`.`) |
 | Папка артефактов | `.workplace/` (`StageManager.SetArtifactsDir`) |
+| Директория сгенерированного кода | `.` (`CodeGenerator.SetOutputDir`) |
 | Автор коммитов (если не задан) | `workplace <workplace@localhost>` — локально в репозитории |
 | Зависимость для PR | GitHub CLI (`gh`), авторизованный через `gh auth login` |
+
+### Скрипты локального запуска
+
+```bash
+chmod +x scripts/*.sh        # один раз (или запускать через bash)
+
+./scripts/run.sh             # OpenAI: WORKPLACE_LLM_API_KEY=sk-... ./scripts/run.sh
+./scripts/run.sh -config configs/llm-studio.example.json   # LM Studio / Ollama
+./scripts/test.sh            # все тесты
+```
+
+Скрипты сами делают `go mod tidy` при отсутствии `go.sum`, проверяют компиляцию и запускают приложение/тесты из корня репозитория.
 
 ---
 
@@ -218,35 +253,35 @@ internal/
 ### Запуск
 
 ```bash
-go test ./...                                  # все тесты (без реального API)
+./scripts/test.sh                                       # все тесты
 OPENAI_API_KEY=sk-... go test -v ./internal/infrastructure/llm/   # + интеграционные LLM
-go test -v ./internal/app/                     # Stage Manager (только моки)
+go test -v ./internal/app/                              # Stage Manager + Context Builder + Code Generator
 ```
 
 ### Покрытие тестами
 
 | Пакет | Тесты | Что проверяют |
 |---|---|---|
-| `internal/ui` | 7 | инициализация App, навигация по этапам, отправка сообщений, стриминг на моке, ошибки LLM в чате, пустое сообщение, история сессии |
-| `internal/app` | 8 | переход этапа с продвижением + git-коммит «Approve epic» + утверждение артефактов, запрет пропуска этапа, требование Approved для прямого перехода, обратный переход, Review без продвижения, последовательное утверждение всех этапов, невалидные аргументы, статусы для сайдбара |
-| `internal/infrastructure/llm` | 8 | Chat/Stream на httptest-моках (JSON + SSE), таймаут → `ErrTimeout`, 401 → код API, конфиг: дефолты/файл/env/битый JSON; 2 интеграционных (со skip) |
-| `internal/infrastructure/storage` | 9 | Save/Load, формат файла с front-matter, парсинг YAML (кавычки, метадата, ошибки), UpdateStatus (+невалидный), ListByStage (+пустое хранилище), ErrNotFound, валидация |
-| `internal/infrastructure/git` | 9 | init (+идемпотентность), ветки и коммиты с проверкой через `git log`, переключение веток, несуществующая ветка → ошибка, nothing-to-commit → `ErrNothingToCommit`, пустое сообщение, git not found → `ErrGitNotFound`, логирование команд, парсинг URL PR |
+| `internal/ui` | 7 | инициализация App, навигация, отправка сообщений, стриминг на моке, ошибки LLM в чате, пустое сообщение, история сессии |
+| `internal/app` | 21 | **Stage Manager (8):** переходы + git-коммит «Approve epic», запрет пропуска, требование Approved, обратный переход, Review без продвижения, все этапы подряд, невалидные аргументы, статусы для сайдбара. **Context Builder (6):** контекст истории, этап, история не найдена, не-история, лимит токенов (приоритет обрезки), исходный код. **Code Generator (7):** полный цикл генерации (файлы + коммит + контекст), нет code blocks, ошибка LLM, история не найдена, парсинг блоков и директив filename, safeJoin |
+| `internal/infrastructure/llm` | 8 | Chat/Stream на httptest-моках, таймаут → `ErrTimeout`, 401 → код API, конфиг; 2 интеграционных (со skip) |
+| `internal/infrastructure/storage` | 9 | Save/Load, front-matter, парсинг YAML, UpdateStatus, ListByStage, ErrNotFound, валидация |
+| `internal/infrastructure/git` | 9 | init, ветки/коммиты через `git log`, ошибки (not found, nothing-to-commit), логирование, URL PR |
 | `internal/domain` | — | покрывается косвенно через storage/app/ui-тесты |
 
 ### Критерии успеха (сводно)
 
-- [x] TUI компилируется и запускается; сайдбар + чат видны
-- [x] `Tab` переключает панели, стрелки выбирают этапы, `Esc` завершает
-- [x] Сообщение в чате уходит в LLM, ответ стримится по фрагментам
-- [x] Ошибки (неверный ключ, таймаут, сеть) показываются в чате
+- [x] TUI компилируется и запускается; сайдбар + чат видны; навигация работает
+- [x] Сообщение в чате уходит в LLM, ответ стримится по фрагментам; ошибки — в чате
 - [x] Клиент работает с OpenAI и локальными LM Studio / Ollama
 - [x] Артефакты сохраняются/загружаются как Markdown + YAML front-matter
-- [x] Статусы артефактов обновляются, список по этапу получается
-- [x] `git init` работает; ветки, коммиты и переключения работают; ошибки классифицируются
-- [x] Переходы между этапами работают; этап нельзя пропустить
-- [x] При утверждении этапа делается git-коммит «Approve \<stage\>»
-- [x] UI обновляется: сайдбар показывает статусы этапов, команда «утверждаю» работает из чата
+- [x] Git: init, ветки, коммиты, переключения; ошибки классифицируются
+- [x] Переходы этапов работают; этап нельзя пропустить; утверждение = git-коммит
+- [x] UI обновляется: статусы в сайдбаре, команда «утверждаю» из чата
+- [x] Контекст собирается из артефактов (Story/Architecture/Requirements/Source)
+- [x] Лимиты токенов учитываются: обрезка по приоритету Story > Architecture > Requirements
+- [x] Код генерируется через LLM, файлы записываются в проект, git-коммит делается автоматически
+- [x] Документация в `doc/` обновлена; скрипты локального запуска готовы
 
 ---
 
@@ -254,13 +289,13 @@ go test -v ./internal/app/                     # Stage Manager (только м�
 
 | ID | Требование | Приоритет |
 |---|---|---|
-| ROAD-01 | Интеграция Artifact Store с TUI: создание/редактирование артефактов этапа из чата | высокий |
+| ROAD-01 | Команда чата «генерируй код» → `CodeGenerator.GenerateCode` для выбранной истории + прогресс в чате | высокий |
 | ROAD-02 | Отображение списка артефактов этапа в сайдбаре (вложенный список под этапом) | высокий |
-| ROAD-03 | Ветки git на этап + создание PR через TUI (Commit при утверждении уже есть — ROAD-03 из v1.1 частично закрыт SM-06) | высокий |
+| ROAD-03 | Ветки git на этап + создание PR через TUI (Commit при утверждении уже есть — SM-06) | высокий |
 | ROAD-04 | Системные промпты на каждый этап (роль LLM: «архитектор», «аналитик» и т.д.) | средний |
 | ROAD-05 | Отмена стриминга (`Ctrl+C` в чате) через context cancellation | средний |
-| ROAD-06 | Команды чата: «на ревью» (Review), список этапов, помощь | средний |
-| ROAD-07 | Непоточный режим Chat как альтернатива Stream (флаг/настройка) | низкий |
+| ROAD-06 | Команды чата: «на ревью» (Review), список этапов, помощь; Apply сгенерированного кода с подтверждением | средний |
+| ROAD-07 | Точная токенизация контекста (tiktoken-подобная оценка вместо рунической) | низкий |
 | ROAD-08 | Связи между артефактами (story → feature → epic) через Metadata | низкий |
 | ROAD-09 | CI: `go build` + `go test` + `golangci-lint` на каждый пуш | средний |
 
@@ -274,5 +309,6 @@ go test -v ./internal/app/                     # Stage Manager (только м�
 | **2** | LLM-клиент: `LLMProvider`, реализация на go-openai, Chat + Stream, конфиг JSON/env, обработка ошибок |
 | **3** | Интеграция LLM в TUI: отправка сообщений, стриминг, индикатор загрузки, ошибки в чате, история сессии |
 | **4** | Domain-модели (Artifact, Stage) и Artifact Store (Markdown + YAML front-matter, `.workplace/`) |
-| **5** | Git Manager: `GitProvider`, реализация через git CLI, ветки/коммиты/PR, классификация ошибок, логирование команд |
-| **6–7** | Stage Manager: переходы этапов, утверждение с git-коммитом и обновлением артефактов; интеграция с UI — статусы в сайдбаре, команда «утверждаю» в чате |
+| **5** | Git Manager: `GitProvider`, реализация через git CLI, ветки/коммиты/PR, классификация ошибок, логирование |
+| **6–7** | Stage Manager: переходы этапов, утверждение с git-коммитом; статусы в сайдбаре, команда «утверждаю» в чате |
+| **8–10** | Context Builder (контекст из артефактов + лимит токенов по приоритету) и Code Generator (LLM → code blocks → файлы → git-коммит); скрипты локального запуска |
