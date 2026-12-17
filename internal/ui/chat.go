@@ -430,6 +430,11 @@ func (c *ChatModel) handleChunk(chunk llm.StreamChunk) (ChatModel, tea.Cmd) {
 		c.notice.set("ответ из кэша")
 	}
 
+	// Рассуждения модели в чат не выводятся, но прогресс их учитывает.
+	if chunk.Reasoning != "" {
+		c.progress.ReasoningRunes += utf8.RuneCountInString(chunk.Reasoning)
+	}
+
 	// Точное число токенов от сервера заменяет оценку.
 	if chunk.Usage != nil && chunk.Usage.CompletionTokens > 0 {
 		c.progress.Tokens = chunk.Usage.CompletionTokens

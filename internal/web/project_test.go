@@ -1,10 +1,14 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -69,4 +73,61 @@ func TestConnectionTestBypassesCache(t *testing.T) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	assert.True(t, f.chatOpts.NoCache, "кэшированный ping дал бы ложный успех")
+}
+
+func TestChatStreamsReasoningSeparately(t *testing.T) {
+	f := &fakeLLM{chunks: []llm.StreamChunk{
+		{Reasoning: "думаю"}, {Content: "Ответ"}, {Done: true, FinishReason: "length"},
+	}}
+	e := newEnv(t, f)
+
+	_, body := e.do(t, "POST", "/api/chat", `{"message":"hi"}`)
+	evs := readSSE(t, strings.NewReader(body))
+	assert.Equal(t, []string{"start", "reasoning", "token", "done"}, names(evs))
+	assert.Equal(t, "думаю", evs[1].Data["t"])
+	assert.Equal(t, "length", evs[3].Data["finish"], "кнопка «Продолжить» опирается на finish")
+
+	_, state := e.do(t, "GET", "/api/state", "")
+	assert.Contains(t, state, "Ответ")
+	assert.NotContains(t, state, "думаю", "рассуждения не попадают в историю модели")
+}
+
+type modelsLLM struct {
+	fakeLLM
+	ids []string
+	err error
+}
+
+func (m *modelsLLM) ListModels(context.Context) ([]string, error) { return m.ids, m.err }
+
+func TestModelsEndpoint(t *testing.T) {
+	for _, k := range []string{llm.EnvEndpoint, llm.EnvAPIKey, llm.EnvModel, llm.EnvMaxTokens, llm.EnvStreamUsage} {
+		t.Setenv(k, "")
+	}
+	p := &modelsLLM{ids: []string{"llama-3", "qwen3-8b"}}
+	s, err := New(Options{
+		ConfigPath:  filepath.Join(t.TempDir(), "llm.json"),
+		NewProvider: func(llm.Config) llm.LLMProvider { return p },
+	})
+	require.NoError(t, err)
+	ts := httptest.NewServer(s)
+	t.Cleanup(ts.Close)
+	e := &env{srv: s, ts: ts, llm: &p.fakeLLM}
+
+	_, body := e.do(t, "POST", "/api/models", `{"endpoint":"http://localhost:1234/v1"}`)
+	assert.Contains(t, body, `"ok":true`)
+	assert.Contains(t, body, `"llama-3","qwen3-8b"`)
+
+	r, _ := e.do(t, "POST", "/api/models", `{"endpoint":"nope"}`)
+	assert.Equal(t, http.StatusUnprocessableEntity, r.StatusCode)
+
+	p.err = errors.New("connection refused")
+	_, body = e.do(t, "POST", "/api/models", `{"endpoint":"http://localhost:1234/v1"}`)
+	assert.Contains(t, body, `"ok":false`)
+	assert.Contains(t, body, "connection refused")
+
+	// Провайдер без ListModels (обычный fakeLLM) — понятный ответ, а не паника.
+	e2 := newEnv(t, &fakeLLM{})
+	_, body = e2.do(t, "POST", "/api/models", `{"endpoint":"http://localhost:1234/v1"}`)
+	assert.Contains(t, body, `"ok":false`)
 }

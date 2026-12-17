@@ -35,6 +35,10 @@ type StreamProgress struct {
 	Exact  bool // число токенов точное (прислано сервером), иначе — оценка по чанкам
 	Max    int  // ожидаемый максимум токенов (0 — неизвестен)
 
+	// ReasoningRunes — сколько символов рассуждений модель уже прислала
+	// (пока идут рассуждения, токенов ответа ещё нет).
+	ReasoningRunes int
+
 	Started    time.Time // момент отправки запроса
 	FirstToken time.Time // момент первого токена
 	Finished   time.Time // момент завершения / отмены / ошибки
@@ -122,6 +126,9 @@ func (p StreamProgress) StatusLine(now time.Time) string {
 	switch p.State {
 	case StreamWaiting:
 		frame := spinnerFrames[int(p.Elapsed(now)/(100*time.Millisecond))%len(spinnerFrames)]
+		if p.ReasoningRunes > 0 {
+			return fmt.Sprintf("%s Рассуждаю… (%d симв., %s)", frame, p.ReasoningRunes, formatSeconds(p.Elapsed(now)))
+		}
 		return fmt.Sprintf("%s Думаю… (%s)", frame, formatSeconds(p.Elapsed(now)))
 
 	case StreamGenerating:

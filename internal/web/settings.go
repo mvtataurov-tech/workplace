@@ -185,3 +185,37 @@ func (s *Server) handleTestSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "model": resp.Model, "ms": time.Since(started).Milliseconds()})
 }
+
+// handleModels — POST /api/models: список моделей сервера (GET /v1/models) для
+// введённых, ещё не сохранённых настроек. Нужен выпадающему списку в окне настроек.
+func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
+	var in settingsDTO
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	s.mu.Lock()
+	cfg := apply(s.cfg, in, nil)
+	factory := s.opts.NewProvider
+	s.mu.Unlock()
+
+	if err := cfg.Validate(); err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	lister, ok := factory(cfg.WithDefaults()).(llm.ModelLister)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "провайдер не умеет перечислять модели"})
+		return
+	}
+	ctx, cancel := withTimeout(r.Context())
+	defer cancel()
+	ids, err := lister.ListModels(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if ids == nil {
+		ids = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "models": ids})
+}

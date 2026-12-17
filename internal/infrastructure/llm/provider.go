@@ -49,6 +49,7 @@ type Response struct {
 	CompletionTokens int    // потраченные токены completions
 	FinishReason     string // причина завершения (stop, length и т.п.)
 	Cached           bool   // ответ взят из кэша (токены не тратились)
+	Reasoning        string // рассуждения модели (не входят в Content и в кэш)
 }
 
 // StreamChunk — фрагмент потокового ответа.
@@ -62,6 +63,12 @@ type StreamChunk struct {
 	Err     error  // ошибка стрима (заполняется вместе с Done при сбое)
 	Usage   *Usage // точная статистика токенов (nil, если сервер её не прислал)
 	Cached  bool   // фрагмент из кэша (ответ целиком приходит одним чанком)
+
+	// Reasoning — фрагмент рассуждений модели (reasoning_content или текст в
+	// тегах <think>). В Content и в историю чата он не попадает.
+	Reasoning string
+	// FinishReason — причина завершения; заполняется в завершающем чанке.
+	FinishReason string
 }
 
 // LLMProvider — интерфейс провайдера LLM.

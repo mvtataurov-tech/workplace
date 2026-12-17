@@ -22,7 +22,7 @@
 
   <main class="chat">
     <div id="messages" class="messages" aria-live="polite">
-      <p id="empty" class="hint">Введите сообщение и нажмите Enter. Shift+Enter — новая строка, Esc — остановить ответ.</p>
+      <p id="empty" class="hint">Введите сообщение и нажмите Enter. Shift+Enter — новая строка, Esc — остановить ответ. Команды: <code>/cache-stats</code> — статистика кэша, <code>/clear-cache</code> — очистить кэш.</p>
     </div>
 
     <section id="progress" class="progress" hidden>
@@ -44,8 +44,13 @@
         <button id="send-btn" type="submit" class="primary">Отправить</button>
         <button id="stop-btn" type="button" class="danger" hidden>Стоп</button>
         <button id="retry-btn" type="button" hidden>Повторить</button>
+        <button id="continue-btn" type="button" hidden title="Попросить модель продолжить оборванный ответ">Продолжить</button>
       </div>
     </form>
+    <p class="hint cmds">Команды:
+      <button type="button" class="chip-btn" data-cmd="/cache-stats" title="Показать статистику кэша ответов">/cache-stats</button>
+      <button type="button" class="chip-btn" data-cmd="/clear-cache" title="Очистить кэш ответов LLM">/clear-cache</button>
+    </p>
   </main>
 
   <dialog id="settings" class="settings">
@@ -60,7 +65,12 @@
           <small>OpenAI, LM Studio (http://localhost:1234/v1), Ollama (http://localhost:11434/v1)</small>
         </label>
         <label>Модель
-          <input name="model" type="text" autocomplete="off">
+          <span class="row">
+            <input name="model" type="text" autocomplete="off" list="models-list">
+            <button id="models-btn" type="button" title="Запросить список моделей у сервера (GET /v1/models)">Список моделей</button>
+          </span>
+          <datalist id="models-list"></datalist>
+          <small>Для LM Studio и Ollama нажмите «Список моделей» — выберите загруженную модель.</small>
         </label>
         <label>Ключ API
           <input name="apiKey" type="password" autocomplete="new-password" placeholder="">
@@ -100,6 +110,7 @@
     </form>
   </dialog>
 
+  <script src="/markdown.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

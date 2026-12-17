@@ -10,7 +10,7 @@ TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubb
 - **Чат-панель** с полем ввода, историей сообщений и стриминговым ответом LLM
 - Тёмная тема (`#2b2b2b` / белый текст)
 - **Любая раскладка ввода**: длина символа проверяется в рунах (UTF-8), поэтому русские команды («утверждаю», «собрать», «справка») и обычный ввод работают из коробки
-- **LLM-клиент**: OpenAI-совместимый API (OpenAI, LM Studio, Ollama), Chat + Stream
+- **LLM-клиент**: OpenAI-совместимый API (OpenAI, LM Studio, Ollama), Chat + Stream, рассуждения моделей (`reasoning_content`, `<think>`), список моделей; см. [doc/lm-studio.md](doc/lm-studio.md)
 - **Artifact Store**: артефакты как Markdown + YAML front-matter в `.workplace/`
 - **Git Manager**: ветки, коммиты, PR — через git CLI
 - **Stage Manager**: Draft → Review → Approved; команда «утверждаю» в чате
