@@ -6,3 +6,7 @@
 # Кэш ответов LLM и журнал запросов — локальные данные проекта
 .workplace/cache/
 .workplace/logs/
+
+# Отчёты о покрытии
+coverage.out
+coverage.html

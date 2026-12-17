@@ -1,0 +1,16 @@
+Сначала поясню замысел: модуль маленький.
+
+```go
+// filename: main.go
+package main
+
+func main() {}
+```
+
+Запуск:
+
+```bash
+go run .
+```
+
+Готово.

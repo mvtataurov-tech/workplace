@@ -1,0 +1,22 @@
+```go
+// filename: main.go
+package main
+
+func main() { Help() }
+```
+
+```go
+// filename: utils.go
+package main
+
+func Help() {}
+```
+
+```go
+// filename: utils_test.go
+package main
+
+import "testing"
+
+func TestHelp(t *testing.T) { Help() }
+```

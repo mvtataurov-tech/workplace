@@ -1,0 +1,8 @@
+Вот реализация:
+
+```go
+// filename: main.go
+package main
+
+func main() {}
+```

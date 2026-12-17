@@ -1,0 +1,6 @@
+```go
+// filename: broken.go
+package main
+
+func main( {
+```
