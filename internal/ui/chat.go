@@ -39,10 +39,6 @@ var (
 
 	// hintStyle — подсказки и индикаторы (тусклый текст).
 	hintStyle = lipgloss.NewStyle().Faint(true)
-
-	// errorStyle — сообщение об ошибке LLM.
-	errorStyle = lipgloss.NewStyle().
-			Foreground(lipgloss.Color("#f7768e")) // красный
 )
 
 // llmChunkMsg — сообщение bubbletea с фрагментом потокового ответа LLM.
@@ -53,17 +49,29 @@ type llmChunkMsg struct {
 // ChatModel — правая панель для чата: поле ввода, история сообщений
 // и интеграция с LLM-клиентом (стриминг ответа по фрагментам).
 type ChatModel struct {
-	client    llm.LLMProvider   // клиент LLM для запросов
-	messages  []llm.Message     // история сообщений за сессию
-	input     string            // текущий вводимый текст
+	client    llm.LLMProvider        // клиент LLM для запросов
+	messages  []llm.Message          // история сообщений за сессию
+	input     string                 // текущий вводимый текст
 	stream    <-chan llm.StreamChunk // активный поток ответа (nil, если нет запроса)
-	loading   bool              // идёт ли запрос к LLM
-	streaming bool              // идёт ли стриминг ответа
+	loading   bool                   // идёт ли запрос к LLM
+	streaming bool                   // идёт ли стриминг ответа
 }
 
 // NewChatPanel создаёт чат-панель с указанным LLM-клиентом.
 func NewChatPanel(client llm.LLMProvider) ChatModel {
 	return ChatModel{client: client}
+}
+
+// InputText возвращает текущий текст строки ввода.
+// Используется App для распознавания команд (например, «утверждаю»).
+func (c ChatModel) InputText() string {
+	return c.input
+}
+
+// AddSystemMessage добавляет служебное сообщение в историю чата
+// (результат утверждения этапа, ошибки и т.п.).
+func (c *ChatModel) AddSystemMessage(text string) {
+	c.messages = append(c.messages, llm.Message{Role: "assistant", Content: text})
 }
 
 // SendMessage добавляет сообщение пользователя в историю и запускает
@@ -155,7 +163,7 @@ func (c *ChatModel) handleChunk(chunk llm.StreamChunk) (ChatModel, tea.Cmd) {
 		c.stream = nil
 
 		errText := "⚠ Ошибка: " + chunk.Err.Error()
-		if c.streaming || (len(c.messages) > 0 && c.messages[len(c.messages)-1].Role == "assistant") {
+		if len(c.messages) > 0 && c.messages[len(c.messages)-1].Role == "assistant" {
 			// Дописываем ошибку к уже начатому ответу.
 			i := len(c.messages) - 1
 			c.messages[i].Content += "\n" + errText
