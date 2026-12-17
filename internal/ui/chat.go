@@ -1,10 +1,13 @@
 package ui
 
 import (
+	"context"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 )
 
 var (
@@ -21,54 +24,175 @@ var (
 	// inputStyle — строка ввода сообщения.
 	inputStyle = lipgloss.NewStyle().Bold(true)
 
-	// messageStyle — отдельное сообщение в истории чата.
+	// messageStyle — текст сообщения в истории чата.
 	messageStyle = lipgloss.NewStyle()
+
+	// userLabelStyle — метка сообщения пользователя («Вы»).
+	userLabelStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(fgColor)
+
+	// assistantLabelStyle — метка сообщения ассистента («AI»).
+	assistantLabelStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(accentColor)
+
+	// hintStyle — подсказки и индикаторы (тусклый текст).
+	hintStyle = lipgloss.NewStyle().Faint(true)
+
+	// errorStyle — сообщение об ошибке LLM.
+	errorStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#f7768e")) // красный
 )
 
-// ChatModel — правая панель для чата с полем ввода
-// и областью отображения сообщений.
+// llmChunkMsg — сообщение bubbletea с фрагментом потокового ответа LLM.
+type llmChunkMsg struct {
+	chunk llm.StreamChunk
+}
+
+// ChatModel — правая панель для чата: поле ввода, история сообщений
+// и интеграция с LLM-клиентом (стриминг ответа по фрагментам).
 type ChatModel struct {
-	messages []string // история сообщений
-	input    string   // текущий вводимый текст
+	client    llm.LLMProvider   // клиент LLM для запросов
+	messages  []llm.Message     // история сообщений за сессию
+	input     string            // текущий вводимый текст
+	stream    <-chan llm.StreamChunk // активный поток ответа (nil, если нет запроса)
+	loading   bool              // идёт ли запрос к LLM
+	streaming bool              // идёт ли стриминг ответа
 }
 
-// NewChat создаёт чат-панель с приветственным сообщением.
-func NewChat() ChatModel {
-	return ChatModel{
-		messages: []string{"Добро пожаловать в workplace!"},
+// NewChatPanel создаёт чат-панель с указанным LLM-клиентом.
+func NewChatPanel(client llm.LLMProvider) ChatModel {
+	return ChatModel{client: client}
+}
+
+// SendMessage добавляет сообщение пользователя в историю и запускает
+// запрос к LLM. Возвращает команду bubbletea, которая открывает поток
+// и доставляет первый фрагмент ответа (или ошибку).
+func (c *ChatModel) SendMessage(text string) tea.Cmd {
+	text = strings.TrimSpace(text)
+
+	// Пустое сообщение или ответ ещё генерируется — игнорируем.
+	if text == "" || c.loading {
+		return nil
+	}
+
+	c.messages = append(c.messages, llm.Message{Role: "user", Content: text})
+	c.input = ""
+	c.loading = true
+
+	// Снимок истории на момент отправки — его увидит LLM.
+	history := append([]llm.Message(nil), c.messages...)
+
+	return func() tea.Msg {
+		chunks, err := c.client.Stream(context.Background(), history, llm.ChatOptions{})
+		if err != nil {
+			// Ошибка запуска стрима (сеть, API) — вернём её как чанк.
+			return llmChunkMsg{chunk: llm.StreamChunk{Done: true, Err: err}}
+		}
+
+		c.stream = chunks // сохраняем канал для чтения следующих фрагментов
+
+		chunk, ok := <-chunks
+		if !ok {
+			return llmChunkMsg{chunk: llm.StreamChunk{Done: true}}
+		}
+		return llmChunkMsg{chunk: chunk}
 	}
 }
 
-// Update обрабатывает клавиши ввода, когда фокус находится на чате.
+// nextChunkCmd — команда чтения следующего фрагмента из активного потока.
+func (c *ChatModel) nextChunkCmd() tea.Cmd {
+	return func() tea.Msg {
+		chunk, ok := <-c.stream
+		if !ok {
+			return llmChunkMsg{chunk: llm.StreamChunk{Done: true}}
+		}
+		return llmChunkMsg{chunk: chunk}
+	}
+}
+
+// Update обрабатывает сообщения чат-панели: клавиши ввода и фрагменты
+// потокового ответа LLM.
 func (c *ChatModel) Update(msg tea.Msg) (ChatModel, tea.Cmd) {
-	key, ok := msg.(tea.KeyMsg)
-	if !ok {
-		return *c, nil
-	}
+	switch msg := msg.(type) {
+	case llmChunkMsg:
+		return c.handleChunk(msg.chunk)
 
-	switch key.String() {
-	case "enter":
-		// Enter — отправить сообщение, если оно непустое.
-		if strings.TrimSpace(c.input) != "" {
-			c.messages = append(c.messages, c.input)
-			c.input = ""
-		}
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "enter":
+			// Enter — отправить сообщение и запросить ответ LLM.
+			cmd := c.SendMessage(c.input)
+			return *c, cmd
 
-	case "backspace":
-		// Backspace — удалить последний символ (по рунам, чтобы не ломать UTF-8).
-		runes := []rune(c.input)
-		if len(runes) > 0 {
-			c.input = string(runes[:len(runes)-1])
-		}
+		case "backspace":
+			// Backspace — удалить последний символ (по рунам, UTF-8 safe).
+			runes := []rune(c.input)
+			if len(runes) > 0 {
+				c.input = string(runes[:len(runes)-1])
+			}
 
-	default:
-		// Одиночный печатаемый символ — добавляем в строку ввода.
-		if s := key.String(); len(s) == 1 {
-			c.input += s
+		default:
+			// Одиночный печатаемый символ — добавляем в строку ввода.
+			if s := msg.String(); len(s) == 1 {
+				c.input += s
+			}
 		}
 	}
 
 	return *c, nil
+}
+
+// handleChunk обрабатывает фрагмент потокового ответа LLM:
+// дописывает текст в сообщение ассистента, показывает ошибки,
+// завершает стриминг по чанку Done.
+func (c *ChatModel) handleChunk(chunk llm.StreamChunk) (ChatModel, tea.Cmd) {
+	// --- Ошибка стрима: показываем её прямо в чате ---
+	if chunk.Err != nil {
+		c.loading = false
+		c.streaming = false
+		c.stream = nil
+
+		errText := "⚠ Ошибка: " + chunk.Err.Error()
+		if c.streaming || (len(c.messages) > 0 && c.messages[len(c.messages)-1].Role == "assistant") {
+			// Дописываем ошибку к уже начатому ответу.
+			i := len(c.messages) - 1
+			c.messages[i].Content += "\n" + errText
+		} else {
+			c.messages = append(c.messages, llm.Message{Role: "assistant", Content: errText})
+		}
+		return *c, nil
+	}
+
+	// --- Первый фрагмент: создаём пустое сообщение ассистента ---
+	if !c.streaming {
+		c.messages = append(c.messages, llm.Message{Role: "assistant"})
+		c.streaming = true
+	}
+
+	// Дописываем текст фрагмента в последнее сообщение.
+	if chunk.Content != "" && len(c.messages) > 0 {
+		i := len(c.messages) - 1
+		c.messages[i].Content += chunk.Content
+	}
+
+	// --- Поток завершён ---
+	if chunk.Done {
+		c.loading = false
+		c.streaming = false
+		c.stream = nil
+
+		// Пустой ответ — убираем пустое сообщение ассистента.
+		if len(c.messages) > 0 && c.messages[len(c.messages)-1].Role == "assistant" &&
+			c.messages[len(c.messages)-1].Content == "" {
+			c.messages = c.messages[:len(c.messages)-1]
+		}
+		return *c, nil
+	}
+
+	// Ждём следующий фрагмент.
+	return *c, c.nextChunkCmd()
 }
 
 // View отрисовывает чат-панель.
@@ -95,13 +219,43 @@ func (c ChatModel) View(stage string, width, height int, focused bool) string {
 		messagesHeight = 1
 	}
 
-	// Берём последние сообщения, помещающиеся в область.
-	start := 0
-	if len(c.messages) > messagesHeight {
-		start = len(c.messages) - messagesHeight
+	// Пустая история — подсказка.
+	if len(c.messages) == 0 && !c.loading {
+		b.WriteString(hintStyle.Render("  Введите сообщение и нажмите Enter"))
+		b.WriteString("\n")
+	} else {
+		// Берём последние сообщения, помещающиеся в область.
+		start := 0
+		if len(c.messages) > messagesHeight {
+			start = len(c.messages) - messagesHeight
+		}
+
+		for i, m := range c.messages[start:] {
+			// Метка автора сообщения.
+			label := "AI"
+			labelStyle := assistantLabelStyle
+			if m.Role == "user" {
+				label = "Вы"
+				labelStyle = userLabelStyle
+			}
+
+			content := m.Content
+
+			// Курсор стриминга в конце последнего сообщения ассистента.
+			isLast := start+i == len(c.messages)-1
+			if c.streaming && isLast && m.Role == "assistant" {
+				content += lipgloss.NewStyle().Foreground(accentColor).Render("▌")
+			}
+
+			b.WriteString(labelStyle.Render(label) + "  ")
+			b.WriteString(messageStyle.Render(content))
+			b.WriteString("\n")
+		}
 	}
-	for _, m := range c.messages[start:] {
-		b.WriteString(messageStyle.Render("  "+m))
+
+	// Индикатор загрузки: LLM думает (первый фрагмент ещё не пришёл).
+	if c.loading && !c.streaming {
+		b.WriteString(hintStyle.Render("  AI думает…"))
 		b.WriteString("\n")
 	}
 
