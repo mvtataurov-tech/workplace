@@ -40,9 +40,10 @@ type StageManager struct {
 	mu           sync.RWMutex // защищает current и statuses (менеджер используют TUI и веб)
 	store        artifactStorer
 	git          gitCommitter
-	current      domain.Stage                   // текущий этап
-	statuses     map[domain.Stage]domain.Status // статусы всех этапов
-	artifactsDir string                         // папка артефактов (для git)
+	current      domain.Stage                                           // текущий этап
+	statuses     map[domain.Stage]domain.Status                         // статусы всех этапов
+	artifactsDir string                                                 // папка артефактов (для git)
+	approvalHook func(stage domain.Stage, artifacts []*domain.Artifact) // см. SetApprovalHook
 }
 
 // NewStageManager создаёт Stage Manager: все этапы начинаются со статуса Draft,
@@ -59,6 +60,19 @@ func NewStageManager(store artifactStorer, git gitCommitter) *StageManager {
 		m.statuses[stage] = domain.Draft
 	}
 	return m
+}
+
+// SetApprovalHook задаёт обработчик, который вызывается при утверждении
+// этапа после смены статусов артефактов и до git-коммита — он может
+// дополнить артефакты (например, ссылкой на задачу Jira), и изменения
+// попадут в тот же коммит. Обработчик не возвращает ошибку: сбой внешней
+// системы не должен блокировать утверждение; он обрабатывает его сам.
+// Вызывается под блокировкой менеджера — обработчик не должен обращаться
+// к менеджеру.
+func (m *StageManager) SetApprovalHook(h func(stage domain.Stage, artifacts []*domain.Artifact)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.approvalHook = h
 }
 
 // SetArtifactsDir задаёт папку с артефактами (пути файлов для git-коммита).
@@ -178,6 +192,10 @@ func (m *StageManager) approveStage(stage domain.Stage) error {
 		}
 		// Путь к файлу артефакта для git-коммита.
 		files = append(files, filepath.Join(m.artifactsDir, a.ID+".md"))
+	}
+
+	if m.approvalHook != nil {
+		m.approvalHook(stage, artifacts)
 	}
 
 	// 2. Git-коммит «Approve <stage>» с файлами артефактов.

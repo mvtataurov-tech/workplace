@@ -167,7 +167,7 @@ func (b *ContextBuilder) BuildForStory(storyID string, opts ...ContextOptions) (
 	}
 
 	const system = "Ты — разработчик. Реализуй историю с учётом требований и архитектуры проекта."
-	storyMsg := renderSection("История: "+story.Title, story.Content)
+	storyMsg := renderSection("История: "+story.Title, b.content(story))
 
 	fixed := b.tokenizer.Count(system) + b.tokenizer.Count(storyMsg)
 	if fixed > maxTokens {
@@ -240,17 +240,17 @@ type rankedFile struct {
 
 func (b *ContextBuilder) gatherInputs(order []ContextPriority, story *domain.Artifact) contextInputs {
 	var in contextInputs
-	in.storyText = story.Title + "\n" + story.Content
+	in.storyText = story.Title + "\n" + story.Content // поиск файлов — по локальному тексту
 
 	for _, c := range order {
 		switch c {
 		case Architecture:
 			if list, err := b.store.ListByStage(domain.StageArchitecture); err == nil && len(list) > 0 {
-				in.arch = joinArtifactContents(list)
+				in.arch = joinArtifactContents(b.withExternal(list))
 			}
 		case Requirements:
 			if list, err := b.store.ListByStage(domain.StageRequirements); err == nil && len(list) > 0 {
-				in.req = joinArtifactContents(list)
+				in.req = joinArtifactContents(b.withExternal(list))
 			}
 		case Code:
 			in.files = b.rankFiles(in.storyText)

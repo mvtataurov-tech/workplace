@@ -47,3 +47,41 @@ llm:
     max_attempts: 3       # всего попыток, включая первую
     initial_delay: 1s     # дальше 2s, 4s, 8s ...
     max_delay: 8s
+
+# --- Внешние системы (MCP Gateway) ---
+#
+# MCP-совместимый адаптер над REST API: ресурсы (чтение страниц Confluence и
+# задач Jira) и инструменты (создание задач в Jira). Токены только в
+# переменных окружения: в token_env указывается имя переменной, не значение.
+# В url и username допускается ${VAR}. Каждый запрос ограничен timeout
+# (по умолчанию 5s); сетевые ошибки, 429 и 5xx повторяются как у LLM-клиента.
+#
+# Артефакт связывается с внешним объектом метаданными front-matter:
+#   external_id: "12345"        # страница Confluence или ключ Jira (WP-42)
+#   external_url: "https://company.atlassian.net/wiki/spaces/ENG/pages/12345"
+#   external_system: confluence # необязательно: определяется по ID и ссылке
+# При сборке контекста актуальный текст подставляется в промпт с пометкой
+# «[Внешний источник: Confluence] Актуальные требования: ...». Если система
+# недоступна, используется локальная копия из .workplace/.
+# При утверждении этапа Stories истории создаются в Jira (если jira.enabled),
+# ключ и ссылка записываются в external_id / external_url.
+mcp:
+  jira:
+    enabled: false
+    url: "https://company.atlassian.net/rest/api/3"
+    auth_type: basic            # basic | bearer
+    username: "user@company.com"
+    token_env: "JIRA_TOKEN"     # export JIRA_TOKEN=<API-токен>
+    project_key: "WP"
+    issue_type: "Task"          # необязательно
+  confluence:
+    enabled: false
+    url: "https://company.atlassian.net/wiki/rest/api"
+    auth_type: basic
+    username: "user@company.com"
+    token_env: "CONFLUENCE_TOKEN"
+    space_key: "ENG"
+  retry:                        # необязательно; по умолчанию как у LLM
+    max_attempts: 3
+    initial_delay: 1s
+    max_delay: 8s
