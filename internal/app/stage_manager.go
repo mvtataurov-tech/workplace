@@ -432,7 +432,7 @@ func (m *StageManager) approveStage(stage domain.Stage) error {
 
 // rollbackArtifacts возвращает артефактам, уже переведённым в Approved,
 // их прежние статусы (best-effort откат утверждения этапа; см. approveStage).
-// Ошибки отдельных откатов собираются и возвращаются — вызывающий Side
+// Ошибки отдельных откатов собираются и возвращаются — вызывающая сторона
 // джоинит их к основной ошибке через errors.Join.
 func (m *StageManager) rollbackArtifacts(changed []artifactChange) error {
 	var errs []error
