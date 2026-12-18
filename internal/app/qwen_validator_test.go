@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/mvtataurov-tech/workplace/internal/domain"
@@ -77,7 +78,7 @@ func TestQwenValidatorMarkdownFallback(t *testing.T) {
 		},
 		{
 			"текст до и после JSON",
-			"Анализирую этап... {\"stage_passed\": false, \"validation_score\": 40, \"feedback_for_user\": "Мало критериев.", \"suggested_actions\": [], \"next_stage_hint\": \"Доработать требования.\"} Готово!",
+			`Анализирую этап... {"stage_passed": false, "validation_score": 40, "feedback_for_user": "Мало критериев.", "suggested_actions": [], "next_stage_hint": "Доработать требования."} Готово!`,
 		},
 	}
 
