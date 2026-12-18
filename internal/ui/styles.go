@@ -89,6 +89,7 @@ func ParseTheme(name string) (Theme, error) {
 		}
 	}
 	valid := ThemeNames()
+
 	sort.Strings(valid)
 	return DarkTheme, fmt.Errorf("ui: неизвестная тема %q (доступны: %s)", name, strings.Join(valid, ", "))
 }
@@ -96,8 +97,8 @@ func ParseTheme(name string) (Theme, error) {
 // NextTheme возвращает тему, следующую за текущей по кругу.
 func NextTheme(current Theme) Theme {
 	all := Themes()
-	for i, t := range all {
-		if t.Name == current.Name {
+	for i := range all {
+		if all[i].Name == current.Name {
 			return all[(i+1)%len(all)]
 		}
 	}
@@ -152,6 +153,8 @@ var (
 	modalStyle      lipgloss.Style // рамка модального окна справки
 	modalTitleStyle lipgloss.Style // заголовки секций справки
 	modalKeyStyle   lipgloss.Style // клавиши в справке
+
+	historyHintStyle lipgloss.Style // заглушка усечённой истории чата (faint)
 )
 
 // currentTheme — применённая в данный момент тема.
@@ -183,6 +186,9 @@ func ApplyTheme(t Theme) {
 	userLabelStyle = fg.Bold(true)
 	assistantLabelStyle = lipgloss.NewStyle().Bold(true).Foreground(t.Accent)
 	hintStyle = lipgloss.NewStyle().Foreground(t.Muted)
+
+	// Заглушка «⋮ Показаны последние N сообщений…» — приглушённый faint-текст.
+	historyHintStyle = lipgloss.NewStyle().Foreground(t.Muted).Faint(true)
 
 	sidebarStyle = lipgloss.NewStyle().
 		Width(SidebarWidth).
