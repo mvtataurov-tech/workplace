@@ -158,10 +158,17 @@ const truncMarker = "\n…(обрезано)"
 // truncateParts обрезает секции с наименьшим приоритетом (удваивая длину)
 // до тех пор, пока суммарная оценка токенов не станет ≤ maxTokens.
 //
-// Сложность O(N + усечённая длина): длины частей вычисляются одним проходом
-// при входе и кэшируются в tokenCount; при усечении отдельной секции сумма
-// обновляется инкрементально. Раньше total() пересчитывался на каждой
-// итерации по всем частям — это давало O(N²).
+// Сложность O(N + усечённая длина):
+//   - длины частей вычисляются одним проходом при входе и кэшируются
+//     в tokenCount; при усечении секции сумма обновляется инкрементально
+//     (раньше total() пересчитывался на каждой итерации по всем частям —
+//     это давало O(N²));
+//   - выбор секции с наименьшим приоритетом кэшируется между итерациями:
+//     пока выбранная секция непуста, полный скан вернул бы её же (минимум
+//     по приоритетам не растёт — части только уменьшаются, а пустые
+//     секции «не оживают»), поэтому полный скан выполняется лишь когда
+//     кэшированная секция обнулилась. Результат выбора побитово совпадает
+//     с полным сканом на каждой итерации (см. TestTruncatePartsEquivalence).
 func truncateParts(parts []contextPart, maxTokens int) []contextPart {
 	if maxTokens <= 0 {
 		return parts
@@ -182,15 +189,20 @@ func truncateParts(parts []contextPart, maxTokens int) []contextPart {
 		sum += parts[i].tokenCount
 	}
 
+	// idx — кэш выбранной секции между итерациями (см. комментарий выше).
+	idx, minPriority := -1, 0
+
 	for sum > maxTokens {
-		// Ищем непустую секцию с наименьшим приоритетом.
-		idx, minPriority := -1, 0
-		for i := range parts {
-			if strings.TrimSpace(parts[i].content) == "" {
-				continue
-			}
-			if idx == -1 || parts[i].priority < minPriority {
-				idx, minPriority = i, parts[i].priority
+		if idx == -1 || strings.TrimSpace(parts[idx].content) == "" {
+			// Полный скан: ищем непустую секцию с наименьшим приоритетом.
+			idx, minPriority = -1, 0
+			for i := range parts {
+				if strings.TrimSpace(parts[i].content) == "" {
+					continue
+				}
+				if idx == -1 || parts[i].priority < minPriority {
+					idx, minPriority = i, parts[i].priority
+				}
 			}
 		}
 		if idx == -1 {
@@ -218,8 +230,8 @@ func estimateTokens(s string) int {
 	return utf8.RuneCountInString(s)
 }
 
-// joinArtifactContents склеивает содержимое нескольких артефактов
-// с заголовками.
+// joinArtifactContents склеивает содержимое нескольких артефактов с
+// заголовками.
 func joinArtifactContents(artifacts []*domain.Artifact) string {
 	var b strings.Builder
 	for _, a := range artifacts {

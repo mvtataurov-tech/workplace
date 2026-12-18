@@ -1,9 +1,12 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/mvtataurov-tech/workplace/internal/domain"
 )
@@ -31,6 +34,12 @@ type taskGit interface {
 
 // DefaultEpicID — ID корня дерева, пока эпик не задан явно.
 const DefaultEpicID = "epic_001"
+
+// syncParallelism — потолок одновременных запросов состояния PR при
+// синхронизации статусов. PullRequestState — внешний процесс `gh pr view`
+// на каждую ветку; лимит (5–10) удерживает разумную нагрузку на gh/GitHub
+// и не блокирует TUI на десятках веток.
+const syncParallelism = 8
 
 // TaskService — бизнес-логика таск-трекера: дерево Epic → Feature →
 // Story, создание историй с feature-веткой и синхронизация статусов
@@ -166,11 +175,28 @@ func (s *TaskService) SetStoryStatus(id string, status domain.TaskStatus) error 
 	return nil
 }
 
+// prQuery — результат запроса состояния PR одной истории (индексируется
+// позицией истории в срезе, поэтому пишется из горутин без блокировок).
+type prQuery struct {
+	state string
+	err   error
+}
+
 // SyncStatuses синхронизирует статусы историй с pull request'ами их
 // веток: MERGED → done, OPEN → in_progress (только из draft).
 // Закрытый без слияния PR статус не меняет. Возвращает ID изменённых
 // историй; ошибки по отдельным историям не прерывают проход и
 // возвращаются объединённо.
+//
+// Выполняется в две фазы:
+//
+//  1. Состояния PR запрашиваются КОНКУРЕНТНО (errgroup с лимитом
+//     syncParallelism): `gh pr view` — независимый внешний процесс на
+//     каждую ветку, последовательный цикл из 20+ веток давал бы заметную
+//     задержку TUI. Результаты пишутся в разные ячейки среза по индексам.
+//  2. Статусы применяются ПОСЛЕДОВАТЕЛЬНО в порядке историй: порядок
+//     changed и объединённых ошибок, вызовы SaveStory и хука статуса —
+//     детерминированные, как при полностью последовательной реализации.
 func (s *TaskService) SyncStatuses() ([]string, error) {
 	if s.git == nil {
 		return nil, fmt.Errorf("app: tasks: git не настроен")
@@ -180,20 +206,40 @@ func (s *TaskService) SyncStatuses() ([]string, error) {
 		return nil, err
 	}
 
+	// Фаза 1: конкурентные запросы состояний PR (с ограничением).
+	results := make([]prQuery, len(stories))
+	g, _ := errgroup.WithContext(context.Background())
+	g.SetLimit(syncParallelism)
+	for i, st := range stories {
+		if st.Branch == "" || st.Status == domain.TaskDone {
+			continue // не кандидаты: без ветки или уже done
+		}
+		i, branch := i, st.Branch // захват для горутины (go 1.21)
+		g.Go(func() error {
+			state, err := s.git.PullRequestState(branch)
+			results[i] = prQuery{state: state, err: err}
+			// Ошибка отдельной истории не прерывает проход — она
+			// сохраняется в results и обрабатывается в фазе 2.
+			return nil
+		})
+	}
+	_ = g.Wait()
+
+	// Фаза 2: применение статусов в исходном порядке историй.
 	var changed []string
 	var errs []error
-	for _, st := range stories {
+	for i, st := range stories {
 		if st.Branch == "" || st.Status == domain.TaskDone {
 			continue
 		}
-		state, err := s.git.PullRequestState(st.Branch)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", st.ID, err))
+		q := results[i]
+		if q.err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", st.ID, q.err))
 			continue
 		}
 
 		next := st.Status
-		switch strings.ToUpper(state) {
+		switch strings.ToUpper(q.state) {
 		case "MERGED":
 			next = domain.TaskDone
 		case "OPEN":

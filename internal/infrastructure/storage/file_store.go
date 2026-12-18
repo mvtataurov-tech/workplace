@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,6 +18,12 @@ import (
 
 // DefaultDir — имя папки хранилища по умолчанию.
 const DefaultDir = ".workplace"
+
+// frontMatterScanLimit — сколько байт головы файла артефакта читать при
+// фильтрации по этапу в ListByStage. Front-matter всегда в начале файла
+// и занимает сотни байт; 8 KiB с большим запасом покрывают даже артефакты
+// с обширной метадатой.
+const frontMatterScanLimit = 8 << 10
 
 // FileStore — файловая реализация ArtifactStore.
 // Каждый артефакт хранится в отдельном Markdown-файле
@@ -140,8 +147,79 @@ func (s *FileStore) UpdateStatus(id string, status domain.Status) error {
 	return s.Save(artifact)
 }
 
+// headStage читает только ГОЛОВУ файла артефакта (до frontMatterScanLimit
+// байт) и извлекает из YAML front-matter поле type, сопоставляя его с
+// этапом. Это позволяет ListByStage отсеивать артефакты чужих этапов без
+// чтения и полного парсинга многомегабайтных тел.
+//
+// Разбор строгий: голова не начинается с «---», front-matter не закрыт
+// в пределах лимита, встречается строка не формата key: value или нет
+// поля type — ok == false, и вызывающий откатывается на полный Load
+// (битый или необычный файл полностью парсится, как раньше, со всеми
+// ошибками). Присутствующий, но неизвестный тип — тоже ok == true с
+// пустым этапом: такой артефакт не принадлежит ни одному этапу и
+// пропускается, как и в полной реализации.
+func (s *FileStore) headStage(path string) (domain.Stage, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = f.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(f, frontMatterScanLimit))
+	if err != nil {
+		return "", false
+	}
+
+	// CRLF → LF (как в parseFrontMatter: git autocrlf, Windows).
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+
+	prefix := frontMatterDelim + "\n"
+	if !strings.HasPrefix(text, prefix) {
+		return "", false // нет front-matter — доверимся полному разбору
+	}
+
+	// Закрывающий разделитель ищем в остатке после открывающего «---».
+	rest := text[len(prefix):]
+	end := strings.Index(rest, "\n"+frontMatterDelim)
+	if end < 0 {
+		return "", false // не закрыт в пределах лимита — полный разбор
+	}
+	fmBlock := rest[:end]
+
+	typeValue, found := "", false
+	for _, line := range strings.Split(fmBlock, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue // пустые строки и комментарии — как в parseFrontMatter
+		}
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			// Битый front-matter: строгий разбор уступает место полному,
+			// чтобы ошибки такого файла всплывали как раньше.
+			return "", false
+		}
+		if strings.TrimSpace(key) == fieldType {
+			typeValue = unquoteValue(strings.TrimSpace(value))
+			found = true
+		}
+	}
+	if !found {
+		return "", false // без type полный разбор решит, годен ли артефакт
+	}
+
+	stage, _ := domain.StageForType(domain.ArtifactType(typeValue))
+	return stage, true // неизвестный тип → пустой этап (ни одному не равен)
+}
+
 // ListByStage возвращает все артефакты указанного этапа,
 // отсортированные по ID. Пустое хранилище — пустой список.
+//
+// Фильтр по этапу оптимизирован: для каждого .md сначала читается только
+// голова файла (front-matter, до frontMatterScanLimit байт) и извлекает
+// тип артефакта (headStage). Определённый чужой этап — файл пропускается
+// без чтения и парсинга тела; hint не разрешён (битый/необычный файл)
+// или тип совпал — выполняется полный Load, как и раньше.
 func (s *FileStore) ListByStage(stage domain.Stage) ([]*domain.Artifact, error) {
 	entries, err := os.ReadDir(s.dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -160,6 +238,11 @@ func (s *FileStore) ListByStage(stage domain.Stage) ([]*domain.Artifact, error) 
 		}
 
 		id := strings.TrimSuffix(entry.Name(), ".md")
+
+		// Быстрый фильтр: чужой этап по голове файла — без полного Load.
+		if hint, ok := s.headStage(s.path(id)); ok && hint != stage {
+			continue
+		}
 
 		artifact, err := s.Load(id)
 		if err != nil {
