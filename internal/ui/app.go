@@ -71,10 +71,10 @@ type App struct {
 
 	// ИИ-Архитектор и Валидатор: вердикт StageValidator управляет
 	// блокировкой утверждения этапа («ведение за руку»).
-	canApprove       bool                         // разрешено ли утверждение этапа
-	suggestedActions []domain.SuggestedAction     // кнопки-действия из вердикта ИИ
-	selectedAction   int                          // индекс выбранной кнопки (←/→)
-	validator        workapp.StageValidator       // валидатор этапов (/validate)
+	canApprove       bool                     // разрешено ли утверждение этапа
+	suggestedActions []domain.SuggestedAction // кнопки-действия из вердикта ИИ
+	selectedAction   int                      // индекс выбранной кнопки (←/→)
+	validator        workapp.StageValidator   // валидатор этапов (/validate)
 
 	lastBuildCmd   string // последняя команда сборки (для перезапуска)
 	rebuildPending bool   // после отмены текущей сборки запустить новую
@@ -343,7 +343,8 @@ func (a *App) approveCurrentStage() {
 		return
 	}
 
-	// Название этапа из UI («Epic») → доменный Stage («epic»).\n\tstage, err := domain.ParseStage(a.CurrentStage())
+	// Название этапа из UI («Epic») → доменный Stage («epic»).
+	stage, err := domain.ParseStage(a.CurrentStage())
 	if err != nil {
 		a.chat.AddSystemMessage("⚠ Ошибка утверждения: " + err.Error())
 		return

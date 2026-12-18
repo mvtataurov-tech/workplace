@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -25,6 +24,9 @@ type stubValidator struct {
 func (s stubValidator) ValidateStage(context.Context, domain.Stage, string, string) (*domain.StageValidationResult, error) {
 	return s.result, s.err
 }
+
+// Проверка, что заглушка удовлетворяет интерфейсу прикладного слоя.
+var _ workapp.StageValidator = stubValidator{}
 
 // failedVerdict — вердикт ИИ: этап не пройден, оценка 42/100, две кнопки.
 func failedVerdict() *domain.StageValidationResult {
@@ -68,7 +70,7 @@ func TestRenderValidationBlockFailed(t *testing.T) {
 	assert.NotContains(t, out, "❯", "без выбора курсора нет")
 }
 
-// TestRenderValidationBlockPassed — пройденный вердикт: зелёный статус,
+// TestRenderValidationBlockPassed — пройденный вердикт: статус успеха,
 // оценка и отсутствие кнопок.
 func TestRenderValidationBlockPassed(t *testing.T) {
 	v := ValidationMessage{Stage: "Epic", Result: *passedVerdict()}
@@ -102,7 +104,7 @@ func TestChatViewRendersValidationBlock(t *testing.T) {
 
 	out := chat.View("Epic", 80, 24, true)
 	assert.Contains(t, out, "ИИ-Валидация — Epic")
-	assert.Contains(t, out, "fix"+"/fix N") // подсказка про кнопки
+	assert.Contains(t, out, "/fix N", "подсказка про кнопки действий")
 
 	// Очистка чата убирает и блок валидации.
 	require.True(t, chat.Clear())
@@ -307,10 +309,3 @@ func TestMoveActionSelectionNoActions(t *testing.T) {
 
 	assert.Equal(t, 0, app.selectedAction)
 }
-
-// Проверка, что stubValidator удовлетворяет интерфейсу прикладного слоя.
-var _ workapp.StageValidator = stubValidator{}
-
-// Заглушка компилятора для неиспользуемого импорта tea в файле с тестами,
-// где клавиши отправляются через хелпер press/key.
-var _ = tea.KeyMsg{}
