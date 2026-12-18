@@ -26,9 +26,9 @@ const validationWarnScore = 60
 // feedback_for_user — крупным жирным шрифтом, suggested_actions —
 // интерактивными кнопками.
 type ValidationMessage struct {
-	Stage  string                        // название этапа («Architecture»)
-	Result domain.StageValidationResult  // вердикт валидатора
-	Selected int                         // индекс выбранной кнопки-действия (←/→)
+	Stage    string                       // название этапа («Architecture»)
+	Result   domain.StageValidationResult // вердикт валидатора
+	Selected int                          // индекс выбранной кнопки-действия (←/→)
 }
 
 // validationMsg — асинхронный результат команды /validate: LLM-вызов
@@ -189,7 +189,7 @@ func (a *App) resolveFixTarget(args string) (int, bool) {
 // чтобы тот сгенерировал исправление. Возвращает команду стриминга ответа.
 func (a *App) runSuggestedAction(i int) tea.Cmd {
 	if i < 0 || i >= len(a.suggestedActions) {
-		a.chat.AddSystemMessage("⚠ Нет предложенных действий ИИ: пройдите валидацию "+
+		a.chat.AddSystemMessage("⚠ Нет предложенных действий ИИ: пройдите валидацию " +
 			"(/validate) или утвердите этап")
 		return nil
 	}

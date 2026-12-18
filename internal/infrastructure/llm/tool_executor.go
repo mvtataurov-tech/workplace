@@ -20,7 +20,7 @@ type ToolFunc func(args map[string]interface{}) (string, error)
 // разных горутины TUI/веб).
 type ToolRegistry struct {
 	mu    sync.RWMutex
-	order []string                    // имена в порядке регистрации (детерминизм)
+	order []string // имена в порядке регистрации (детерминизм)
 	funcs map[string]registeredTool
 }
 

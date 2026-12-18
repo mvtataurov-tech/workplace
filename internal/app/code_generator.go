@@ -292,7 +292,7 @@ func toGeneratedFile(lines []string, index int, lang domain.Language) (f Generat
 var commentPrefixes = []string{"//", "#", "/*", "<!--", "--"}
 
 // extractFilenameDirective ищет в строке директиву «// filename: X»
-// (также «# filename: X», «/* filename: X */»). 
+// (также «# filename: X», «/* filename: X */»).
 func extractFilenameDirective(line string) (string, bool) {
 	rest := strings.TrimSpace(line)
 	matched := false
@@ -337,37 +337,39 @@ func safeJoin(dir, filename string) (string, error) {
 
 	joined := filepath.Join(dir, clean)
 
-	// Базовая директория с разрешёнными symlink'ами (если dir ещё не
-	// существует на диске — абсолютный путь без резолва).
-	base, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		if abs, aerr := filepath.Abs(dir); aerr == nil {
-			base = abs
-		} else {
-			base = filepath.Clean(dir)
-		}
-	}
-
-	// Поднимаемся от результата к ближайшему существующему предку: сам файл
-	// может ещё не существовать, но промежуточная директория уже может быть
-	// symlink'ом. Resolved предка обязан лежать внутри base.
-	target := joined
-	for {
-		resolved, rerr := filepath.EvalSymlinks(target)
-		if rerr == nil {
-			rel, relErr := filepath.Rel(base, resolved)
-			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return "", fmt.Errorf("app: файл %q выходит за пределы %q (symlink): %w",
-					filename, dir, ErrPathTraversal)
-			}
-			break
-		}
-		parent := filepath.Dir(target)
-		if parent == target {
-			break // дошли до корня — лексическая проверка выше уже сделана
-		}
-		target = parent
+	// Разрешаем symlink'и у ближайшего существующего предка и у базовой
+	// директории, и у целевого пути: сам файл (и даже dir) может ещё не
+	// существовать, но промежуточная директория может быть symlink'ом.
+	base := resolveExisting(dir)
+	resolved := resolveExisting(joined)
+	rel, relErr := filepath.Rel(base, resolved)
+	if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("app: файл %q выходит за пределы %q (symlink): %w",
+			filename, dir, ErrPathTraversal)
 	}
 
 	return joined, nil
+}
+
+// resolveExisting возвращает абсолютный путь с разрешёнными symlink'ами:
+// ближайший существующий предок резолвится через EvalSymlinks, а ещё не
+// созданный «хвост» дописывается как есть.
+func resolveExisting(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = filepath.Clean(path)
+	}
+	tail := ""
+	cur := abs
+	for {
+		if resolved, rerr := filepath.EvalSymlinks(cur); rerr == nil {
+			return filepath.Join(resolved, tail)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs
+		}
+		tail = filepath.Join(filepath.Base(cur), tail)
+		cur = parent
+	}
 }

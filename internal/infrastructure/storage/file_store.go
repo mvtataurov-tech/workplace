@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -46,11 +48,16 @@ func (s *FileStore) path(id string) string {
 }
 
 // lockPath возвращает путь к sidecar-файлу блокировки артефакта.
-// Отдельный .lock вместо самого .md выбран потому, что flock'и не
-// мешают os.WriteFile (truncate+write) и файл-заглушка не мешает
-// ListByStage (суффикс ".md.lock" отсеивается фильтром по ".md").
+// Файл лежит во временной директории ОС (ключ — хеш абсолютного пути
+// артефакта), а не рядом с .md: иначе .lock-файлы засоряют рабочее дерево git
+// проекта (untracked) и могли бы попасть в автокоммиты.
 func (s *FileStore) lockPath(id string) string {
-	return s.path(id) + ".lock"
+	p := s.path(id)
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	sum := sha256.Sum256([]byte(p))
+	return filepath.Join(os.TempDir(), "workplace-locks", hex.EncodeToString(sum[:16])+".lock")
 }
 
 // sanitizeID защищает от path traversal в идентификаторах:
@@ -87,15 +94,15 @@ func (s *FileStore) Save(artifact *domain.Artifact) error {
 	}
 
 	// Эксклюзивная блокировка файла артефакта на время записи.
-	fl := flock.New(s.lockPath(artifact.ID))
-	locked, err := fl.Lock()
-	if err != nil {
+	lockFile := s.lockPath(artifact.ID)
+	if err := os.MkdirAll(filepath.Dir(lockFile), 0o755); err != nil {
+		return fmt.Errorf("storage: создание папки блокировок: %w", err)
+	}
+	fl := flock.New(lockFile)
+	if err := fl.Lock(); err != nil {
 		return fmt.Errorf("storage: блокировка файла %q: %w", s.path(artifact.ID), err)
 	}
-	defer func() { _, _ = fl.Unlock() }()
-	if !locked {
-		return fmt.Errorf("storage: не удалось захватить блокировку файла %q", s.path(artifact.ID))
-	}
+	defer func() { _ = fl.Unlock() }()
 
 	if err := os.WriteFile(s.path(artifact.ID), data, 0o644); err != nil {
 		return fmt.Errorf("storage: запись файла %q: %w", s.path(artifact.ID), err)

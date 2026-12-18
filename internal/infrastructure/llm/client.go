@@ -676,7 +676,7 @@ func (c *LLMClient) buildRequest(messages []Message, opts ChatOptions) openai.Ch
 				Function: &openai.FunctionDefinition{
 					Name:        t.Name,
 					Description: t.Description,
-					Parameters:  params,
+					Parameters:  json.RawMessage(params),
 				},
 			})
 		}

@@ -29,12 +29,14 @@ var (
 //
 // Финальным слоем применяется secretRe (см. retry.go) как catch-all для прочих
 // форматов токенов и секретов (ghp_…, github_pat_…, AKIA…, xox*-, api_key=…).
-// Порядок важен: специфичные замены выполняются первыми, чтобы catch-all не
+// Порядок важен: Bearer и URL-креды, затем sk-ключи, затем catch-all; специфичные замены выполняются первыми, чтобы catch-all не
 // съел уже замаскированные конструкции.
 func RedactSecrets(s string) string {
-	s = openAIKeyRe.ReplaceAllString(s, "sk-***")
+	// Bearer и URL-креды первыми: токен может начинаться с «sk-», и замена
+	// sk-*** до Bearer оставляла хвост «Bearer ******».
 	s = bearerTokenRe.ReplaceAllString(s, "Bearer ***")
 	s = urlCredsRe.ReplaceAllString(s, "://***:***@")
+	s = openAIKeyRe.ReplaceAllString(s, "sk-***")
 	return secretRe.ReplaceAllString(s, "***")
 }
 

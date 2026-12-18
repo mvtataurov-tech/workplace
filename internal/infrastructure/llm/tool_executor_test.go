@@ -3,6 +3,7 @@
 package llm
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,8 +11,8 @@ import (
 )
 
 const (
-	validGo   = "package main\n\nfunc main() {}\n"
-	brokenGo  = "package main\n\nfunc main() {\n\tprintln(\"hi\"\n}\n" // не хватает ")"
+	validGo  = "package main\n\nfunc main() {}\n"
+	brokenGo = "package main\n\nfunc main() {\n\tprintln(\"hi\"\n}\n" // не хватает ")"
 )
 
 // --- Инструмент check_go_syntax ---------------------------------------------------
@@ -117,7 +118,9 @@ func TestBuildRequestWithTools(t *testing.T) {
 	require.Len(t, req.Tools, 1)
 	require.NotNil(t, req.Tools[0].Function)
 	assert.Equal(t, "check_go_syntax", req.Tools[0].Function.Name)
-	assert.Contains(t, string(req.Tools[0].Function.Parameters), "file_content")
+	paramsJSON, err := json.Marshal(req.Tools[0].Function.Parameters)
+	require.NoError(t, err)
+	assert.Contains(t, string(paramsJSON), "file_content")
 }
 
 func TestBuildRequestWithoutToolsUnchanged(t *testing.T) {
