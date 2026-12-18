@@ -106,6 +106,11 @@ type ChatModel struct {
 	cacheTags  func() []string // теги кэша текущего запроса (этап); nil — без тегов
 	beforeSend func()          // хук перед отправкой (синхронизация кэша с артефактами)
 	skipCache  bool            // следующий запрос — в обход кэша (/retry)
+
+	// Блок валидации ИИ-Архитектора: вердикт StageValidator последнего
+	// утверждения/проверки этапа; рисуется выделенной рамкой над строками
+	// статуса (nil — валидаций ещё не было).
+	validation *ValidationMessage
 }
 
 // clock возвращает текущее время (с учётом подмены в тестах).
@@ -152,6 +157,15 @@ func (c ChatModel) Progress() StreamProgress { return c.progress }
 
 // CanRetry сообщает, можно ли повторить прерванный запрос.
 func (c ChatModel) CanRetry() bool { return c.canRetry && !c.loading }
+
+// AddValidation сохраняет вердикт ИИ-валидатора этапа: он отображается
+// выделенным блоком с рамкой над строками статуса (см. RenderValidationBlock),
+// а не обычным сообщением истории.
+func (c *ChatModel) AddValidation(v ValidationMessage) { c.validation = &v }
+
+// LatestValidation возвращает последний вердикт ИИ-валидатора этапа
+// (nil, если валидаций ещё не было).
+func (c ChatModel) LatestValidation() *ValidationMessage { return c.validation }
 
 // CancelStreaming прерывает текущий запрос: отменяет контекст (HTTP-
 // соединение закрывается, горутина чтения завершается), оставляет уже
@@ -237,6 +251,7 @@ func (c *ChatModel) Clear() bool {
 	c.input = ""
 	c.lastReply = ""
 	c.canRetry = false
+	c.validation = nil
 	c.progress = StreamProgress{}
 	return true
 }
@@ -496,9 +511,7 @@ func (c *ChatModel) finishRequest() {
 	c.stream = nil
 }
 
-// statusLines возвращает строки индикатора над полем ввода: статус и,
-// во время генерации, прогресс-бар. Окончание запроса показывается до
-// следующего сообщения.
+// statusLines возвращает строки индикатора над полем ввода: статус и, во время генерации, прогресс-бар. Окончание запроса показывается до следующего сообщения.
 func (c ChatModel) statusLines(width int) []string {
 	if c.progress.State == StreamIdle {
 		return nil
@@ -587,6 +600,13 @@ func (c ChatModel) View(stage string, width, height int, focused bool) string {
 			b.WriteString(messageStyle.Render(content))
 			b.WriteString("\n")
 		}
+	}
+
+	// Вердикт ИИ-Архитектора и Валидатора — выделенный блок с рамкой
+	// (цвет зависит от stage_passed и validation_score), а не обычное сообщение.
+	if c.validation != nil {
+		b.WriteString(RenderValidationBlock(*c.validation, width-4))
+		b.WriteString("\n")
 	}
 
 	// Статус и прогресс-бар стриминга (ожидание, генерация, итог).

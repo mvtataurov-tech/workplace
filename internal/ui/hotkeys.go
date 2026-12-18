@@ -32,6 +32,12 @@ func (a *App) handleHotkey(key string) (bool, tea.Cmd) {
 		return true, nil
 
 	case ActionApprove:
+		// «Ведение за руку»: этап не прошёл ИИ-валидацию — утверждение
+		// заблокировано, показываем тост с рекомендацией.
+		if !a.canApprove {
+			a.notice = approvalBlockedNotice
+			return true, nil
+		}
 		a.approveCurrentStage()
 		a.notice = "этап утверждён"
 		return true, a.refreshBranchCmd()
@@ -229,9 +235,9 @@ func parseSlashCommand(input string) (slashCommand, bool) {
 	return slashCommand{name: strings.ToLower(name), args: strings.TrimSpace(args)}, true
 }
 
-// runSlashCommand выполняет команды /approve, /build, /deploy, /theme,
-// /clear и /help. Возвращает handled=false для неизвестных команд —
-// тогда ввод уходит дальше как обычное сообщение.
+// runSlashCommand выполняет команды /approve, /build, /deploy, /fix,
+// /validate, /theme, /clear и /help. Возвращает handled=false для
+// неизвестных команд — тогда ввод уходит дальше как обычное сообщение.
 func (a *App) runSlashCommand(input string) (bool, tea.Cmd) {
 	cmd, ok := parseSlashCommand(input)
 	if !ok {
@@ -252,6 +258,23 @@ func (a *App) runSlashCommand(input string) (bool, tea.Cmd) {
 
 	case "deploy":
 		return true, a.startDeploy(cmd.args)
+
+	// /fix [N|action_id] — выполнить действие из вердикта ИИ: без аргумента
+	// берётся выбранная стрелками кнопка, иначе — номер (1-based), action_id
+	// или подстрока label. Go формирует промпт-исправление и отправляет LLM.
+	case "fix":
+		idx, ok := a.resolveFixTarget(cmd.args)
+		if !ok {
+			a.chat.AddSystemMessage("⚠ /fix: действие не найдено. Доступны: " +
+				suggestedActionsHint(a.suggestedActions))
+			return true, nil
+		}
+		return true, a.runSuggestedAction(idx)
+
+	// /validate — асинхронная ИИ-валидация текущего этапа без утверждения:
+	// вердикт становится блоком валидации и обновляет флаг canApprove.
+	case "validate":
+		return true, a.validateCurrentStage()
 
 	case "theme":
 		if cmd.args == "" {
