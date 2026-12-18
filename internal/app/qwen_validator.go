@@ -19,12 +19,31 @@ type chatCompleter interface {
 	Chat(ctx context.Context, messages []llm.Message, opts llm.ChatOptions) (*llm.Response, error)
 }
 
+// toolsChat — расширение chatCompleter поддержкой Function Calling.
+// LLMClient его удовлетворяет; если провайдер не реализует ChatWithTools
+// (или реестр инструментов не задан), валидатор работает обычным
+// текстовым путём — обратная совместимость гарантирована.
+type toolsChat interface {
+	chatCompleter
+	ChatWithTools(ctx context.Context, messages []llm.Message, tools []llm.Tool, opts llm.ChatOptions) (*llm.Response, error)
+}
+
+// maxToolRounds — максимум итераций цикла Tool Use: защита от диалога,
+// в котором модель бесконечно вызывает инструменты.
+const maxToolRounds = 5
+
 // QwenValidator — реализация StageValidator поверх OpenAI-совместимого
-// LLM (Qwen и другие): отправляет состояние этапа с жёсткой инструкцией
+// LLM (Qwen 2.5 и другие): отправляет состояние этапа с жёсткой инструкцией
 // «отвечай только валидным JSON» и разбирает ответ с фолбэк-парсингом.
+//
+// При заданном реестре инструментов (SetTools) включает цикл Tool Use:
+// модель может запросить реальную проверку кода (check_go_syntax), Go
+// выполняет её и возвращает результат — галлюцинации о синтаксисе
+// устраняются фактическими данными.
 type QwenValidator struct {
 	llm   chatCompleter
-	model string // переопределение модели; пусто — модель провайдера по умолчанию
+	model string            // переопределение модели; пусто — модель провайдера по умолчанию
+	tools *llm.ToolRegistry // реестр инструментов Function Calling; nil — цикл отключён
 }
 
 var _ StageValidator = (*QwenValidator)(nil)
@@ -37,6 +56,11 @@ func NewQwenValidator(provider chatCompleter, model ...string) *QwenValidator {
 	}
 	return v
 }
+
+// SetTools задаёт реестр инструментов Function Calling. Цикл Tool Use
+// включается, если реестр задан И провайдер поддерживает ChatWithTools;
+// иначе валидатор работает обычным текстовым путём.
+func (v *QwenValidator) SetTools(r *llm.ToolRegistry) { v.tools = r }
 
 // fence3 — тройная обратная кавычка для текста промпта (в raw-строковых
 // литералах Go её выразить нельзя, поэтому правила собираются конкатенацией).
@@ -77,13 +101,32 @@ Epic → Requirements → Architecture → Features → Stories → Implementati
 		"НЕ ДОБАВЛЯЙ ТЕКСТ ДО ИЛИ ПОСЛЕ JSON." +
 		" НИКАКИХ ПОЯСНЕНИЙ, ПРЕАМБУЛ ИЛИ ЗАКЛЮЧЕНИЙ."
 
+// toolInstructions — блок промпта о доступных инструментах. Добавляется
+// к системному промпту, когда включён цикл Tool Use.
+const toolInstructions = `
+
+ДОСТУПНЫЕ ИНСТРУМЕНТЫ (Function Calling):
+- check_go_syntax(file_content string) — реально парсит Go-код через go/parser
+  и возвращает "Valid" или ошибку парсера с номером строки.
+
+ИСПОЛЬЗУЙ ИНСТРУМЕНТЫ ДЛЯ ФАКТИЧЕСКОЙ ПРОВЕРКИ. НЕ ПЫТАЙСЯ УГАДАТЬ СИНТАКСИЧЕСКИЕ ОШИБКИ САМ:
+если в артефактах этапа есть Go-код — вызови check_go_syntax с его содержимым
+и опирайся на фактический результат инструмента. Инструмент можно вызывать
+несколько раз (разные файлы). Когда проверки завершены — ответь финальным
+JSON по схеме выше, БЕЗ вызовов инструментов.`
+
 // ValidateStage отправляет состояние этапа на оценку и разбирает строгий
 // JSON-ответ (с фолбэком на markdown-обёртку и текст вокруг JSON).
+//
+// При включённом цикле Tool Use сначала даёт модели инструменты: она может
+// запросить реальную проверку кода, результаты выполняются через реестр
+// и возвращаются модели сообщениями role "tool" до финального вердикта.
 func (v *QwenValidator) ValidateStage(ctx context.Context, stage domain.Stage, currentStateJSON string, requirements string) (*domain.StageValidationResult, error) {
 	if v.llm == nil {
 		return nil, errors.New("app: QwenValidator: LLM-провайдер не задан")
 	}
 
+	system := validationSystemPrompt
 	user := fmt.Sprintf(
 		"Этап: %s\n\nСостояние этапа (JSON артефактов):\n%s\n\nТребования проекта:\n%s",
 		stage, currentStateJSON, orDash(requirements),
@@ -94,8 +137,13 @@ func (v *QwenValidator) ValidateStage(ctx context.Context, stage domain.Stage, c
 	temp := float32(0.1)
 	opts.Temperature = &temp
 
+	// Цикл Tool Use: провайдер поддерживает Function Calling и реестр задан.
+	if tc, ok := v.llm.(toolsChat); ok && v.tools != nil && len(v.tools.Tools()) > 0 {
+		return v.validateWithTools(ctx, tc, stage, system+toolInstructions, user, opts)
+	}
+
 	resp, err := v.llm.Chat(ctx, []llm.Message{
-		{Role: "system", Content: validationSystemPrompt},
+		{Role: "system", Content: system},
 		{Role: "user", Content: user},
 	}, opts)
 	if err != nil {
@@ -107,6 +155,52 @@ func (v *QwenValidator) ValidateStage(ctx context.Context, stage domain.Stage, c
 		return nil, fmt.Errorf("app: ответ валидатора этапа %q: %w", stage, err)
 	}
 	return result, nil
+}
+
+// validateWithTools — цикл Tool Use (Промпт 2):
+//
+//  1. запрос с описанием инструментов;
+//  2. если модель вернула ToolCalls — Go выполняет их через реестр;
+//     ошибка инструмента (в т.ч. «unknown tool») возвращается модели
+//     как результат, чтобы она могла скорректироваться;
+//  3. результаты уходят обратно сообщениями role "tool";
+//  4. финальный ответ без ToolCalls — StageValidationResult в JSON.
+func (v *QwenValidator) validateWithTools(ctx context.Context, provider toolsChat, stage domain.Stage, system, user string, opts llm.ChatOptions) (*domain.StageValidationResult, error) {
+	messages := []llm.Message{
+		{Role: "system", Content: system},
+		{Role: "user", Content: user},
+	}
+	tools := v.tools.Tools()
+
+	for round := 1; round <= maxToolRounds; round++ {
+		resp, err := provider.ChatWithTools(ctx, messages, tools, opts)
+		if err != nil {
+			return nil, fmt.Errorf("app: запрос валидатора этапа %q (раунд %d): %w", stage, round, err)
+		}
+
+		// Финальный ответ — модель больше не вызывает инструменты.
+		if len(resp.ToolCalls) == 0 {
+			result, perr := parseValidationResult(resp.Content)
+			if perr != nil {
+				return nil, fmt.Errorf("app: ответ валидатора этапа %q (раунд %d): %w", stage, round, perr)
+			}
+			return result, nil
+		}
+
+		// Сообщение ассистента с вызовами + результаты инструментов.
+		messages = append(messages, llm.Message{Role: "assistant", Content: resp.Content, ToolCalls: resp.ToolCalls})
+		for _, call := range resp.ToolCalls {
+			out, err := v.tools.Execute(call.Name, call.Arguments)
+			if err != nil {
+				// Сбой инструмента (неизвестное имя, аргументы) — это
+				// результат для модели, а не ошибка валидации.
+				out = fmt.Sprintf("Ошибка инструмента %q: %v", call.Name, err)
+			}
+			messages = append(messages, llm.Message{Role: "tool", ToolCallID: call.ID, Content: out})
+		}
+	}
+
+	return nil, fmt.Errorf("app: валидатор этапа %q: превышен лимит итераций инструментов (%d)", stage, maxToolRounds)
 }
 
 // jsonFenceRe — markdown-блок ```json ... ``` (или ``` ... ```).
