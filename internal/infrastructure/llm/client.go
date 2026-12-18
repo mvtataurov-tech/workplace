@@ -465,7 +465,14 @@ func (c *LLMClient) cacheStore(key CacheKey, opts ChatOptions, e CacheEntry) {
 }
 
 // emit рассылает событие: журнал, глобальный обработчик, обработчик запроса.
+//
+// Маскирование секретов выполняется в источнике: текст ошибки API может
+// содержать ключи и токены (401 с эхом заголовков, URL с credentials), поэтому
+// все получатели — FileLogger, глобальный handler и OnEvent конкретного
+// запроса — получают уже замаскированную копию события.
 func (c *LLMClient) emit(opts ChatOptions, ev Event) {
+	ev = ev.Redacted()
+
 	if c.logger != nil {
 		c.logger.LogEvent(ev)
 	}
@@ -662,7 +669,7 @@ func (c *LLMClient) buildRequest(messages []Message, opts ChatOptions) openai.Ch
 		for _, t := range opts.Tools {
 			params, err := json.Marshal(t.Parameters)
 			if err != nil || string(params) == "null" {
-				params = []byte(`{"type":"object"}`) // схема по умолчанию: любой объект
+				params = []byte(`{"type": "object"}`) // схема по умолчанию: любой объект
 			}
 			req.Tools = append(req.Tools, openai.Tool{
 				Type: openai.ToolTypeFunction,

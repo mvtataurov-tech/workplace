@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -93,6 +94,66 @@ func firstLine(s string) string {
 	return s
 }
 
+// --- Безопасность команд (guard) -------------------------------------------
+//
+// Команда сборки уходит напрямую в /bin/sh -c: строка из конфига или ввода
+// пользователя может содержать инъекцию («echo ok; rm -rf /») или опасный
+// паттерн. Guard блокирует запуск до старта процесса и возвращает
+// *SuspiciousCommandError — TUI показывает диалог подтверждения, а после
+// «да» выполняет команду через RunConfirmed (или раннер с
+// WithoutCommandGuard).
+
+// ErrSuspiciousCommand — команда совпала с опасным паттерном и не была
+// запущена без явного подтверждения пользователя.
+var ErrSuspiciousCommand = errors.New("shell: подозрительная команда")
+
+// SuspiciousCommandError — заблокированная guard'ом команда: имя команды
+// и название сработавшего паттерна.
+type SuspiciousCommandError struct {
+	Command string // отправленная команда
+	Reason  string // какой паттерн сработал
+}
+
+func (e *SuspiciousCommandError) Error() string {
+	return fmt.Sprintf("shell: подозрительная команда %q (%s) — нужно подтверждение пользователя", e.Command, e.Reason)
+}
+
+// Unwrap — для errors.Is(err, ErrSuspiciousCommand).
+func (e *SuspiciousCommandError) Unwrap() error { return ErrSuspiciousCommand }
+
+// IsSuspiciousCommandErr проверяет, является ли ошибка блокировкой guard'а.
+func IsSuspiciousCommandErr(err error) bool {
+	var target *SuspiciousCommandError
+	return errors.As(err, &target)
+}
+
+// suspiciousPatterns — опасные паттерны в shell-командах. Проверка идёт
+// по всей строке (инъекция может прятаться после «;», «&&» и т.п.), а не
+// только по префиксу.
+var suspiciousPatterns = []struct {
+	re   *regexp.Regexp
+	name string
+}{
+	{regexp.MustCompile(`(?i)\brm\s+-{1,2}[A-Za-z]*[rf][A-Za-z]*\b`), "рекурсивное/принудительное удаление (rm -r/-f)"},
+	{regexp.MustCompile(`(?i)\b(curl|wget)\b[^|;&\n]*\|\s*(sudo\s+)?(ba|z|k|da)?sh\b`), "конвейер загрузки в shell (curl/wget | sh)"},
+	{regexp.MustCompile(`(?i)\bdd\b[^|;&\n]*\bof=/dev/`), "запись на блочное устройство (dd of=/dev/…)"},
+	{regexp.MustCompile(`(?i)\bmkfs(\.\w+)?\b`), "создание файловой системы (mkfs)"},
+}
+
+// SuspiciousReason возвращает название паттерна, под который попала команда,
+// или пустую строку, если команда чистая.
+func SuspiciousReason(command string) string {
+	for _, p := range suspiciousPatterns {
+		if p.re.MatchString(command) {
+			return p.name
+		}
+	}
+	return ""
+}
+
+// IsSuspiciousCommand проверяет, требует ли команда подтверждения.
+func IsSuspiciousCommand(command string) bool { return SuspiciousReason(command) != "" }
+
 // --- Опции ---------------------------------------------------------------
 
 // Option — опция конфигурации Runner.
@@ -104,14 +165,23 @@ func WithTimeout(d time.Duration) Option {
 	return func(r *Runner) { r.timeout = d }
 }
 
+// WithoutCommandGuard отключает guard подозрительных команд для всего раннера.
+// Использовать осознанно: команды уже подтверждены пользователем или раннер
+// обслуживает доверенный внутренний код.
+func WithoutCommandGuard() Option {
+	return func(r *Runner) { r.noGuard = true }
+}
+
 // --- Runner ---------------------------------------------------------------
 
 // Runner — реализация ShellRunner на базе os/exec:
 //   - команда выполняется через /bin/sh -c (unix) или cmd /C (windows);
 //   - таймаут и отмена — через context (exec.CommandContext убивает процесс);
-//   - стриминг — построчный, stdout и stderr в отдельных каналах.
+//   - стриминг — построчный, stdout и stderr в отдельных каналах;
+//   - guard — блокировка подозрительных команд до запуска процесса.
 type Runner struct {
 	timeout time.Duration
+	noGuard bool // guard отключён опцией WithoutCommandGuard
 }
 
 var _ ErrorShellRunner = (*Runner)(nil)
@@ -154,6 +224,19 @@ func shellCommand(command string) (string, []string) {
 	return "/bin/sh", []string{"-c", command}
 }
 
+// checkGuard — guard команд: *SuspiciousCommandError, если команда совпала
+// с опасным паттерном и запуск не подтверждён (guarded) либо guard раннера
+// не отключён.
+func (r *Runner) checkGuard(command string, guarded bool) error {
+	if !guarded || r.noGuard {
+		return nil
+	}
+	if reason := SuspiciousReason(command); reason != "" {
+		return &SuspiciousCommandError{Command: command, Reason: reason}
+	}
+	return nil
+}
+
 // classify интерпретирует ошибку cmd.Wait(): таймаут, отмена,
 // «команда не найдена» (код 127) или обычный ненулевой код возврата.
 func (r *Runner) classify(ctx context.Context, command string, exitErr *exec.ExitError, stderr string) error {
@@ -173,11 +256,28 @@ func (r *Runner) classify(ctx context.Context, command string, exitErr *exec.Exi
 // --- Run ------------------------------------------------------------------
 
 // Run выполняет команду до завершения, перехватывая stdout и stderr.
+// Подозрительные команды блокируются guard'ом (*SuspiciousCommandError)
+// до запуска процесса.
 //
 // При успехе возвращает результат с кодом 0. При ненулевом коде возврата
 // возвращаются оба значения: результат (с заполненным ExitCode) и ошибку —
 // *ExitError, *TimeoutError или *CommandNotFoundError.
 func (r *Runner) Run(ctx context.Context, command, workDir string) (*ShellResult, error) {
+	return r.run(ctx, command, workDir, true)
+}
+
+// RunConfirmed — как Run, но пропускает guard подозрительных команд:
+// вызывать после явного подтверждения пользователя (диалог TUI, catch
+// *SuspiciousCommandError через IsSuspiciousCommandErr).
+func (r *Runner) RunConfirmed(ctx context.Context, command, workDir string) (*ShellResult, error) {
+	return r.run(ctx, command, workDir, false)
+}
+
+func (r *Runner) run(ctx context.Context, command, workDir string, guarded bool) (*ShellResult, error) {
+	if err := r.checkGuard(command, guarded); err != nil {
+		return nil, err
+	}
+
 	start := time.Now()
 
 	cmd, effCtx, cancel := r.newCmd(ctx, command, workDir)
@@ -228,13 +328,18 @@ func (r *Runner) Stream(ctx context.Context, command, workDir string) (<-chan st
 
 // StreamEx запускает команду с построчным стримингом вывода и отдельным
 // каналом ошибок завершения. Ошибка в возвращаемом значении (не в канале)
-// означает, что процесс не запустился вовсе.
+// означает, что процесс не запустился вовсе — в том числе блокировку guard'ом
+// (*SuspiciousCommandError).
 //
 // Горутины чтения защищены отмены контекста: при отмене read-энды пайпов
 // закрываются принудительно (потомки команды могут удерживать write-энд),
 // сканеры получают EOF и завершаются — утечки горутин нет; cmd.Wait()
 // вызывается строго после readers.Wait().
 func (r *Runner) StreamEx(ctx context.Context, command, workDir string) (<-chan string, <-chan string, <-chan error, error) {
+	if err := r.checkGuard(command, true); err != nil {
+		return nil, nil, nil, err
+	}
+
 	cmd, effCtx, cancel := r.newCmd(ctx, command, workDir)
 
 	stdoutPipe, err := cmd.StdoutPipe()

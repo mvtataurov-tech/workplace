@@ -14,7 +14,8 @@ import (
 const DefaultLogPath = ".workplace/logs/llm.log"
 
 // FileLogger пишет события клиента (ошибки, повторы, смена модели, кэш)
-// построчно в файл. Ключи API в тексте ошибок маскируются.
+// построчно в файл. Чувствительные данные в тексте событий (API-ключи,
+// Bearer-токены, пароли в URL) маскируются перед записью.
 type FileLogger struct {
 	mu   sync.Mutex
 	path string
@@ -38,6 +39,10 @@ func (l *FileLogger) LogEvent(e Event) {
 	if l == nil || l.skip[e.Kind] {
 		return
 	}
+	// Маскирование секретов перед записью (defense-in-depth: emit клиента
+	// уже редоктирует, но журнал могут использовать и другие источники).
+	e = e.Redacted()
+
 	level := "WARN"
 	if e.Kind == EventFailed {
 		level = "ERROR"
@@ -57,7 +62,8 @@ func (l *FileLogger) LogEvent(e Event) {
 		fmt.Fprintf(&b, " tokens=%d", e.Tokens)
 	}
 	if e.Err != nil {
-		fmt.Fprintf(&b, " err=%q", truncateRunes(Redact(e.Err.Error()), maxLogErrRunes))
+		// Сначала маскируем (сделано в Redacted), затем обрезаем длину.
+		fmt.Fprintf(&b, " err=%q", truncateRunes(e.Err.Error(), maxLogErrRunes))
 	}
 	b.WriteByte('\n')
 
