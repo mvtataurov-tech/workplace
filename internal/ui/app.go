@@ -5,6 +5,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -67,6 +68,13 @@ type App struct {
 	dirty     bool                       // есть несохранённый ответ LLM
 	notice    string                     // кратковременное сообщение в статус-баре
 	cacheSync *workapp.ArtifactCacheSync // инвалидация кэша LLM при изменении артефактов
+
+	// ИИ-Архитектор и Валидатор: вердикт StageValidator управляет
+	// блокировкой утверждения этапа («ведение за руку»).
+	canApprove       bool                     // разрешено ли утверждение этапа
+	suggestedActions []domain.SuggestedAction // кнопки-действия из вердикта ИИ
+	selectedAction   int                      // индекс выбранной кнопки (←/→)
+	validator        workapp.StageValidator   // валидатор этапов (/validate)
 
 	lastBuildCmd   string // последняя команда сборки (для перезапуска)
 	rebuildPending bool   // после отмены текущей сборки запустить новую
@@ -182,6 +190,13 @@ func NewAppWithConfig(client llm.LLMProvider, cfg Config) *App {
 	a.artifacts = fileStore
 	a.branchSrc = gitMgr
 	a.stageManager = workapp.NewStageManager(fileStore, gitMgr)
+
+	// ИИ-Архитектор и Валидатор: утверждение ТЕКУЩЕГО этапа сначала проходит
+	// валидацию QwenValidator (fail-closed); /validate перепроверяет этап без
+	// побочных эффектов. До первой проверки утверждение разрешено.
+	a.validator = workapp.NewQwenValidator(client)
+	a.stageManager.SetStageValidator(a.validator)
+	a.canApprove = true
 
 	// MCP: если в config.yaml включена Jira, истории создаются в ней при
 	// утверждении этапа Stories. Неверная настройка не мешает запуску.
@@ -315,7 +330,19 @@ func (a *App) runCIGenerate(input string) tea.Cmd {
 // approveCurrentStage утверждает текущий этап через Stage Manager:
 // обновляет статусы артефактов в хранилище, делает git-коммит
 // «Approve <stage>» и продвигает этап. Результат показывается в чате.
+//
+// «Ведение за руку»: если этап не прошёл ИИ-валидацию (canApprove == false),
+// утверждение блокируется с подсказкой; если Stage Manager вернул
+// ValidationFailedError, вердикт сохраняется (блок валидации + кнопки-
+// действия) и утверждение блокируется до выполнения рекомендаций.
 func (a *App) approveCurrentStage() {
+	// Блокировка «ведения за руку»: ИИ-валидация не пройдена.
+	if !a.canApprove {
+		a.chat.AddSystemMessage("⚠ " + approvalBlockedNotice +
+			". Выполните рекомендации ИИ (/fix N) и запустите /validate")
+		return
+	}
+
 	// Название этапа из UI («Epic») → доменный Stage («epic»).
 	stage, err := domain.ParseStage(a.CurrentStage())
 	if err != nil {
@@ -324,8 +351,23 @@ func (a *App) approveCurrentStage() {
 	}
 
 	if err := a.stageManager.Transition(stage, domain.Approved); err != nil {
+		// ИИ-валидатор завернул этап: показываем вердикт и кнопки-действия.
+		var vfe *workapp.ValidationFailedError
+		if errors.As(err, &vfe) && vfe.Result != nil {
+			a.applyValidationResult(vfe.Stage, vfe.Result)
+			return
+		}
 		a.chat.AddSystemMessage("⚠ Ошибка утверждения этапа: " + err.Error())
 		return
+	}
+
+	// Успех: блокировка и кнопки прошлого вердикта сбрасываются для
+	// следующего этапа; зелёный вердикт — в блок валидации чата.
+	a.canApprove = true
+	a.suggestedActions = nil
+	a.selectedAction = 0
+	if v := a.stageManager.LastValidation(); v != nil {
+		a.chat.AddValidation(ValidationMessage{Stage: string(stage), Result: *v})
 	}
 
 	message := fmt.Sprintf("✓ Этап «%s» утверждён", stage)
@@ -396,6 +438,19 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case taskSyncMsg:
 		a.handleTaskSync(msg)
 		return a, a.refreshBranchCmd()
+
+	case validationMsg:
+		// Результат асинхронной ИИ-валидации (/validate): вердикт
+		// становится блоком валидации и управляет canApprove.
+		if msg.err != nil {
+			a.chat.AddSystemMessage("⚠ Ошибка ИИ-валидации: " + msg.err.Error())
+			return a, nil
+		}
+		a.applyValidationResult(msg.stage, msg.result)
+		if msg.result != nil && msg.result.StagePassed {
+			a.notice = "валидация пройдена ✓"
+		}
+		return a, nil
 
 	case tea.KeyMsg:
 		a.notice = "" // сообщение в статус-баре живёт до следующей клавиши
@@ -469,6 +524,15 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Стрелка вниз — следующий этап.
 			a.NextStage()
 			return a, nil
+
+		case "left":
+			// ←/→ — выбор кнопки-действия из вердикта ИИ (по кругу).
+			a.moveActionSelection(-1)
+			return a, nil
+
+		case "right":
+			a.moveActionSelection(1)
+			return a, nil
 		}
 
 		// Клавиша «c»: закрыть панель сборки и вернуться в чат.
@@ -505,6 +569,12 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if a.ciDialog {
 				a.ciDialog = false
 				return a, a.runCIGenerate(input)
+			}
+
+			// Пустой ввод при активных рекомендациях ИИ: Enter нажимает
+			// выбранную стрелками кнопку-действие.
+			if input == "" && len(a.suggestedActions) > 0 {
+				return a, a.runSuggestedAction(a.selectedAction)
 			}
 
 			// Команды со слэшем: /approve, /build, /deploy, /theme, /clear, /help.

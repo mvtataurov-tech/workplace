@@ -95,8 +95,7 @@ func (m *StageManager) SetApprovalHook(h func(stage domain.Stage, artifacts []*d
 }
 
 // SetStageValidator задаёт ИИ-валидатор этапов. Если задан, утверждение
-// текущего этапа (Transition(stage, Approved)) сначала вызывает
-// ValidateStage:
+// текущего этапа (Transition(stage, Approved)) сначала вызывает ValidateStage:
 //
 //   - StagePassed == false → ValidationFailedError (errors.Is →
 //     ErrValidationFailed); TUI перехватывает ошибку и показывает
@@ -115,6 +114,35 @@ func (m *StageManager) LastValidation() *domain.StageValidationResult {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.lastValidation
+}
+
+// ValidateCurrent выполняет ИИ-валидацию ТЕКУЩЕГО этапа без утверждения:
+// тот же валидатор и те же входные данные, что и при Transition(stage, Approved),
+// но без побочных эффектов (статусы, git-коммит и продвижение не меняются).
+// Используется командой /validate в TUI: пользователь исправил замечания ИИ
+// — можно перепроверить этап до попытки утверждения.
+//
+// Ошибка возвращается, если валидатор не задан либо сбой на стороне LLM/парсинга;
+// непройденная валидация — это успешный вызов с result.StagePassed == false.
+func (m *StageManager) ValidateCurrent(ctx context.Context) (*domain.StageValidationResult, error) {
+	m.mu.RLock()
+	v, current := m.validator, m.current
+	m.mu.RUnlock()
+
+	if v == nil {
+		return nil, errors.New("app: ИИ-валидатор этапов не задан")
+	}
+
+	stateJSON, requirements, err := m.validationInputs(current)
+	if err != nil {
+		return nil, err
+	}
+
+	result, err := v.ValidateStage(ctx, current, stateJSON, requirements)
+	if err != nil {
+		return nil, fmt.Errorf("app: ИИ-валидация этапа %q: %w", current, err)
+	}
+	return result, nil
 }
 
 // SetArtifactsDir задаёт папку с артефактами (пути файлов для git-коммита).
