@@ -89,10 +89,7 @@ func (v *QwenValidator) ValidateStage(ctx context.Context, stage domain.Stage, c
 		stage, currentStateJSON, orDash(requirements),
 	)
 
-	opts := llm.ChatOptions{Model: v.model}
-	if v.model == "" {
-		opts.Model = "" // пусто — модель из конфигурации провайдера
-	}
+	opts := llm.ChatOptions{Model: v.model} // пусто — модель из конфигурации провайдера
 	// Низкая температура: валидация должна быть детерминированной.
 	temp := float32(0.1)
 	opts.Temperature = &temp
