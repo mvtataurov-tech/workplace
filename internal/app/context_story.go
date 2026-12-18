@@ -11,6 +11,7 @@ import (
 
 	"github.com/mvtataurov-tech/workplace/internal/domain"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/parser"
 )
 
 // ContextPriority — компонент контекста истории. Порядок в
@@ -53,6 +54,13 @@ type ContextOptions struct {
 	// только перечисленные компоненты (так компонент можно отключить);
 	// Story включается всегда, даже если не указана.
 	Priority []ContextPriority
+
+	// EnableASTAnalysis — использовать AST-анализ проекта (Day 27):
+	// компактная карта ProjectMap добавляется в системный промпт, а если
+	// история упоминает имена функций/типов из карты, полный исходный код
+	// загружается только из содержащих их файлов. Требует
+	// SetCodeAnalyzer и SetSourceDir; иначе молча отключается.
+	EnableASTAnalysis bool
 }
 
 // ErrStoryTooLarge — история (вместе с системным промптом) не помещается
@@ -147,6 +155,12 @@ func (b *ContextBuilder) SetTokenizer(tk Tokenizer) {
 //     иначе — частично (если остаток ≥ minPartialTokens), иначе пропускается.
 //
 // Итоговая сумма токенов проверяется токенизатором и не превышает лимит.
+//
+// AST-анализ (EnableASTAnalysis + SetCodeAnalyzer): карта ProjectMap
+// добавляется в начало системного промпта блоком [PROJECT STRUCTURE MAP],
+// а если история упоминает имена функций/типов, объявленные в конкретных
+// файлах, полный исходный код грузится только из этих файлов — остальные
+// не загружаются вовсе (экономия тысяч токенов на Brownfield-проектах).
 func (b *ContextBuilder) BuildForStory(storyID string, opts ...ContextOptions) ([]llm.Message, error) {
 	var o ContextOptions
 	if len(opts) > 0 {
@@ -166,7 +180,18 @@ func (b *ContextBuilder) BuildForStory(storyID string, opts ...ContextOptions) (
 		return nil, fmt.Errorf("app: артефакт %q не является историей (тип %q)", storyID, story.Type)
 	}
 
-	const system = "Ты — разработчик. Реализуй историю с учётом требований и архитектуры проекта."
+	// Карта проекта (Brownfield): строится/обновляется один раз за сборку.
+	var astMap *parser.ProjectMap
+	if o.EnableASTAnalysis && b.codeAnalyzer != nil {
+		astMap = b.loadProjectMap()
+	}
+
+	system := "Ты — разработчик. Реализуй историю с учётом требований и архитектуры проекта."
+	if block := b.projectMapBlock(astMap, maxTokens); block != "" {
+		system = "[PROJECT STRUCTURE MAP]\n" + block +
+			"\nUse this map to understand where to place new code or which functions to call.\n\n" +
+			system
+	}
 	storyMsg := renderSection("История: "+story.Title, b.content(story))
 
 	fixed := b.tokenizer.Count(system) + b.tokenizer.Count(storyMsg)
@@ -175,7 +200,7 @@ func (b *ContextBuilder) BuildForStory(storyID string, opts ...ContextOptions) (
 	}
 
 	// Исходные данные компонентов (читаются один раз).
-	in := b.gatherInputs(order, story)
+	in := b.gatherInputs(order, story, astMap)
 
 	// Сборка; при расхождении оценки и фактического подсчёта (токенизатор
 	// не аддитивен) бюджет уменьшается на перерасход и сборка повторяется.
@@ -238,7 +263,7 @@ type rankedFile struct {
 	relevant bool
 }
 
-func (b *ContextBuilder) gatherInputs(order []ContextPriority, story *domain.Artifact) contextInputs {
+func (b *ContextBuilder) gatherInputs(order []ContextPriority, story *domain.Artifact, astMap *parser.ProjectMap) contextInputs {
 	var in contextInputs
 	in.storyText = story.Title + "\n" + story.Content // поиск файлов — по локальному тексту
 
@@ -254,6 +279,11 @@ func (b *ContextBuilder) gatherInputs(order []ContextPriority, story *domain.Art
 			}
 		case Code:
 			in.files = b.rankFiles(in.storyText)
+			// Умный отбор по AST-карте: если история упоминает имена
+			// функций/типов, в контекст попадают только их файлы.
+			if astMap != nil {
+				in.files = applyASTSelection(in.files, astMap, in.storyText)
+			}
 		}
 	}
 	return in
@@ -300,6 +330,71 @@ func (b *ContextBuilder) rankFiles(storyText string) []rankedFile {
 		ranked = ranked[:maxContextFiles]
 	}
 	return ranked
+}
+
+// --- AST-анализ проекта (Day 27, Brownfield) -----------------------------------------
+
+// loadProjectMap строит/обновляет карту проекта через сервис анализа.
+// Ошибки не фатальны: недоступная директория или сбой анализа просто
+// отключают обогащение промпта (сборка контекста продолжается как раньше).
+func (b *ContextBuilder) loadProjectMap() *parser.ProjectMap {
+	if b.sourceDir == "" || b.codeAnalyzer == nil {
+		return nil
+	}
+	if err := b.codeAnalyzer.EnsureMapUpdated(b.sourceDir); err != nil {
+		return nil
+	}
+	pmap, err := b.codeAnalyzer.GetProjectMap()
+	if err != nil {
+		return nil
+	}
+	return pmap
+}
+
+// projectMapBlock — текстовое представление карты проекта для системного
+// промпта. Ограничивается до 1/5 бюджета (не ниже 64 токенов), чтобы
+// «оглавление» не съедало токены, предназначенные коду и требованиям.
+func (b *ContextBuilder) projectMapBlock(pmap *parser.ProjectMap, maxTokens int) string {
+	if pmap == nil || len(pmap.Files) == 0 {
+		return ""
+	}
+	block := strings.TrimSpace(pmap.ToLLMPrompt())
+
+	limit := maxTokens / 5
+	if limit < 64 {
+		limit = 64
+	}
+	if b.tokenizer.Count(block) > limit {
+		block = b.truncateToTokens(block, limit, textMarker)
+	}
+	return block
+}
+
+// applyASTSelection — умный отбор файлов по ProjectMap: если история
+// упоминает имена функций/типов, объявленные в конкретных файлах, полный
+// исходный код грузится только из этих файлов (остальные не загружаются
+// вовсе). Символы не упомянуты — классическое ранжирование rankFiles.
+func applyASTSelection(files []rankedFile, pmap *parser.ProjectMap, storyText string) []rankedFile {
+	if pmap == nil || len(files) == 0 {
+		return files
+	}
+
+	symbolFiles := make(map[string]bool)
+	for _, p := range pmap.FilesMentioning(storyText) {
+		symbolFiles[filepath.Clean(p)] = true
+	}
+	if len(symbolFiles) == 0 {
+		return files // символов в истории нет — обычное ранжирование
+	}
+
+	out := make([]rankedFile, 0, len(files))
+	for _, f := range files {
+		if symbolFiles[filepath.Clean(f.path)] {
+			f.relevant = true
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // allocResult — итог раздачи бюджета.

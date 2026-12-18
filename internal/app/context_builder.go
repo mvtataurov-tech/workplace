@@ -44,6 +44,10 @@ type ContextBuilder struct {
 	sourceDir  string   // директория с исходным кодом (опционально)
 	sourceExts []string // расширения файлов исходного кода (по умолчанию .go)
 
+	// codeAnalyzer — сервис AST-анализа проекта (Day 27, Brownfield).
+	// nil — анализ отключён; включается через ContextOptions.EnableASTAnalysis.
+	codeAnalyzer *CodeAnalyzerService
+
 	ext *externalState // внешний источник (Jira/Confluence), nil — отключён
 
 	tokenizer Tokenizer       // подсчёт токенов (по умолчанию RuneTokenizer)
@@ -85,6 +89,15 @@ func (b *ContextBuilder) SetSourceDir(dir string) {
 // попадают в контекст (например, ".py"). Пустой список — вернуть .go.
 func (b *ContextBuilder) SetSourceExtensions(exts []string) {
 	b.sourceExts = append([]string(nil), exts...)
+}
+
+// SetCodeAnalyzer задаёт сервис AST-анализа проекта (карта ProjectMap).
+// При включённом ContextOptions.EnableASTAnalysis BuildForStory обогащает
+// системный промпт компактной картой проекта и использует её для умного
+// отбора файлов: если история упоминает имя функции/типа, полный исходный
+// код загружается только из содержащего его файла.
+func (b *ContextBuilder) SetCodeAnalyzer(svc *CodeAnalyzerService) {
+	b.codeAnalyzer = svc
 }
 
 // BuildForStage собирает контекст для этапа: системный промпт +
