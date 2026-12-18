@@ -58,6 +58,7 @@ type ConfluenceConfig struct {
 type Config struct {
 	Jira       *JiraConfig       `yaml:"jira"`
 	Confluence *ConfluenceConfig `yaml:"confluence"`
+	Gateway    *GatewayConfig    `yaml:"gateway"`
 	Retry      *llm.RetryConfig  `yaml:"retry"` // повторы; по умолчанию как у LLM
 }
 

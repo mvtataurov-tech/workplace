@@ -73,7 +73,7 @@ scripts/run.sh, scripts/test.sh    — скрипты локального за�
 scripts/check_coverage.sh          — пороги покрытия по модулям (make test-cover-modules)
 Makefile, .github/workflows/test.yml — make test*, CI: gofmt + vet + race + покрытие
 doc/testing.md                     — тесты: моки, фикстуры, покрытие, CI
-doc/mcp.md                         — MCP Gateway: Jira и Confluence
+doc/mcp.md                         — MCP: Jira, Confluence, MCP-шлюз
 internal/ui/                       — TUI: app / sidebar / chat / build / help / styles (темы) / keymap / config / statusbar
 internal/domain/                   — Artifact, Stage, статусы
 internal/app/stage_manager.go      — переходы и утверждение этапов

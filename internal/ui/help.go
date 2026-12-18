@@ -36,6 +36,7 @@ func helpTextFor(km Keymap) string {
 		"ci [имя:] cmd ; [имя:] cmd — генерация ci.yml с шагами + git-коммит",
 		"feature <id> <название> — новая фича; story <id> <feature_id> <название> — история + ветка",
 		"status <story_id> <draft|in_progress|done> · sync — статусы по PR",
+		"mcp tools · mcp call <инструмент> [JSON] — инструменты MCP-шлюза",
 	)
 	return strings.Join(lines, "\n")
 }

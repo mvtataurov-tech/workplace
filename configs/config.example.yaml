@@ -86,6 +86,14 @@ mcp:
     username: "user@company.com"
     token_env: "CONFLUENCE_TOKEN"
     space_key: "ENG"
+  # MCP-шлюз (https://github.com/mvtataurov-tech/mcp-gateway): инструменты
+  # внутренних сервисов. Команды в чате: «mcp tools», «mcp call <имя> {json}».
+  gateway:
+    enabled: false
+    url: "https://mcp-gateway.company.internal/mcp"
+    auth_type: bearer           # bearer | none (none — только dev-режим шлюза)
+    token_env: "MCP_GATEWAY_TOKEN"  # Bearer JWT пользователя
+    timeout: "30s"              # необязательно
   retry:                        # необязательно; по умолчанию как у LLM
     max_attempts: 3
     initial_delay: 1s

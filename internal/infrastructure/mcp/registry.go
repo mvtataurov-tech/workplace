@@ -12,6 +12,7 @@ import (
 // содержимого по ссылке артефакта (ExternalRef) для Context Builder.
 type Registry struct {
 	clients map[string]MCPClient
+	gateway *Gateway
 }
 
 // NewRegistry создаёт реестр из готовых клиентов (ключ — имя системы).
@@ -43,10 +44,20 @@ func NewRegistryFromConfig(cfg Config) (*Registry, error) {
 			clients = append(clients, c)
 		}
 	}
-	if len(clients) == 0 {
+	var gw *Gateway
+	if g := cfg.Gateway; g != nil && g.Enabled {
+		if c, err := NewGateway(*g, cfg.Retry); err != nil {
+			errs = append(errs, err)
+		} else {
+			gw = c
+		}
+	}
+	if len(clients) == 0 && gw == nil {
 		return nil, errors.Join(errs...)
 	}
-	return NewRegistry(clients...), errors.Join(errs...)
+	r := NewRegistry(clients...)
+	r.gateway = gw
+	return r, errors.Join(errs...)
 }
 
 // LoadRegistry читает секцию mcp файла path и создаёт реестр. Нет секции
@@ -82,6 +93,14 @@ func (r *Registry) Jira() (*Jira, bool) {
 	}
 	j, ok := c.(*Jira)
 	return j, ok
+}
+
+// Gateway возвращает клиент MCP-шлюза, если он настроен.
+func (r *Registry) Gateway() (*Gateway, bool) {
+	if r == nil || r.gateway == nil {
+		return nil, false
+	}
+	return r.gateway, true
 }
 
 // FetchExternal читает документ, на который ссылается артефакт.
