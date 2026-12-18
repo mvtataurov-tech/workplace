@@ -141,7 +141,9 @@ func TestStageManager_Transition_NoSideEffects(t *testing.T) {
 }
 
 // TestStageManager_Transition_Errors — сбои хранилища и git: ошибка
-// пробрасывается, статус откатывается, текущий этап не меняется.
+// пробрасывается, статус этапа откатывается, текущий этап не меняется.
+// При сбое после успешных UpdateStatus артефакты тоже откатываются
+// (best-effort rollback — см. approveStage).
 func TestStageManager_Transition_Errors(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("boom")
@@ -162,6 +164,9 @@ func TestStageManager_Transition_Errors(t *testing.T) {
 		{"ошибка git-коммита", func(s *mocks.MockArtifactStore, g *mocks.MockGitProvider) {
 			s.On("ListByStage", domain.StageEpic).Return(one, nil)
 			s.On("UpdateStatus", "epic_001", domain.Approved).Return(nil)
+			// Коммит не удался — этап не утверждён: артефакт откатывается
+			// к прежнему статусу (Draft у фикстуры testutil.NewArtifact).
+			s.On("UpdateStatus", "epic_001", domain.Draft).Return(nil)
 			g.On("Commit", "Approve epic", mock.Anything).Return(boom)
 		}, "git commit"},
 	}
@@ -179,6 +184,8 @@ func TestStageManager_Transition_Errors(t *testing.T) {
 			assert.Contains(t, err.Error(), tt.wantMsg)
 			assert.Equal(t, domain.Draft, m.GetStageStatus(domain.StageEpic), "статус должен откатиться")
 			assert.Equal(t, domain.StageEpic, m.GetCurrentStage(), "этап не должен продвинуться")
+			// AssertExpectations проверяет, что все зарегистрированные
+			// ожидания (включая откат статуса артефакта) были вызваны.
 			store.AssertExpectations(t)
 			g.AssertExpectations(t)
 		})
