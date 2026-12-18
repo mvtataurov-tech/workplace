@@ -118,7 +118,7 @@ func TestFileSummaryToLLMPromptReadable(t *testing.T) {
 	assert.Contains(t, prompt, "(*User).Validate(", "метод отражает получателя")
 
 	// Одна строка — никаких тел и переносов.
-	assert.Equal(t, 1, strings.Count(prompt, "\n"))
+	assert.Equal(t, 0, strings.Count(prompt, "\n"))
 }
 
 func TestProjectMapToLLMPromptSorted(t *testing.T) {

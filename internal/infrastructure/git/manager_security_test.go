@@ -46,7 +46,8 @@ func TestGitCommitNoVerify(t *testing.T) {
 	// 3. Для сравнения: обычный git commit (без --no-verify) тем же хуком
 	//    блокируется — значит хук вообще рабочий, а не просто битый.
 	writeFile(t, dir, "g.md", "content2")
-	require.NoError(t, g.run("add", "--", "g.md"))
+	_, err = g.run("add", "--", "g.md")
+	require.NoError(t, err)
 	_, err = g.run("commit", "-m", "With hooks")
 	assert.Error(t, err)
 }

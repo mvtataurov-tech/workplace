@@ -1,6 +1,6 @@
 module github.com/mvtataurov-tech/workplace
 
-go 1.21
+go 1.21.0
 
 require (
 	github.com/charmbracelet/bubbletea v1.3.4

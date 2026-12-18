@@ -229,7 +229,7 @@ func typeKind(e ast.Expr) string {
 }
 
 // fieldStrings форматирует список полей в ["ctx context.Context", "id string"]:
-// имена группируются с общим типом («email, password string»). 
+// имена группируются с общим типом («email, password string»).
 func fieldStrings(fl *ast.FieldList) []string {
 	if fl == nil {
 		return nil
@@ -302,7 +302,7 @@ func NewJSAnalyzer(warn ...func(format string, args ...any)) *RegexAnalyzer {
 	r.funcs = append(r.funcs,
 		regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(?:default[ \t]+)?(?:async[ \t]+)?function[ \t]+(\w+)[ \t]*\(([^)]*)\)`),
 		// const name = (...) => ...
-		regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(?:default[ \t]+)?const[ \t]+(\w+)[ \t]*=[ \t]*(?:async[ \t]*)?\([^)]*\)[ \t]*=>`),
+		regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(?:default[ \t]+)?const[ \t]+(\w+)[ \t]*=[ \t]*(?:async[ \t]*)?\(([^)]*)\)[ \t]*=>`),
 	)
 	r.classes = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(?:default[ \t]+)?class[ \t]+(\w+)`)
 	r.setWarn(warn)

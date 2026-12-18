@@ -88,14 +88,10 @@ func (s *FileStore) Save(artifact *domain.Artifact) error {
 
 	// Эксклюзивная блокировка файла артефакта на время записи.
 	fl := flock.New(s.lockPath(artifact.ID))
-	locked, err := fl.Lock()
-	if err != nil {
+	if err := fl.Lock(); err != nil {
 		return fmt.Errorf("storage: блокировка файла %q: %w", s.path(artifact.ID), err)
 	}
-	defer func() { _, _ = fl.Unlock() }()
-	if !locked {
-		return fmt.Errorf("storage: не удалось захватить блокировку файла %q", s.path(artifact.ID))
-	}
+	defer func() { _ = fl.Unlock() }()
 
 	if err := os.WriteFile(s.path(artifact.ID), data, 0o644); err != nil {
 		return fmt.Errorf("storage: запись файла %q: %w", s.path(artifact.ID), err)

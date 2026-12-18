@@ -45,6 +45,10 @@ func (f *fakeLLM) Chat(_ context.Context, _ []llm.Message, opts llm.ChatOptions)
 	return &llm.Response{Content: "pong", Model: "fake-model"}, nil
 }
 
+func (f *fakeLLM) ChatWithTools(ctx context.Context, msgs []llm.Message, _ []llm.Tool, opts llm.ChatOptions) (*llm.Response, error) {
+	return f.Chat(ctx, msgs, opts)
+}
+
 func (f *fakeLLM) Stream(ctx context.Context, msgs []llm.Message, opts llm.ChatOptions) (<-chan llm.StreamChunk, error) {
 	f.mu.Lock()
 	f.gotHist = append([]llm.Message(nil), msgs...)

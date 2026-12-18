@@ -119,8 +119,8 @@ func TestFileLoggerRedactsSecrets(t *testing.T) {
 		Kind:  EventFailed,
 		Op:    "chat",
 		Model: "qwen2.5-coder",
-		Err: fmt.Errorf("POST https://user:%s@api.example.com/v1/chat (Bearer %s): 401 invalid key",
-			key, key),
+		Err: fmt.Errorf("POST https://user:%s@api.example.com/v1/chat (Bearer %s): 401 invalid key, key=%s",
+			key, key, key),
 	})
 	require.NoError(t, l.Close())
 

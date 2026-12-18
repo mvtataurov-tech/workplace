@@ -61,7 +61,7 @@ type StageManager struct {
 	artifactsDir string                                                 // папка артефактов (для git)
 	approvalHook func(stage domain.Stage, artifacts []*domain.Artifact) // см. SetApprovalHook
 
-	validator      StageValidator               // ИИ-валидация перед утверждением; nil — отключена
+	validator      StageValidator                // ИИ-валидация перед утверждением; nil — отключена
 	lastValidation *domain.StageValidationResult // вердикт последней успешной валидации (для UI)
 }
 
@@ -305,7 +305,7 @@ func (m *StageManager) validationInputs(stage domain.Stage) (stateJSON, requirem
 			Content: a.Content,
 		})
 	}
-	stateJSON, err = json.Marshal(items)
+	raw, err := json.Marshal(items)
 	if err != nil {
 		return "", "", fmt.Errorf("app: сериализация состояния этапа %q: %w", stage, err)
 	}
@@ -315,7 +315,7 @@ func (m *StageManager) validationInputs(stage domain.Stage) (stateJSON, requirem
 	if list, lerr := m.store.ListByStage(domain.StageRequirements); lerr == nil && len(list) > 0 {
 		requirements = joinArtifactContents(list)
 	}
-	return string(stateJSON), requirements, nil
+	return string(raw), requirements, nil
 }
 
 // approveStage выполняет побочные эффекты утверждения этапа:

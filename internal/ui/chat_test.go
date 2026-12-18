@@ -25,6 +25,10 @@ func (m *mockLLMClient) Chat(ctx context.Context, messages []llm.Message, opts l
 	return &llm.Response{Content: "ок", Model: "mock-model"}, nil
 }
 
+func (m *mockLLMClient) ChatWithTools(ctx context.Context, messages []llm.Message, _ []llm.Tool, opts llm.ChatOptions) (*llm.Response, error) {
+	return m.Chat(ctx, messages, opts)
+}
+
 func (m *mockLLMClient) Stream(ctx context.Context, messages []llm.Message, opts llm.ChatOptions) (<-chan llm.StreamChunk, error) {
 	if m.err != nil {
 		return nil, m.err

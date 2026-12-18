@@ -65,20 +65,25 @@ func TestQwenValidatorValidJSON(t *testing.T) {
 
 func TestQwenValidatorMarkdownFallback(t *testing.T) {
 	tests := []struct {
-		name string
-		raw  string
+		name   string
+		raw    string
+		passed bool
+		score  int
 	}{
 		{
 			"markdown-блок с json",
 			"Вот результат валидации:\n\n```json\n" + passedJSON + "\n```\n\nНадеюсь, помог!\n",
+			true, 92,
 		},
 		{
 			"markdown-блок без языка",
 			fence3 + "\n" + passedJSON + "\n" + fence3,
+			true, 92,
 		},
 		{
 			"текст до и после JSON",
 			`Анализирую этап... {"stage_passed": false, "validation_score": 40, "feedback_for_user": "Мало критериев.", "suggested_actions": [], "next_stage_hint": "Доработать требования."} Готово!`,
+			false, 40,
 		},
 	}
 
@@ -89,8 +94,8 @@ func TestQwenValidatorMarkdownFallback(t *testing.T) {
 
 			res, err := v.ValidateStage(context.Background(), domain.StageRequirements, "[]", "")
 			require.NoError(t, err)
-			assert.False(t, res.StagePassed)
-			assert.Equal(t, 40, res.ValidationScore)
+			assert.Equal(t, tt.passed, res.StagePassed)
+			assert.Equal(t, tt.score, res.ValidationScore)
 		})
 	}
 }

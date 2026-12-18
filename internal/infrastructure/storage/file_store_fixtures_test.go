@@ -68,9 +68,7 @@ func TestFileStore_Save_Overwrite(t *testing.T) {
 	assert.Equal(t, "новое тело", loaded.Content)
 	assert.Equal(t, domain.Review, loaded.Status)
 
-	entries, err := os.ReadDir(store.Dir())
-	require.NoError(t, err)
-	assert.Len(t, entries, 1, "перезапись не плодит файлы")
+	assert.Len(t, mdFiles(t, store.Dir()), 1, "перезапись не плодит файлы")
 }
 
 func TestFileStore_Save_CreatesNestedDirectories(t *testing.T) {
@@ -185,10 +183,9 @@ func TestFileStore_Save_PathTraversal(t *testing.T) {
 
 	require.NoError(t, store.Save(testutil.NewArtifact(testutil.WithID("../../evil"))))
 
-	entries, err := os.ReadDir(dir)
-	require.NoError(t, err)
-	require.Len(t, entries, 1)
-	assert.Equal(t, "______evil.md", entries[0].Name())
+	files := mdFiles(t, dir)
+	require.Len(t, files, 1)
+	assert.Equal(t, "______evil.md", files[0])
 	assert.NoFileExists(t, filepath.Join(parent, "evil.md"))
 }
 
@@ -547,4 +544,18 @@ func TestFileStore_ListByStage(t *testing.T) {
 			assert.Equal(t, id, list[0].ID)
 		}
 	})
+}
+
+// mdFiles возвращает имена *.md в каталоге (служебные *.md.lock игнорируются).
+func mdFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".md") {
+			out = append(out, e.Name())
+		}
+	}
+	return out
 }

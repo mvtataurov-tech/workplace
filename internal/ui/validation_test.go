@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -67,7 +68,8 @@ func TestRenderValidationBlockFailed(t *testing.T) {
 	assert.Contains(t, out, "В схеме БД нет индекса users.email", "feedback крупным шрифтом")
 	assert.Contains(t, out, "[1] Исправить схему БД")
 	assert.Contains(t, out, "[2] Добавить индексы")
-	assert.NotContains(t, out, "❯", "без выбора курсора нет")
+	assert.Equal(t, 1, strings.Count(out, "❯"), "курсор ровно на одной (первой по умолчанию) кнопке")
+	assert.Contains(t, out, "❯ [1] Исправить схему БД")
 }
 
 // TestRenderValidationBlockPassed — пройденный вердикт: статус успеха,
