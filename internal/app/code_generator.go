@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -187,7 +188,9 @@ func (g *CodeGenerator) GenerateCode(storyID string) error {
 
 	// 7. Git-коммит сгенерированного кода.
 	message := fmt.Sprintf("feat(%s): generated code", storyID)
-	if err := g.git.Commit(message, paths); err != nil {
+	// Повторная генерация с тем же результатом (например, из кэша LLM) даёт
+	// «нечего коммитить» — файлы уже зафиксированы, это не ошибка.
+	if err := g.git.Commit(message, paths); err != nil && !errors.Is(err, domain.ErrNothingToCommit) {
 		return fmt.Errorf("app: git commit %q: %w", message, err)
 	}
 	return nil

@@ -333,6 +333,6 @@ make test-cover-modules    # пороги: core-модули 80%, file_store 90%
 make test-ci               # gofmt + vet + race + покрытие + пороги (как в CI)
 ```
 
-Моки (`internal/app/mocks`, testify), фабрики артефактов (`internal/testutil`) и фикстуры (`internal/testdata`) описаны в [doc/testing.md](doc/testing.md).
+Моки (`internal/app/mocks`, testify), фабрики артефактов (`internal/testutil`) и фикстуры (`internal/testdata`) описаны в [doc/testing.md](doc/testing.md). Интеграционные тесты (настоящие git и shell, LLM через `httptest`): `make test-integration`.
 
 Интеграционные тесты LLM требуют `OPENAI_API_KEY` (иначе skip); git-тесты — установленного git; shell-тесты используют `/bin/sh`; остальные работают на моках и `httptest`. Сквозной сценарий `TestFullWorkflow` покрывает весь путь: этапы → код → сборка → CI. Покрытие `internal/...` — около 87%; Stage Manager, Context Builder и Code Generator — выше 95%, file_store — выше 95%.

@@ -4,6 +4,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -199,7 +200,9 @@ func (m *StageManager) approveStage(stage domain.Stage) error {
 
 	// 2. Git-коммит «Approve <stage>» с файлами артефактов.
 	message := fmt.Sprintf("Approve %s", stage)
-	if err := m.git.Commit(message, files); err != nil {
+	// «Нечего коммитить» — не сбой: этап без артефактов или с уже
+	// зафиксированными файлами утверждается без нового коммита.
+	if err := m.git.Commit(message, files); err != nil && !errors.Is(err, domain.ErrNothingToCommit) {
 		return fmt.Errorf("app: git commit %q: %w", message, err)
 	}
 

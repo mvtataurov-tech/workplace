@@ -25,6 +25,10 @@ jobs:
       - name: Run checks
         run: make test-ci
 
+      # Интеграционные тесты (build tag integration): настоящие git и shell.
+      - name: Run integration tests
+        run: make test-integration
+
       - name: Upload coverage report
         if: always()
         uses: actions/upload-artifact@v4
