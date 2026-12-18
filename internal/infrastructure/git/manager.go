@@ -259,7 +259,7 @@ func classifyError(op string, err error, diagnostic string) error {
 }
 
 // PullRequestState возвращает состояние pull request ветки через gh:
-// «OPEN», «MERGED», «CLOSED». Если PR для ветки ещё нет — пустая
+// «OPEN», «MERGED» или «CLOSED». Если PR для ветки ещё нет — пустая
 // строка без ошибки. Нужен таск-трекеру для синхронизации статусов.
 func (g *GitManager) PullRequestState(branch string) (string, error) {
 	if strings.TrimSpace(branch) == "" {
