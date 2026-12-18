@@ -6,8 +6,30 @@ import "context"
 
 // Message — сообщение чата.
 type Message struct {
-	Role    string `json:"role"`    // роль: system, user или assistant
+	Role    string `json:"role"`    // роль: system, user, assistant или tool
 	Content string `json:"content"` // текст сообщения
+
+	// ToolCallID — для сообщений role "tool": ID вызова инструмента,
+	// результат которого несёт сообщение (Function Calling).
+	ToolCallID string `json:"tool_call_id,omitempty"`
+
+	// ToolCalls — для сообщений role "assistant": вызовы инструментов,
+	// запрошенные моделью вместо (или вместе с) текстовым ответом.
+	ToolCalls []ToolCall `json:"tool_calls,omitempty"`
+}
+
+// Tool — описание инструмента Function Calling для LLM.
+type Tool struct {
+	Name        string                 `json:"name"`
+	Description string                 `json:"description"`
+	Parameters  map[string]interface{} `json:"parameters"` // JSON Schema параметров
+}
+
+// ToolCall — вызов инструмента, запрошенный моделью.
+type ToolCall struct {
+	ID        string                 `json:"id"`
+	Name      string                 `json:"name"`
+	Arguments map[string]interface{} `json:"arguments"`
 }
 
 // ChatOptions — опции запроса к LLM.
@@ -30,6 +52,10 @@ type ChatOptions struct {
 	// нужен для «повторить», когда пользователь хочет другой ответ.
 	NoCache bool
 
+	// Tools — инструменты Function Calling для запроса. Заполняется
+	// ChatWithTools; учитывается при построении запроса.
+	Tools []Tool
+
 	// OnEvent получает уведомления о повторах, ожидании лимита, обрезке
 	// контекста и смене модели (вызывается из горутины запроса).
 	OnEvent func(Event)
@@ -50,6 +76,11 @@ type Response struct {
 	FinishReason     string // причина завершения (stop, length и т.п.)
 	Cached           bool   // ответ взят из кэша (токены не тратились)
 	Reasoning        string // рассуждения модели (не входят в Content и в кэш)
+
+	// ToolCalls — вызовы инструментов, запрошенные моделью (ChatWithTools).
+	// Пусто — обычный текстовый ответ; результаты инструментов передаются
+	// обратно сообщениями role "tool" до получения финального ответа.
+	ToolCalls []ToolCall
 }
 
 // StreamChunk — фрагмент потокового ответа.
@@ -82,4 +113,11 @@ type LLMProvider interface {
 	// запрос и закрывает соединение; после отмены завершающий чанк может
 	// не прийти — закрытый канал означает конец потока.
 	Stream(ctx context.Context, messages []Message, opts ChatOptions) (<-chan StreamChunk, error)
+
+	// ChatWithTools отправляет диалог с набором инструментов Function
+	// Calling (Qwen 2.5 и другие OpenAI-совместимые модели). Модель может
+	// вернуть вызовы инструментов (Response.ToolCalls) вместо текстового
+	// ответа; результаты выполняются приложением и передаются обратно
+	// сообщениями role "tool" до получения финального ответа.
+	ChatWithTools(ctx context.Context, messages []Message, tools []Tool, opts ChatOptions) (*Response, error)
 }
