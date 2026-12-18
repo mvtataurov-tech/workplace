@@ -33,7 +33,12 @@ func main() {
 
 	// Кэш ответов, журнал ошибок и настройки llm: из .workplace/config.yaml.
 	project, warns := llm.OpenDefaultProject()
-	defer project.Close()
+	// OpenDefaultProject при фатальной ошибке инициализации может вернуть
+	// nil Project — defer без проверки привёл бы к панике (nil pointer
+	// dereference) при выходе из main.
+	if project != nil {
+		defer project.Close()
+	}
 	client, cfgErr := project.NewClient(cfg)
 	if cfgErr != nil {
 		warns = append(warns, cfgErr)
