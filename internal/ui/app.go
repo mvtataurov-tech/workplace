@@ -55,6 +55,7 @@ type App struct {
 	ciGenerator  *workapp.CICDGenerator // генератор GitHub Actions workflow
 	tasks        *TaskTracker           // дерево задач Epic → Feature → Story
 	taskService  *workapp.TaskService   // бизнес-логика таск-трекера
+	gateway      gatewayClient          // MCP-шлюз (nil — не настроен)
 
 	keymap    Keymap     // горячие клавиши (настраиваются через конфиг)
 	help      *HelpPanel // модальная справка
@@ -190,6 +191,10 @@ func NewAppWithConfig(client llm.LLMProvider, cfg Config) *App {
 		if tools, ok := mcpReg.Tools(); ok {
 			a.stageManager.SetApprovalHook(workapp.NewStoryExporter(fileStore, tools, mcpLog).OnApproved)
 		}
+	}
+
+	if gw, ok := mcpReg.Gateway(); ok {
+		a.SetGateway(gw)
 	}
 
 	// Кэш ответов LLM зависит от артефактов: изменились — запись устарела.
@@ -384,6 +389,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case branchTickMsg:
 		return a, tea.Batch(a.refreshBranchCmd(), branchTick())
 
+	case gatewayMsg:
+		a.handleGateway(msg)
+		return a, nil
+
 	case taskSyncMsg:
 		a.handleTaskSync(msg)
 		return a, a.refreshBranchCmd()
@@ -500,6 +509,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 			// Команды со слэшем: /approve, /build, /deploy, /theme, /clear, /help.
 			if handled, cmd := a.runSlashCommand(input); handled {
+				a.chat.ClearInput()
+				return a, cmd
+			}
+
+			if handled, cmd := a.runGatewayCommand(input); handled {
 				a.chat.ClearInput()
 				return a, cmd
 			}
