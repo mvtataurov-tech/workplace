@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -174,6 +175,74 @@ func (c *LLMClient) Chat(ctx context.Context, messages []Message, opts ChatOptio
 		})
 	}
 	return out, nil
+}
+
+// ChatWithTools отправляет диалог с инструментами Function Calling. Модель
+// может вернуть вызовы инструментов (Response.ToolCalls) вместо текстового
+// ответа; результаты выполняются приложением и передаются обратно новыми
+// сообщениями role "tool" до получения финального ответа (цикл ведёт
+// вызывающая сторона, например QwenValidator).
+//
+// Кэш здесь не используется: ключ кэша не учитывает список инструментов,
+// а диалоги с инструментами короткоживущие (цикл валидатора на один прогон).
+func (c *LLMClient) ChatWithTools(ctx context.Context, messages []Message, tools []Tool, opts ChatOptions) (*Response, error) {
+	opts.Tools = tools // buildRequest кладёт инструменты в запрос
+
+	resp, run, err := runWithRetry(ctx, c, "chat_tools", messages, opts,
+		func(ctx context.Context, req openai.ChatCompletionRequest) (openai.ChatCompletionResponse, error) {
+			return c.client.CreateChatCompletion(ctx, req)
+		})
+	if err != nil {
+		return nil, err
+	}
+	if len(resp.Choices) == 0 {
+		return nil, fmt.Errorf("chat_tools: API вернул пустой список choices")
+	}
+
+	choice := resp.Choices[0]
+	content, inline := SplitReasoning(choice.Message.Content)
+	reasoning := choice.Message.ReasoningContent
+	if reasoning == "" {
+		reasoning = inline
+	}
+
+	out := &Response{
+		Content:          content,
+		Reasoning:        reasoning,
+		Model:            resp.Model,
+		PromptTokens:     resp.Usage.PromptTokens,
+		CompletionTokens: resp.Usage.CompletionTokens,
+		FinishReason:     string(choice.FinishReason),
+		ToolCalls:        parseToolCalls(choice.Message.ToolCalls),
+	}
+	if out.Model == "" {
+		out.Model = run.Model
+	}
+
+	// Пустой текст допустим, когда модель вызывает инструменты (раунд
+	// tool_calls без пояснений) — ошибка только для оборванного length.
+	if strings.TrimSpace(out.Content) == "" && len(out.ToolCalls) == 0 && out.FinishReason == "length" {
+		return nil, limitExhaustedError(reasoning != "")
+	}
+	return out, nil
+}
+
+// parseToolCalls преобразует вызовы go-openai в ToolCall: аргументы —
+// JSON-строка wire-формата → map. Битый JSON аргументов даёт пустую карту
+// (инструмент сообщит о недостающих аргументах).
+func parseToolCalls(calls []openai.ToolCall) []ToolCall {
+	if len(calls) == 0 {
+		return nil
+	}
+	out := make([]ToolCall, 0, len(calls))
+	for _, tc := range calls {
+		call := ToolCall{ID: tc.ID, Name: tc.Function.Name, Arguments: map[string]interface{}{}}
+		if tc.Function.Arguments != "" {
+			_ = json.Unmarshal([]byte(tc.Function.Arguments), &call.Arguments)
+		}
+		out = append(out, call)
+	}
+	return out
 }
 
 // terminalGrace — сколько ждать потребителя с завершающим чанком после
@@ -533,7 +602,8 @@ func truncationBudget(info errInfo, msgs []Message, maxTokens int) int {
 	return EstimateMessagesTokens(msgs) / 2
 }
 
-// buildRequest — общий конструктор запроса для Chat и Stream.
+// buildRequest — общий конструктор запроса для Chat, Stream и ChatWithTools:
+// сообщения (включая tool-роли и вызовы инструментов) + список инструментов.
 func (c *LLMClient) buildRequest(messages []Message, opts ChatOptions) openai.ChatCompletionRequest {
 	msgs := make([]openai.ChatCompletionMessage, 0, len(messages)+1)
 
@@ -550,10 +620,29 @@ func (c *LLMClient) buildRequest(messages []Message, opts ChatOptions) openai.Ch
 	}
 
 	for _, m := range messages {
-		msgs = append(msgs, openai.ChatCompletionMessage{
+		om := openai.ChatCompletionMessage{
 			Role:    toOpenAIRole(m.Role),
 			Content: m.Content,
-		})
+		}
+		// Поля Function Calling: результат инструмента и вызовы ассистента.
+		if m.ToolCallID != "" {
+			om.ToolCallID = m.ToolCallID
+		}
+		for _, tc := range m.ToolCalls {
+			args, err := json.Marshal(tc.Arguments)
+			if err != nil || len(args) == 0 {
+				args = []byte("{}") // wire-формат требует строку JSON
+			}
+			om.ToolCalls = append(om.ToolCalls, openai.ToolCall{
+				ID:   tc.ID,
+				Type: openai.ToolTypeFunction,
+				Function: openai.FunctionCall{
+					Name:      tc.Name,
+					Arguments: string(args), // аргументы — JSON-строка
+				},
+			})
+		}
+		msgs = append(msgs, om)
 	}
 
 	// Модель из опций имеет приоритет над конфигурацией.
@@ -565,6 +654,25 @@ func (c *LLMClient) buildRequest(messages []Message, opts ChatOptions) openai.Ch
 	req := openai.ChatCompletionRequest{
 		Model:    model,
 		Messages: msgs,
+	}
+
+	// Инструменты Function Calling (ChatWithTools).
+	if len(opts.Tools) > 0 {
+		req.Tools = make([]openai.Tool, 0, len(opts.Tools))
+		for _, t := range opts.Tools {
+			params, err := json.Marshal(t.Parameters)
+			if err != nil || string(params) == "null" {
+				params = []byte(`{"type":"object"}`) // схема по умолчанию: любой объект
+			}
+			req.Tools = append(req.Tools, openai.Tool{
+				Type: openai.ToolTypeFunction,
+				Function: &openai.FunctionDefinition{
+					Name:        t.Name,
+					Description: t.Description,
+					Parameters:  params,
+				},
+			})
+		}
 	}
 
 	switch {
@@ -598,6 +706,8 @@ func toOpenAIRole(role string) string {
 		return openai.ChatMessageRoleSystem
 	case "assistant":
 		return openai.ChatMessageRoleAssistant
+	case "tool":
+		return openai.ChatMessageRoleTool
 	default:
 		return openai.ChatMessageRoleUser
 	}
