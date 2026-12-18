@@ -38,6 +38,14 @@ func (m *MockLLMProvider) Stream(ctx context.Context, messages []llm.Message, op
 	return ch, args.Error(1)
 }
 
+// ChatWithTools имитирует запрос с Function Calling: заранее заданный ответ
+// (возможно с ToolCalls) или ошибку.
+func (m *MockLLMProvider) ChatWithTools(ctx context.Context, messages []llm.Message, tools []llm.Tool, opts llm.ChatOptions) (*llm.Response, error) {
+	args := m.Called(ctx, messages, tools, opts)
+	resp, _ := args.Get(0).(*llm.Response)
+	return resp, args.Error(1)
+}
+
 // MockGitProvider — мок git.GitProvider.
 type MockGitProvider struct{ mock.Mock }
 
