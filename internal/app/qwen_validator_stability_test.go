@@ -78,11 +78,11 @@ func TestExtractJSON_BraceInsideString(t *testing.T) {
 	assert.Equal(t, `{"feedback": "закрой } раньше"}`, extractJSON(raw))
 }
 
-// TestExtractJSON_EscapedQuote — escape-последовательность внутри строки
-// не сбивает подсчёт состояния строк.
+// TestExtractJSON_EscapedQuote — escape-последовательность \" внутри строки
+// не закрывает строку и не сбивает подсчёт состояния строк.
 func TestExtractJSON_EscapedQuote(t *testing.T) {
-	raw := `преамбула {"feedback": 'цитата \" внутри'} хвост`
-	assert.Equal(t, `{"feedback": 'цитата \" внутри'}`, extractJSON(raw))
+	raw := `преамбула {"feedback": "цитата \" внутри"} хвост`
+	assert.Equal(t, `{"feedback": "цитата \" внутри"}`, extractJSON(raw))
 }
 
 // TestExtractJSON_UnbalancedAndNoObject — незакрытая скобка: best effort
@@ -98,8 +98,8 @@ func TestExtractJSON_MarkdownFence(t *testing.T) {
 	assert.Equal(t, passedJSON, extractJSON(raw))
 }
 
-// TestParseValidationResult_NestedInText — сквозная проверка: вложенный
-// объект в ответе модели с текстом до и после разбирается в вердикт.
+// TestParseValidationResult_NestedInText — сквозная проверка: объект с текстом
+// до и после разбирается в вердикт через parseValidationResult.
 func TestParseValidationResult_NestedInText(t *testing.T) {
 	raw := "Анализирую... {\"stage_passed\": false, \"validation_score\": 40," +
 		` "feedback_for_user": "Мало критериев.", "suggested_actions": [],` +
