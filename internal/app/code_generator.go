@@ -292,7 +292,7 @@ func toGeneratedFile(lines []string, index int, lang domain.Language) (f Generat
 var commentPrefixes = []string{"//", "#", "/*", "<!--", "--"}
 
 // extractFilenameDirective ищет в строке директиву «// filename: X»
-// (также «# filename: X», «/* filename: X */»).
+// (также «# filename: X», «/* filename: X */»). 
 func extractFilenameDirective(line string) (string, bool) {
 	rest := strings.TrimSpace(line)
 	matched := false
@@ -312,14 +312,62 @@ func extractFilenameDirective(line string) (string, bool) {
 	return name, name != ""
 }
 
+// ErrPathTraversal — имя файла из ответа LLM (или его symlink) вышло
+// за пределы целевой директории. Sentinel для errors.Is: TUI и вызывающий
+// код могут отличить атаку на пути от прочих ошибок записи.
+var ErrPathTraversal = errors.New("app: path traversal: путь выходит за пределы директории")
+
 // safeJoin объединяет директорию и имя файла, защищая от path traversal
-// в именах файлов, присланных LLM (абсолютные пути и «..» запрещены).
+// в именах файлов, присланных LLM. Два уровня защиты:
+//
+//  1. Лексический: абсолютные пути и «..» запрещены (filepath.Clean + Join).
+//  2. Symlink-уровень: ближайший существующий предок результата резолвится
+//     через filepath.EvalSymlinks, и вычисленный путь проверяется на
+//     containment в dir — файл или подкаталог, оказавшийся symlink'ом на
+//     цель ВНЕ dir (созданный злоумышленником/промптом до генерации),
+//     отклоняется с ErrPathTraversal. Сам файл может ещё не существовать,
+//     поэтому проверяется ближайший существующий предок.
 func safeJoin(dir, filename string) (string, error) {
 	clean := filepath.Clean(strings.TrimSpace(filename))
 
 	if clean == "" || clean == "." || filepath.IsAbs(clean) ||
 		clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("app: небезопасное имя файла %q", filename)
+		return "", fmt.Errorf("app: небезопасное имя файла %q: %w", filename, ErrPathTraversal)
 	}
-	return filepath.Join(dir, clean), nil
+
+	joined := filepath.Join(dir, clean)
+
+	// Базовая директория с разрешёнными symlink'ами (если dir ещё не
+	// существует на диске — абсолютный путь без резолва).
+	base, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		if abs, aerr := filepath.Abs(dir); aerr == nil {
+			base = abs
+		} else {
+			base = filepath.Clean(dir)
+		}
+	}
+
+	// Поднимаемся от результата к ближайшему существующему предку: сам файл
+	// может ещё не существовать, но промежуточная директория уже может быть
+	// symlink'ом. Resolved предка обязан лежать внутри base.
+	target := joined
+	for {
+		resolved, rerr := filepath.EvalSymlinks(target)
+		if rerr == nil {
+			rel, relErr := filepath.Rel(base, resolved)
+			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return "", fmt.Errorf("app: файл %q выходит за пределы %q (symlink): %w",
+					filename, dir, ErrPathTraversal)
+			}
+			break
+		}
+		parent := filepath.Dir(target)
+		if parent == target {
+			break // дошли до корня — лексическая проверка выше уже сделана
+		}
+		target = parent
+	}
+
+	return joined, nil
 }

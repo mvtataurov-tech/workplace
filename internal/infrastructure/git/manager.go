@@ -109,7 +109,16 @@ func (g *GitManager) Commit(message string, files []string) error {
 		return ErrNothingToCommit
 	}
 
-	_, err := g.run("commit", "-m", message)
+	// --no-verify: пропускаем pre-commit/post-commit хуки.
+	//
+	// Безопасность: автоматические коммиты создаёт ИИ (CodeGenerator,
+	// StageManager) от лица репозитория. Хуки — это исполняемый код из
+	// .git/hooks, который мог быть положен или изменён кем угодно с правом
+	// записи в репозиторий (клонированный чужой проект, скомпрометированный
+	// remote). Запускать его при каждой автогенерации — поверхность атаки
+	// для выполнения непроверенного кода без ведома пользователя.
+	// Хуки по-прежнему выполняются, когда человек коммитит вручную.
+	_, err := g.run("commit", "--no-verify", "-m", message)
 	return err
 }
 
@@ -250,7 +259,7 @@ func classifyError(op string, err error, diagnostic string) error {
 }
 
 // PullRequestState возвращает состояние pull request ветки через gh:
-// «OPEN», «MERGED» или «CLOSED». Если PR для ветки ещё нет — пустая
+// «OPEN», «MERGED», «CLOSED». Если PR для ветки ещё нет — пустая
 // строка без ошибки. Нужен таск-трекеру для синхронизации статусов.
 func (g *GitManager) PullRequestState(branch string) (string, error) {
 	if strings.TrimSpace(branch) == "" {
