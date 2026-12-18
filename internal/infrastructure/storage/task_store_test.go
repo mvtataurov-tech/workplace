@@ -90,3 +90,13 @@ func TestTaskStoreDoesNotAffectArtifactStore(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, list)
 }
+
+func TestTaskStoreExternalLink(t *testing.T) {
+	s := NewTaskStore(t.TempDir())
+	require.NoError(t, s.SaveStory(&domain.Story{ID: "s", ParentID: "a", Title: "S",
+		ExternalID: "WP-5", ExternalURL: "https://x.atlassian.net/browse/WP-5"}))
+	st, err := s.LoadStory("s")
+	require.NoError(t, err)
+	assert.Equal(t, "WP-5", st.ExternalID)
+	assert.Equal(t, "https://x.atlassian.net/browse/WP-5", st.ExternalURL)
+}

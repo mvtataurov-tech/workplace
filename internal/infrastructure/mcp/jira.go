@@ -20,6 +20,7 @@ type Jira struct {
 	site       string // корень сайта для ссылок: https://company.atlassian.net
 	projectKey string
 	issueType  string
+	statusMap  map[string]string // статус трекера → статус Jira
 }
 
 var _ MCPClient = (*Jira)(nil)
@@ -42,9 +43,15 @@ func NewJira(cfg JiraConfig, retry *llm.RetryConfig) (*Jira, error) {
 	if it == "" {
 		it = "Task"
 	}
+	statuses := map[string]string{"draft": "To Do", "in_progress": "In Progress", "done": "Done"}
+	for k, v := range cfg.StatusMap {
+		if v = strings.TrimSpace(v); v != "" {
+			statuses[strings.ToLower(strings.TrimSpace(k))] = v
+		}
+	}
 	return &Jira{
 		c: newHTTPClient("jira", r, retry), site: site,
-		projectKey: strings.TrimSpace(cfg.ProjectKey), issueType: it,
+		projectKey: strings.TrimSpace(cfg.ProjectKey), issueType: it, statusMap: statuses,
 	}, nil
 }
 
@@ -99,10 +106,31 @@ func (j *Jira) CreateTask(ctx context.Context, task domain.ExternalTask) (*domai
 	return &out, nil
 }
 
+// PushStatus переводит задачу в статус, соответствующий статусу трекера
+// (draft, in_progress, done) по таблице status_map. Статус трекера —
+// источник истины: состояние Jira перезаписывается.
+func (j *Jira) PushStatus(ctx context.Context, taskID, trackerStatus string) error {
+	target, ok := j.statusMap[strings.ToLower(strings.TrimSpace(trackerStatus))]
+	if !ok {
+		return fmt.Errorf("mcp: jira: нет соответствия для статуса %q (status_map)", trackerStatus)
+	}
+	return j.UpdateTaskStatus(ctx, taskID, target)
+}
+
 // UpdateTaskStatus переводит задачу через Transition API: ищет переход,
 // имя которого или целевого статуса совпадает с newStatus (без учёта регистра).
 func (j *Jira) UpdateTaskStatus(ctx context.Context, taskID, newStatus string) error {
 	key := url.PathEscape(strings.TrimSpace(taskID))
+
+	// Задача уже в нужном статусе: перехода из него в него нет, это не ошибка.
+	var cur jiraIssue
+	if err := j.c.do(ctx, http.MethodGet, "/issue/"+key+"?fields=status", nil, &cur); err != nil {
+		return err
+	}
+	if strings.EqualFold(cur.Fields.Status.Name, newStatus) {
+		return nil
+	}
+
 	var list struct {
 		Transitions []struct {
 			ID   string `json:"id"`

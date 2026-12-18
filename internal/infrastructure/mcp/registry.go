@@ -74,6 +74,16 @@ func (r *Registry) Tools() (ToolProvider, bool) {
 	return c, ok
 }
 
+// Jira возвращает клиент Jira, если он настроен.
+func (r *Registry) Jira() (*Jira, bool) {
+	c, ok := r.Client(domain.SystemJira)
+	if !ok {
+		return nil, false
+	}
+	j, ok := c.(*Jira)
+	return j, ok
+}
+
 // FetchExternal читает документ, на который ссылается артефакт.
 func (r *Registry) FetchExternal(ctx context.Context, ref domain.ExternalRef) (*domain.ExternalDocument, error) {
 	c, ok := r.Client(ref.System)

@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,6 +14,7 @@ import (
 
 // mockTaskStore — in-memory хранилище задач.
 type mockTaskStore struct {
+	mu       sync.Mutex
 	features map[string]*domain.Feature
 	stories  map[string]*domain.Story
 }
@@ -22,16 +24,22 @@ func newMockTaskStore() *mockTaskStore {
 }
 
 func (m *mockTaskStore) SaveFeature(f *domain.Feature) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	c := *f
 	m.features[f.ID] = &c
 	return nil
 }
 func (m *mockTaskStore) SaveStory(s *domain.Story) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	c := *s
 	m.stories[s.ID] = &c
 	return nil
 }
 func (m *mockTaskStore) LoadFeature(id string) (*domain.Feature, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if f, ok := m.features[id]; ok {
 		c := *f
 		return &c, nil
@@ -39,6 +47,8 @@ func (m *mockTaskStore) LoadFeature(id string) (*domain.Feature, error) {
 	return nil, errors.New("not found: " + id)
 }
 func (m *mockTaskStore) LoadStory(id string) (*domain.Story, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if s, ok := m.stories[id]; ok {
 		c := *s
 		return &c, nil
@@ -46,6 +56,8 @@ func (m *mockTaskStore) LoadStory(id string) (*domain.Story, error) {
 	return nil, errors.New("not found: " + id)
 }
 func (m *mockTaskStore) ListFeatures() ([]*domain.Feature, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var out []*domain.Feature
 	for _, f := range m.features {
 		c := *f
@@ -54,6 +66,8 @@ func (m *mockTaskStore) ListFeatures() ([]*domain.Feature, error) {
 	return out, nil
 }
 func (m *mockTaskStore) ListStories() ([]*domain.Story, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var out []*domain.Story
 	for _, s := range m.stories {
 		c := *s

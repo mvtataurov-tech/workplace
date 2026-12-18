@@ -74,6 +74,11 @@ mcp:
     token_env: "JIRA_TOKEN"     # export JIRA_TOKEN=<API-токен>
     project_key: "WP"
     issue_type: "Task"          # необязательно
+    # Статусы трекера (источник истины) → статусы Jira; необязательно
+    status_map:
+      draft: "To Do"
+      in_progress: "In Progress"
+      done: "Done"
   confluence:
     enabled: false
     url: "https://company.atlassian.net/wiki/rest/api"

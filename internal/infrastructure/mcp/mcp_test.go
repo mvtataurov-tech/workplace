@@ -105,6 +105,10 @@ func TestJiraCreateTaskErrors(t *testing.T) {
 func TestJiraUpdateTaskStatus(t *testing.T) {
 	var posted map[string]map[string]string
 	j, _ := newJira(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/rest/api/3/issue/WP-42" {
+			writeJSON(w, 200, `{"key":"WP-42","fields":{"status":{"name":"To Do"}}}`)
+			return
+		}
 		assert.Equal(t, "/rest/api/3/issue/WP-42/transitions", r.URL.Path)
 		if r.Method == http.MethodGet {
 			writeJSON(w, 200, `{"transitions":[{"id":"11","name":"Start","to":{"name":"In Progress"}},{"id":"31","name":"Finish","to":{"name":"Done"}}]}`)
@@ -489,4 +493,61 @@ func TestHTMLToMarkdown(t *testing.T) {
 			assert.Equal(t, tc.want, HTMLToMarkdown(tc.in))
 		})
 	}
+}
+
+func TestJiraUpdateTaskStatusIsIdempotent(t *testing.T) {
+	var posts int32
+	j, _ := newJira(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			atomic.AddInt32(&posts, 1)
+		}
+		writeJSON(w, 200, `{"key":"WP-1","fields":{"status":{"name":"Done"}},"transitions":[]}`)
+	})
+	require.NoError(t, j.UpdateTaskStatus(context.Background(), "WP-1", "done"))
+	assert.Zero(t, atomic.LoadInt32(&posts), "уже в нужном статусе — переход не выполняется")
+}
+
+func TestJiraPushStatusUsesStatusMap(t *testing.T) {
+	var posted map[string]map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/transitions"):
+			writeJSON(w, 200, `{"transitions":[{"id":"5","name":"Закрыть","to":{"name":"Готово"}}]}`)
+		case r.Method == http.MethodGet:
+			writeJSON(w, 200, `{"key":"WP-1","fields":{"status":{"name":"В работе"}}}`)
+		default:
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&posted))
+			w.WriteHeader(204)
+		}
+	}))
+	defer srv.Close()
+	j, err := NewJira(JiraConfig{ServiceConfig: svc(srv.URL + "/rest/api/3"), ProjectKey: "WP",
+		StatusMap: map[string]string{"DONE": "Готово", "in_progress": "В работе"}}, fastRetry(1))
+	require.NoError(t, err)
+
+	require.NoError(t, j.PushStatus(context.Background(), "WP-1", "done"))
+	assert.Equal(t, "5", posted["transition"]["id"])
+	require.NoError(t, j.PushStatus(context.Background(), "WP-1", "in_progress"), "уже в этом статусе")
+	assert.Error(t, j.PushStatus(context.Background(), "WP-1", "weird"))
+}
+
+func TestFileLoggerAppendsLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "logs", "mcp.log")
+	logf := FileLogger(path)
+	logf("первая")
+	logf("вторая")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	require.Len(t, lines, 2)
+	assert.True(t, strings.HasSuffix(lines[1], " вторая"))
+}
+
+func TestRegistryJira(t *testing.T) {
+	j, _ := newJira(t, func(w http.ResponseWriter, r *http.Request) {})
+	got, ok := NewRegistry(j).Jira()
+	assert.True(t, ok)
+	assert.Same(t, j, got)
+	_, ok = NewRegistry().Jira()
+	assert.False(t, ok)
 }
