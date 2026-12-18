@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/gofrs/flock"
+
 	"github.com/mvtataurov-tech/workplace/internal/domain"
 )
 
@@ -43,6 +45,14 @@ func (s *FileStore) path(id string) string {
 	return filepath.Join(s.dir, sanitizeID(id)+".md")
 }
 
+// lockPath возвращает путь к sidecar-файлу блокировки артефакта.
+// Отдельный .lock вместо самого .md выбран потому, что flock'и не
+// мешают os.WriteFile (truncate+write) и файл-заглушка не мешает
+// ListByStage (суффикс ".md.lock" отсеивается фильтром по ".md").
+func (s *FileStore) lockPath(id string) string {
+	return s.path(id) + ".lock"
+}
+
 // sanitizeID защищает от path traversal в идентификаторах:
 // разделители путей и точки заменяются на подчёркивания.
 func sanitizeID(id string) string {
@@ -56,6 +66,10 @@ func sanitizeID(id string) string {
 }
 
 // Save сохраняет (или перезаписывает) артефакт в Markdown-файл.
+// Запись сериализуется эксклюзивной блокировкой flock
+// (github.com/gofrs/flock — кроссплатформенно: flock(2) на Unix,
+// LockFileEx на Windows): конкурентные Save одного артефакта не
+// перемешивают запись и не оставляют полузаписанный файл.
 func (s *FileStore) Save(artifact *domain.Artifact) error {
 	if artifact == nil {
 		return fmt.Errorf("storage: сохранение nil-артефакта")
@@ -70,6 +84,17 @@ func (s *FileStore) Save(artifact *domain.Artifact) error {
 	// Создаём папку хранилища при первом сохранении.
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return fmt.Errorf("storage: создание папки %q: %w", s.dir, err)
+	}
+
+	// Эксклюзивная блокировка файла артефакта на время записи.
+	fl := flock.New(s.lockPath(artifact.ID))
+	locked, err := fl.Lock()
+	if err != nil {
+		return fmt.Errorf("storage: блокировка файла %q: %w", s.path(artifact.ID), err)
+	}
+	defer func() { _, _ = fl.Unlock() }()
+	if !locked {
+		return fmt.Errorf("storage: не удалось захватить блокировку файла %q", s.path(artifact.ID))
 	}
 
 	if err := os.WriteFile(s.path(artifact.ID), data, 0o644); err != nil {
@@ -124,7 +149,7 @@ func (s *FileStore) ListByStage(stage domain.Stage) ([]*domain.Artifact, error) 
 
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
-			continue // пропускаем не-Markdown файлы
+			continue // пропускаем не-Markdown файлы (в т.ч. *.md.lock)
 		}
 
 		id := strings.TrimSuffix(entry.Name(), ".md")
