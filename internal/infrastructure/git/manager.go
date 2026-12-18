@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/mvtataurov-tech/workplace/internal/domain"
 )
 
 // Классифицированные ошибки менеджера.
@@ -15,7 +17,7 @@ var (
 	ErrGitNotFound = errors.New("git: исполняемый файл git не найден в PATH")
 
 	// ErrNothingToCommit — в рабочем дереве нечего коммитить.
-	ErrNothingToCommit = errors.New("git: нечего коммитить")
+	ErrNothingToCommit = domain.ErrNothingToCommit
 
 	// ErrGHNotFound — GitHub CLI (gh) не установлен; нужен для pull request'ов.
 	ErrGHNotFound = errors.New("git: GitHub CLI (gh) не найден — нужен для создания pull request")

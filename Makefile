@@ -2,7 +2,7 @@
 GO ?= go
 PKGS := ./internal/...
 
-.PHONY: test test-cover test-race test-cover-modules test-ci fmt vet
+.PHONY: test test-integration test-cover test-race test-cover-modules test-ci fmt vet
 
 # Все юнит-тесты (без реального API; интеграционные LLM-тесты пропускаются без OPENAI_API_KEY).
 test:
@@ -13,6 +13,11 @@ test-race:
 	$(GO) test -race -count=1 $(PKGS)
 
 # Покрытие: coverage.out (профиль), coverage.html (отчёт), итог в консоли.
+# Интеграционные тесты: настоящие git, хранилище и shell, LLM — httptest.
+test-integration:
+	$(GO) vet -tags=integration ./tests/...
+	$(GO) test -race -count=1 -tags=integration -v ./tests/integration/...
+
 test-cover:
 	$(GO) test -count=1 -coverprofile=coverage.out $(PKGS)
 	$(GO) tool cover -func=coverage.out | grep total
