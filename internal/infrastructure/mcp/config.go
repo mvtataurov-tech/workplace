@@ -41,6 +41,11 @@ type JiraConfig struct {
 	ServiceConfig `yaml:",inline"`
 	ProjectKey    string `yaml:"project_key"`
 	IssueType     string `yaml:"issue_type"` // по умолчанию Task
+
+	// StatusMap — соответствие статусов трекера (draft, in_progress, done)
+	// названиям статусов Jira; недостающие берутся по умолчанию
+	// (To Do, In Progress, Done).
+	StatusMap map[string]string `yaml:"status_map"`
 }
 
 // ConfluenceConfig — настройки Confluence.

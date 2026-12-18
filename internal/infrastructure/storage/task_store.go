@@ -24,6 +24,8 @@ const (
 	fieldPriority = "priority"
 	fieldBranch   = "branch"
 	fieldPR       = "pr"
+	fieldExtID    = "external_id"
+	fieldExtURL   = "external_url"
 )
 
 // TaskStore — файловое хранилище фич и историй таск-трекера:
@@ -32,7 +34,7 @@ const (
 //	<dir>/stories/<id>.md
 //
 // Формат — Markdown + YAML front-matter (id, type, title, parent_id,
-// status, priority; у историй ещё branch и pr).
+// status, priority; у историй ещё branch, pr, external_id и external_url).
 type TaskStore struct {
 	dir string
 }
@@ -101,6 +103,12 @@ func (s *TaskStore) SaveStory(st *domain.Story) error {
 	if st.PRNumber > 0 {
 		fields = append(fields, [2]string{fieldPR, strconv.Itoa(st.PRNumber)})
 	}
+	if st.ExternalID != "" {
+		fields = append(fields, [2]string{fieldExtID, st.ExternalID})
+	}
+	if st.ExternalURL != "" {
+		fields = append(fields, [2]string{fieldExtURL, st.ExternalURL})
+	}
 	return writeTask(s.path(StoriesDir, st.ID), marshalTask(fields, st.Content))
 }
 
@@ -138,6 +146,9 @@ func (s *TaskStore) LoadStory(id string) (*domain.Story, error) {
 		Priority: domain.Priority(fields[fieldPriority]),
 		Branch:   fields[fieldBranch],
 		Content:  content,
+
+		ExternalID:  fields[fieldExtID],
+		ExternalURL: fields[fieldExtURL],
 	}
 	if v := fields[fieldPR]; v != "" {
 		n, err := strconv.Atoi(v)
@@ -205,7 +216,14 @@ func writeTask(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("storage: создание папки %q: %w", filepath.Dir(path), err)
 	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	// Через временный файл и переименование: фоновая отправка статуса в Jira
+	// читает историю параллельно с записью и не должна видеть обрезанный файл.
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return fmt.Errorf("storage: запись файла %q: %w", path, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
 		return fmt.Errorf("storage: запись файла %q: %w", path, err)
 	}
 	return nil

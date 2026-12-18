@@ -40,6 +40,7 @@ type TaskService struct {
 	git       taskGit
 	epicID    string
 	epicTitle string
+	onStatus  func(story *domain.Story) // вызывается после сохранения нового статуса истории
 }
 
 // NewTaskService создаёт сервис. git может быть nil — тогда ветки не
@@ -55,6 +56,19 @@ func (s *TaskService) SetEpic(id, title string) {
 	}
 	if title != "" {
 		s.epicTitle = title
+	}
+}
+
+// SetStatusHook задаёт обработчик смены статуса истории (например,
+// отправка статуса в Jira). Вызывается после успешного сохранения — из
+// SetStoryStatus и из SyncStatuses; получает копию истории. Обработчик
+// не должен блокировать вызывающего: тяжёлую работу он выносит в горутину.
+func (s *TaskService) SetStatusHook(h func(story *domain.Story)) { s.onStatus = h }
+
+func (s *TaskService) notifyStatus(st *domain.Story) {
+	if s.onStatus != nil {
+		cp := *st
+		s.onStatus(&cp)
 	}
 }
 
@@ -145,7 +159,11 @@ func (s *TaskService) SetStoryStatus(id string, status domain.TaskStatus) error 
 		return err
 	}
 	st.Status = status
-	return s.store.SaveStory(st)
+	if err := s.store.SaveStory(st); err != nil {
+		return err
+	}
+	s.notifyStatus(st)
+	return nil
 }
 
 // SyncStatuses синхронизирует статусы историй с pull request'ами их
@@ -191,6 +209,7 @@ func (s *TaskService) SyncStatuses() ([]string, error) {
 			errs = append(errs, fmt.Errorf("%s: %w", st.ID, err))
 			continue
 		}
+		s.notifyStatus(st)
 		changed = append(changed, st.ID)
 	}
 	return changed, errors.Join(errs...)

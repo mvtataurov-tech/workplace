@@ -184,9 +184,11 @@ func NewAppWithConfig(client llm.LLMProvider, cfg Config) *App {
 
 	// MCP: если в config.yaml включена Jira, истории создаются в ней при
 	// утверждении этапа Stories. Неверная настройка не мешает запуску.
-	if reg, _ := mcp.LoadRegistry(llm.DefaultProjectConfigPath); reg != nil {
-		if tools, ok := reg.Tools(); ok {
-			a.stageManager.SetApprovalHook(workapp.NewStoryExporter(fileStore, tools, nil).OnApproved)
+	mcpLog := mcp.FileLogger(mcp.DefaultLogPath)
+	mcpReg, _ := mcp.LoadRegistry(llm.DefaultProjectConfigPath)
+	if mcpReg != nil {
+		if tools, ok := mcpReg.Tools(); ok {
+			a.stageManager.SetApprovalHook(workapp.NewStoryExporter(fileStore, tools, mcpLog).OnApproved)
 		}
 	}
 
@@ -204,7 +206,14 @@ func NewAppWithConfig(client llm.LLMProvider, cfg Config) *App {
 	// Таск-трекер: features/ и stories/ в .workplace/, ветки — через git.
 	// Корень дерева — первый эпик из хранилища артефактов.
 	a.tasks = NewTaskTracker()
-	taskSvc := workapp.NewTaskService(storage.NewTaskStore(storage.DefaultDir), gitMgr)
+	taskStore := storage.NewTaskStore(storage.DefaultDir)
+	taskSvc := workapp.NewTaskService(taskStore, gitMgr)
+	// Статус истории в трекере — источник истины: каждая смена уходит в Jira.
+	if mcpReg != nil {
+		if jira, ok := mcpReg.Jira(); ok {
+			taskSvc.SetStatusHook(workapp.NewStatusSync(taskStore, fileStore, jira, mcpLog).OnStatusChanged)
+		}
+	}
 	if epics, err := storage.NewFileStore(storage.DefaultDir).ListByStage(domain.StageEpic); err == nil && len(epics) > 0 {
 		taskSvc.SetEpic(epics[0].ID, epics[0].Title)
 	}

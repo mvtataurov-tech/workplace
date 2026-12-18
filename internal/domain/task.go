@@ -105,6 +105,9 @@ type Story struct {
 	Branch   string     // git-ветка истории (feature/story_login)
 	PRNumber int        // номер pull request (0 — нет)
 	Content  string     // описание в Markdown
+
+	ExternalID  string // ключ задачи во внешней системе (WP-42), пусто — нет связи
+	ExternalURL string // ссылка на задачу во внешней системе
 }
 
 // Validate проверяет обязательные поля Story.
