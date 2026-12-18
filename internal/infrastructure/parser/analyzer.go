@@ -47,10 +47,22 @@ func NormalizeExts(exts []string) []string {
 	return out
 }
 
-// skipDir — каталоги, которые не сканируются при обходе.
+// skipDirs — «мусорные» каталоги, которые не сканируются при обходе:
+// зависимости, артефакты сборки и кэши. Рекурсивный спуск в node_modules
+// или vendor убивает производительность анализа на реальных проектах.
+var skipDirs = map[string]struct{}{
+	"node_modules": {},
+	"vendor":       {},
+	".git":         {},
+	"dist":         {},
+	"build":        {},
+	"__pycache__":  {},
+}
+
+// skipDir решает, пропускать ли каталог при обходе. Помимо явного списка,
+// пропускаются все скрытые каталоги (.git, .workplace и т.п.).
 func skipDir(name string) bool {
-	switch name {
-	case "vendor", "node_modules":
+	if _, ok := skipDirs[name]; ok {
 		return true
 	}
 	return strings.HasPrefix(name, ".") && name != "."
@@ -58,8 +70,9 @@ func skipDir(name string) bool {
 
 // WalkSourceFiles обходит директорию dir и вызывает fn для каждого файла
 // с разрешённым расширением. Служебные каталоги (скрытые, vendor,
-// node_modules) пропускаются. Используется и анализатором, и сервисом
-// кэширования — логика обхода единая.
+// node_modules, dist/build/__pycache__) пропускаются через filepath.SkipDir —
+// рекурсия в них не спускается вовсе. Используется и анализатором, и
+// сервисом кэширования — логика обхода единая.
 func WalkSourceFiles(dir string, extensions []string, fn func(path string) error) error {
 	exts := NormalizeExts(extensions)
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -216,7 +229,7 @@ func typeKind(e ast.Expr) string {
 }
 
 // fieldStrings форматирует список полей в ["ctx context.Context", "id string"]:
-// имена группируются с общим типом («email, password string»).
+// имена группируются с общим типом («email, password string»). 
 func fieldStrings(fl *ast.FieldList) []string {
 	if fl == nil {
 		return nil
@@ -251,7 +264,7 @@ func exprString(n ast.Expr) string {
 
 // RegexAnalyzer — лёгкий анализатор на регулярных выражениях для языков,
 // где полноценный AST-парсер недоступен из стандартной библиотеки Go.
-// Даёт грубое «оглавление» файла (импорты, функции, классы) — достаточное
+// Даёт грубое «оглавление» файла (импорты, функции, классы) — достаточно
 // для карты проекта. Заменяется на настоящий парсер по мере надобности.
 type RegexAnalyzer struct {
 	lang    string // "python" | "javascript"
@@ -289,7 +302,7 @@ func NewJSAnalyzer(warn ...func(format string, args ...any)) *RegexAnalyzer {
 	r.funcs = append(r.funcs,
 		regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(?:default[ \t]+)?(?:async[ \t]+)?function[ \t]+(\w+)[ \t]*\(([^)]*)\)`),
 		// const name = (...) => ...
-		regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?const[ \t]+(\w+)[ \t]*=[ \t]*(?:async[ \t]*)?\([^)]*\)[ \t]*=>`),
+		regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(?:default[ \t]+)?const[ \t]+(\w+)[ \t]*=[ \t]*(?:async[ \t]*)?\([^)]*\)[ \t]*=>`),
 	)
 	r.classes = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(?:default[ \t]+)?class[ \t]+(\w+)`)
 	r.setWarn(warn)

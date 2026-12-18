@@ -21,6 +21,16 @@ var (
 
 	// ErrGHNotFound — GitHub CLI (gh) не установлен; нужен для pull request'ов.
 	ErrGHNotFound = errors.New("git: GitHub CLI (gh) не найден — нужен для создания pull request")
+
+	// ErrNotGitRepo — директория не является рабочим деревом git
+	// (нет .git, bare-репозиторий или мусорный путь). Коммит вслепую
+	// в таком состоянии дал бы непонятную ошибку от самого git.
+	ErrNotGitRepo = errors.New("git: директория не является git-репозиторием (рабочим деревом)")
+
+	// ErrGitMergeConflict — репозиторий находится в состоянии слияния
+	// (git status показывает «MERGING»). TUI должен предупредить
+	// пользователя и разрешить конфликт, а не коммитить маркеры вслепую.
+	ErrGitMergeConflict = errors.New("git: идёт слияние (MERGING) — разрешите конфликт перед коммитом")
 )
 
 // GitManager — реализация GitProvider через git CLI (os/exec).
@@ -87,6 +97,14 @@ func (g *GitManager) Commit(message string, files []string) error {
 		return fmt.Errorf("git: пустое сообщение коммита")
 	}
 
+	// Состояние репозитория до stage/commit: рабочее дерево и отсутствие
+	// незавершённого слияния. Без этой проверки «git diff --cached --quiet»
+	// ведёт себя некорректно в состоянии конфликта (часть отличий уже в
+	// индексе), а коммит мог бы зафиксировать маркеры конфликтов.
+	if err := g.ensureCommittable(); err != nil {
+		return err
+	}
+
 	// Автор коммита должен быть настроен (локально в репозитории).
 	if err := g.ensureIdentity(); err != nil {
 		return err
@@ -111,6 +129,28 @@ func (g *GitManager) Commit(message string, files []string) error {
 
 	_, err := g.run("commit", "-m", message)
 	return err
+}
+
+// ensureCommittable проверяет состояние репозитория перед коммитом:
+//
+//  1. «git rev-parse --is-inside-work-tree» — мы внутри рабочего дерева.
+//     Если команда падает или возвращает не «true» (нет .git, bare-репо,
+//     мусорный путь) — ErrNotGitRepo.
+//  2. MERGE_HEAD существует ⇔ git status показывает «MERGING» — идёт
+//     слияние; возвращаем ErrGitMergeConflict, чтобы TUI предупредил
+//     пользователя вместо коммита вслепую. Проверка по MERGE_HEAD
+//     (rev-parse), а не по тексту «git status», не зависит от локали git.
+func (g *GitManager) ensureCommittable() error {
+	out, err := g.run("rev-parse", "--is-inside-work-tree")
+	if err != nil || strings.TrimSpace(out) != "true" {
+		return fmt.Errorf("%w: %s", ErrNotGitRepo, g.path)
+	}
+
+	// MERGE_HEAD есть только во время слияния (merge/cherry-pick/rebase).
+	if _, err := g.run("rev-parse", "-q", "--verify", "MERGE_HEAD"); err == nil {
+		return fmt.Errorf("%w: репозиторий %s в состоянии MERGING — разрешите конфликт и закоммитьте результат", ErrGitMergeConflict, g.path)
+	}
+	return nil
 }
 
 // GetCurrentBranch возвращает имя текущей ветки.
