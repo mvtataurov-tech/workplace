@@ -4,6 +4,8 @@
 package app
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -29,6 +31,15 @@ type gitCommitter interface {
 	Commit(message string, files []string) error
 }
 
+// validationArtifact — компактное представление артефакта для промпта
+// ИИ-валидатора (без статусов и служебных полей).
+type validationArtifact struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Type    string `json:"type"`
+	Content string `json:"content"`
+}
+
 // StageManager управляет этапами жизненного цикла:
 //
 //	Epic → Requirements → Architecture → Features → Stories → Implementation → Build
@@ -36,6 +47,11 @@ type gitCommitter interface {
 // Статусы этапов: Draft → Review → Approved. Переход на следующий этап
 // возможен только когда текущий Approved; при утверждении этапа его
 // артефакты помечаются Approved в хранилище и фиксируются git-коммитом.
+//
+// Если задан StageValidator (SetStageValidator), утверждение ТЕКУЩЕГО
+// этапа сначала проходит ИИ-валидацию: при StagePassed == false Transition
+// возвращает ValidationFailedError (errors.Is → ErrValidationFailed) до
+// любых побочных эффектов, а TUI показывает FeedbackForUser.
 type StageManager struct {
 	mu           sync.RWMutex // защищает current и statuses (менеджер используют TUI и веб)
 	store        artifactStorer
@@ -44,6 +60,9 @@ type StageManager struct {
 	statuses     map[domain.Stage]domain.Status                         // статусы всех этапов
 	artifactsDir string                                                 // папка артефактов (для git)
 	approvalHook func(stage domain.Stage, artifacts []*domain.Artifact) // см. SetApprovalHook
+
+	validator      StageValidator               // ИИ-валидация перед утверждением; nil — отключена
+	lastValidation *domain.StageValidationResult // вердикт последней успешной валидации (для UI)
 }
 
 // NewStageManager создаёт Stage Manager: все этапы начинаются со статуса Draft,
@@ -73,6 +92,29 @@ func (m *StageManager) SetApprovalHook(h func(stage domain.Stage, artifacts []*d
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.approvalHook = h
+}
+
+// SetStageValidator задаёт ИИ-валидатор этапов. Если задан, утверждение
+// текущего этапа (Transition(stage, Approved)) сначала вызывает
+// ValidateStage:
+//
+//   - StagePassed == false → ValidationFailedError (errors.Is →
+//     ErrValidationFailed); TUI перехватывает ошибку и показывает
+//     FeedbackForUser из вердикта;
+//   - сбой самого валидатора (LLM/парсинг) тоже блокирует утверждение
+//     (fail-closed): этап не остаётся «утверждённым» без подтверждения.
+func (m *StageManager) SetStageValidator(v StageValidator) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.validator = v
+}
+
+// LastValidation возвращает вердикт последней успешной валидации этапа
+// (nil, если валидаций ещё не было). Удобно для отображения в TUI/вебе.
+func (m *StageManager) LastValidation() *domain.StageValidationResult {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.lastValidation
 }
 
 // SetArtifactsDir задаёт папку с артефактами (пути файлов для git-коммита).
@@ -144,8 +186,10 @@ func (m *StageManager) CanTransition(from, to domain.Stage) bool {
 }
 
 // Transition устанавливает статус этапа. Если утверждается (Approved)
-// ТЕКУЩИЙ этап — выполняются побочные эффекты:
+// ТЕКУЩИЙ этап:
 //
+//  0. При заданном StageValidator этап сначала проходит ИИ-валидацию;
+//     не пройден — ValidationFailedError (до любых побочных эффектов).
 //  1. Все артефакты этапа помечаются Approved в ArtifactStore.
 //  2. Делается git-коммит «Approve <stage>» с файлами артефактов.
 //  3. Текущий этап переключается на следующий (последний остаётся).
@@ -158,6 +202,13 @@ func (m *StageManager) Transition(stage domain.Stage, status domain.Status) erro
 	}
 	if !domain.IsValidStatus(status) {
 		return fmt.Errorf("app: неизвестный статус этапа %q", status)
+	}
+
+	// 0. ИИ-валидация перед утверждением текущего этапа. Вызывается до
+	// захвата мьютекса: запрос к LLM долгий, а валидатор не трогает
+	// состояние менеджера.
+	if err := m.validateForApproval(stage, status); err != nil {
+		return err
 	}
 
 	m.mu.Lock()
@@ -174,6 +225,69 @@ func (m *StageManager) Transition(stage domain.Stage, status domain.Status) erro
 		}
 	}
 	return nil
+}
+
+// validateForApproval — ИИ-валидация этапа перед его утверждением.
+// Срабатывает только когда задан валидатор и утверждается ТЕКУЩИЙ этап
+// (именно такой Transition имеет побочные эффекты). Возвращает
+// ValidationFailedError при StagePassed == false; сбой самого валидатора
+// блокирует утверждение (fail-closed).
+func (m *StageManager) validateForApproval(stage domain.Stage, status domain.Status) error {
+	m.mu.RLock()
+	v, current := m.validator, m.current
+	m.mu.RUnlock()
+
+	if v == nil || status != domain.Approved || stage != current {
+		return nil // валидация не нужна
+	}
+
+	stateJSON, requirements, err := m.validationInputs(stage)
+	if err != nil {
+		return err
+	}
+
+	result, err := v.ValidateStage(context.Background(), stage, stateJSON, requirements)
+	if err != nil {
+		return fmt.Errorf("app: ИИ-валидация этапа %q: %w", stage, err)
+	}
+	if result == nil || !result.StagePassed {
+		return &ValidationFailedError{Stage: stage, Result: result}
+	}
+
+	m.mu.Lock()
+	m.lastValidation = result
+	m.mu.Unlock()
+	return nil
+}
+
+// validationInputs собирает входные данные валидатора: компактный JSON
+// артефактов этапа и текст требований проекта (может быть пустым).
+func (m *StageManager) validationInputs(stage domain.Stage) (stateJSON, requirements string, err error) {
+	artifacts, err := m.store.ListByStage(stage)
+	if err != nil {
+		return "", "", fmt.Errorf("app: чтение артефактов этапа %q для валидации: %w", stage, err)
+	}
+
+	items := make([]validationArtifact, 0, len(artifacts))
+	for _, a := range artifacts {
+		items = append(items, validationArtifact{
+			ID:      a.ID,
+			Title:   a.Title,
+			Type:    string(a.Type),
+			Content: a.Content,
+		})
+	}
+	stateJSON, err = json.Marshal(items)
+	if err != nil {
+		return "", "", fmt.Errorf("app: сериализация состояния этапа %q: %w", stage, err)
+	}
+
+	// Требования проекта — для сравнения «требования ↔ состояние этапа».
+	// Ошибка чтения не блокирует валидацию: requirements может быть пустым.
+	if list, lerr := m.store.ListByStage(domain.StageRequirements); lerr == nil && len(list) > 0 {
+		requirements = joinArtifactContents(list)
+	}
+	return string(stateJSON), requirements, nil
 }
 
 // approveStage выполняет побочные эффекты утверждения этапа:
