@@ -229,6 +229,11 @@ func (r *Runner) Stream(ctx context.Context, command, workDir string) (<-chan st
 // StreamEx запускает команду с построчным стримингом вывода и отдельным
 // каналом ошибок завершения. Ошибка в возвращаемом значении (не в канале)
 // означает, что процесс не запустился вовсе.
+//
+// Горутины чтения защищены отмены контекста: при отмене read-энды пайпов
+// закрываются принудительно (потомки команды могут удерживать write-энд),
+// сканеры получают EOF и завершаются — утечки горутин нет; cmd.Wait()
+// вызывается строго после readers.Wait().
 func (r *Runner) StreamEx(ctx context.Context, command, workDir string) (<-chan string, <-chan string, <-chan error, error) {
 	cmd, effCtx, cancel := r.newCmd(ctx, command, workDir)
 
@@ -262,27 +267,20 @@ func (r *Runner) StreamEx(ctx context.Context, command, workDir string) (<-chan 
 	// cmd.Wait() — Wait закрывает пайпы.
 	var readers sync.WaitGroup
 	readers.Add(2)
-	go func() {
-		defer readers.Done()
-		scanLines(stdoutPipe, stdoutCh)
-	}()
-	go func() {
-		defer readers.Done()
-		scanLines(stderrPipe, stderrCh)
-	}()
 
-	// Ожидание завершения — в отдельной горутине: StreamEx возвращает
-	// каналы сразу, иначе стриминг был бы блокирующим.
-	go func() {
-		// Завершение стрима: ждём либо естественного конца читателей, либо
-		// отмены контекста. При отмене exec.CommandContext убивает только сам
-		// shell — потомки (sleep и т.п.) могут удержать write-энд пайпов, и
-		// сканеры зависнут. Тогда принудительно закрываем read-энды: Read
-		// вернёт ошибку, сканеры выйдут — и только после этого закрываем
-		// каналы строк (иначе «send on closed channel»).
+	// scanGuarded читает один пайп и страхует его отмены контекста:
+	// exec.CommandContext убивает только сам shell, а потомки команды (sleep,
+	// демоны) могут удержать write-энд пайпов — тогда Scanner висел бы в Read
+	// вечно (утечка горутин). При effCtx.Done() принудительно закрываем ОБА
+	// read-энда: Read вернёт ошибку, сканер выйдет из Scan; ждём его
+	// завершения, чтобы cmd.Wait() не гонялся с читателями. Повторный Close
+	// безопасен — ошибка игнорируется.
+	scanGuarded := func(pipe io.Reader, out chan<- string) {
+		defer readers.Done()
+
 		finished := make(chan struct{})
 		go func() {
-			readers.Wait()
+			scanLines(pipe, out)
 			close(finished)
 		}()
 
@@ -291,9 +289,16 @@ func (r *Runner) StreamEx(ctx context.Context, command, workDir string) (<-chan 
 		case <-effCtx.Done():
 			_ = stdoutPipe.Close()
 			_ = stderrPipe.Close()
-			<-finished // сканеры гарантированно завершились
+			<-finished // сканер гарантированно завершился
 		}
+	}
+	go scanGuarded(stdoutPipe, stdoutCh)
+	go scanGuarded(stderrPipe, stderrCh)
 
+	// Ожидание завершения — в отдельной горутине: StreamEx возвращает
+	// каналы сразу, иначе стриминг был бы блокирующим.
+	go func() {
+		readers.Wait() // cmd.Wait() — строго после всех читателей
 		close(stdoutCh)
 		close(stderrCh)
 

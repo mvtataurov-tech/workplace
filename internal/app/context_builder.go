@@ -34,6 +34,12 @@ type contextPart struct {
 	title    string
 	content  string
 	priority int
+
+	// tokenCount — кэш оценки длины секции (title + content) в токенах.
+	// truncateParts вычисляет его один раз на входе и далее поддерживает
+	// инкрементально при усечении отдельной секции, что даёт O(N) вместо
+	// пересчёта суммы длин ВСЕХ частей на каждой итерации (O(N²)).
+	tokenCount int
 }
 
 // ContextBuilder собирает промпт (сообщения LLM) из артефактов проекта
@@ -151,20 +157,32 @@ const truncMarker = "\n…(обрезано)"
 
 // truncateParts обрезает секции с наименьшим приоритетом (удваивая длину)
 // до тех пор, пока суммарная оценка токенов не станет ≤ maxTokens.
+//
+// Сложность O(N + усечённая длина): длины частей вычисляются одним проходом
+// при входе и кэшируются в tokenCount; при усечении отдельной секции сумма
+// обновляется инкрементально. Раньше total() пересчитывался на каждой
+// итерации по всем частям — это давало O(N²).
 func truncateParts(parts []contextPart, maxTokens int) []contextPart {
 	if maxTokens <= 0 {
 		return parts
 	}
 
-	total := func() int {
-		sum := 0
-		for _, p := range parts {
-			sum += estimateTokens(p.title) + estimateTokens(p.content)
-		}
-		return sum
+	// Единичная инициализация длин: O(N) вместо пересчёта на каждой итерации.
+	sum := 0
+	for i := range parts {
+		parts[i].tokenCount = estimateTokens(parts[i].title) + estimateTokens(parts[i].content)
+		sum += parts[i].tokenCount
 	}
 
-	for total() > maxTokens {
+	// setContent заменяет содержимое секции и инкрементально обновляет сумму.
+	setContent := func(i int, content string) {
+		sum -= parts[i].tokenCount
+		parts[i].content = content
+		parts[i].tokenCount = estimateTokens(parts[i].title) + estimateTokens(content)
+		sum += parts[i].tokenCount
+	}
+
+	for sum > maxTokens {
 		// Ищем непустую секцию с наименьшим приоритетом.
 		idx, minPriority := -1, 0
 		for i := range parts {
@@ -183,11 +201,12 @@ func truncateParts(parts []contextPart, maxTokens int) []contextPart {
 		// секции строго убывала (иначе цикл становится бесконечным).
 		runes := []rune(strings.TrimSuffix(parts[idx].content, truncMarker))
 		if len(runes) <= 2*utf8.RuneCountInString(truncMarker) {
-			parts[idx].content = "" // совсем маленькая — удаляем
+			setContent(idx, "") // совсем маленькая — удаляем
 			continue
 		}
-		// Усекаем секцию вдвое с пометкой.
-		parts[idx].content = string(runes[:len(runes)/2]) + truncMarker
+		// Усекаем секцию вдвое с пометкой. Суммарная работа удвоений
+		// геометрически убывает (L + L/2 + L/4 + … = O(L)).
+		setContent(idx, string(runes[:len(runes)/2])+truncMarker)
 	}
 
 	return parts
