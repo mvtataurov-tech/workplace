@@ -122,6 +122,44 @@ func TestShellStreamCancel(t *testing.T) {
 	}
 }
 
+// TestShellRunner_StreamExCancellation — отмена по таймауту контекста (100мс)
+// у команды «echo start && sleep 10»: exec.CommandContext убивает только shell,
+// а sleep удерживает write-энд пайпов. Горутины чтения обязаны завершиться
+// (принудительное закрытие read-эндов), канал done получить ошибку, а каналы
+// вывода — закрыться. Без защиты утечка горутин висела бы до выхода sleep.
+func TestShellRunner_StreamExCancellation(t *testing.T) {
+	runner := NewShellRunner()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	stdout, stderr, done, err := runner.StreamEx(ctx, "echo start && sleep 10", ".")
+	require.NoError(t, err)
+
+	// Первая строка приходит до срабатывания таймаута.
+	select {
+	case line := <-stdout:
+		assert.Equal(t, "start", line)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for first line")
+	}
+
+	// После отмены: горутины завершились, done получил ошибку таймаута.
+	select {
+	case doneErr := <-done:
+		require.Error(t, doneErr)
+		assert.True(t, IsTimeout(doneErr), "отмена по дедлайну — это TimeoutError")
+	case <-time.After(5 * time.Second):
+		t.Fatal("утечка горутин: done не пришёл после отмены контекста")
+	}
+
+	// Каналы вывода закрыты после завершения читателей (Wait после readers.Wait).
+	for range stdout {
+	}
+	for range stderr {
+	}
+}
+
 // TestShellWorkDir — команда выполняется в указанной рабочей директории.
 func TestShellWorkDir(t *testing.T) {
 	runner := NewShellRunner()

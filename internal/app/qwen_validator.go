@@ -160,9 +160,9 @@ func (v *QwenValidator) ValidateStage(ctx context.Context, stage domain.Stage, c
 // validateWithTools — цикл Tool Use (Промпт 2):
 //
 //  1. запрос с описанием инструментов;
-//  2. если модель вернула ToolCalls — Go выполняет их через реестр;
-//     ошибка инструмента (в т.ч. «unknown tool») возвращается модели
-//     как результат, чтобы она могла скорректироваться;
+//  2. если модель вернула ToolCalls — Go выполняет их через реестр
+//     (executeToolSafe: ошибка и паника инструмента становятся результатом
+//     для модели, а не падением приложения);
 //  3. результаты уходят обратно сообщениями role "tool";
 //  4. финальный ответ без ToolCalls — StageValidationResult в JSON.
 func (v *QwenValidator) validateWithTools(ctx context.Context, provider toolsChat, stage domain.Stage, system, user string, opts llm.ChatOptions) (*domain.StageValidationResult, error) {
@@ -190,17 +190,36 @@ func (v *QwenValidator) validateWithTools(ctx context.Context, provider toolsCha
 		// Сообщение ассистента с вызовами + результаты инструментов.
 		messages = append(messages, llm.Message{Role: "assistant", Content: resp.Content, ToolCalls: resp.ToolCalls})
 		for _, call := range resp.ToolCalls {
-			out, err := v.tools.Execute(call.Name, call.Arguments)
-			if err != nil {
-				// Сбой инструмента (неизвестное имя, аргументы) — это
-				// результат для модели, а не ошибка валидации.
-				out = fmt.Sprintf("Ошибка инструмента %q: %v", call.Name, err)
-			}
-			messages = append(messages, llm.Message{Role: "tool", ToolCallID: call.ID, Content: out})
+			messages = append(messages, llm.Message{
+				Role:       "tool",
+				ToolCallID: call.ID,
+				Content:    v.executeToolSafe(call),
+			})
 		}
 	}
 
 	return nil, fmt.Errorf("app: валидатор этапа %q: превышен лимит итераций инструментов (%d)", stage, maxToolRounds)
+}
+
+// executeToolSafe выполняет инструмент по вызову модели. И ошибка инструмента
+// (unknown tool, аргументы), и ПАНИКА стороннего кода ToolFunc превращаются
+// в строковый результат для модели: recover здесь — единственная точка
+// перехвата, потому что ToolFunc приходит из внешнего реестра инструментов,
+// и паника не должна ронять всё TUI-приложение.
+func (v *QwenValidator) executeToolSafe(call llm.ToolCall) (out string) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = fmt.Sprintf("Паника инструмента %q: %v", call.Name, r)
+		}
+	}()
+
+	res, err := v.tools.Execute(call.Name, call.Arguments)
+	if err != nil {
+		// Сбой инструмента (неизвестное имя, аргументы) — это
+		// результат для модели, а не ошибка валидации.
+		return fmt.Sprintf("Ошибка инструмента %q: %v", call.Name, err)
+	}
+	return res
 }
 
 // jsonFenceRe — markdown-блок ```json ... ``` (или ``` ... ```).
@@ -223,19 +242,52 @@ func parseValidationResult(raw string) (*domain.StageValidationResult, error) {
 	return &res, nil
 }
 
-// extractJSON — фолбэк-парсинг: сначала пробуем markdown-блок, затем
-// вырезаем внешний объект по фигурным скобкам (текст до «{» и после «}»
-// отбрасывается). Если ничего не подошло — строка возвращается как есть,
-// и ошибку покажет json.Unmarshal.
+// extractJSON — фолбэк-парсинг: сначала пробуем markdown-блок, затем вырезаем
+// ПЕРВЫЙ сбалансированный JSON-объект: от первой «{» до закрывающей скобки,
+// при которой счётчик вложенности возвращается к нулю (текст до «{» и после
+// объекта отбрасываются).
+//
+// Подсчёт учитывает строковые литералы и escape-последовательности, поэтому:
+//   - «}» внутри строкового значения не закрывает объект раньше времени;
+//   - несколько объектов в ответе не склеиваются в один невалидный (старый
+//     алгоритм брал последний «}» через LastIndexByte);
+//   - вложенные объекты ({"a": {"b": 1}}) извлекаются корректно.
+//
+// Если скобки не сбалансированы — отдаём остаток от первой «{», и ошибку
+// покажет json.Unmarshal.
 func extractJSON(s string) string {
 	if m := jsonFenceRe.FindStringSubmatch(s); m != nil {
 		s = strings.TrimSpace(m[1])
 	}
-	i, j := strings.IndexByte(s, '{'), strings.LastIndexByte(s, '}')
-	if i >= 0 && j > i {
-		return s[i : j+1]
+
+	start := strings.IndexByte(s, '{')
+	if start < 0 {
+		return s // объекта нет вовсе — разбираться будет Unmarshal
 	}
-	return s
+
+	depth, inString, escaped := 0, false, false
+	for i := start; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case escaped:
+			escaped = false
+		case c == '\\' && inString:
+			escaped = true
+		case c == '"':
+			inString = !inString
+		case inString:
+			// Внутри строки любые скобки игнорируем.
+		case c == '{':
+			depth++
+		case c == '}':
+			depth--
+			if depth == 0 {
+				return s[start : i+1] // конец первого валидного объекта
+			}
+		}
+	}
+
+	return s[start:] // скобки не закрылись — best effort от первой «{»
 }
 
 // orDash — пустой текст требований заменяет прочерком.
