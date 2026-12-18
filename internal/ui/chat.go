@@ -561,7 +561,7 @@ func barWidthFor(width int) int {
 	return 20
 }
 
-// renderLimit возвращает Effective лимит рендеримых сообщений истории:
+// renderLimit возвращает эффективный лимит рендеримых сообщений истории:
 // переопределение модели (SetMaxRenderedMessages) либо MaxRenderedMessages.
 func (c ChatModel) renderLimit() int {
 	if c.maxRendered > 0 {

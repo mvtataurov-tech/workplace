@@ -2,7 +2,6 @@ package ui
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -55,7 +54,7 @@ func TestChatViewTruncatesLongHistory(t *testing.T) {
 }
 
 // TestChatViewShortHistoryNoHint — история короче лимита: заглушки нет,
-// все сообщения на месте (регресс «виртуализация ломает обычный чат»). 
+// все сообщения на месте (регресс «виртуализация ломает обычный чат»).
 func TestChatViewShortHistoryNoHint(t *testing.T) {
 	chat := fillHistory(10)
 
@@ -102,10 +101,10 @@ func TestChatViewSendOverLongHistory(t *testing.T) {
 		msg = cmd()
 	}
 
-	// История выросла и содержит новый обмен сообщениями.
-	require.Equal(t, 201, len(chat.messages))
+	// История выросла на два сообщения (user + assistant) и содержит новый обмен.
+	require.Equal(t, 200, len(chat.messages))
 	assert.Equal(t, "Новый вопрос", chat.messages[198].Content)
-	assert.Equal(t, "ответ", chat.messages[200].Content)
+	assert.Equal(t, "ответ", chat.messages[199].Content)
 
 	// И в выводе видны свежие сообщения и заглушка усечения.
 	view := chat.View("Этап", 100, 300, false)
@@ -115,9 +114,11 @@ func TestChatViewSendOverLongHistory(t *testing.T) {
 }
 
 // =====================================================================
-// Бенчмарк: рендеринг кадра чата с 200 сообщениями.
+// Бенчмарки: рендеринг кадра чата с 200 сообщениями.
 // DoD: < 5мс на кадр — при виртуализации стилизуются только 50 сообщений.
-// Запуск: go test -bench=BenchmarkChatView -benchtime=100x ./internal/ui/
+// Высота кадра велика (300), чтобы единственным ограничителем была
+// именно виртуализация, а не вьюпорт.
+// Запуск: go test -bench=BenchmarkChatView -benchtime=200x ./internal/ui/
 // =====================================================================
 
 func BenchmarkChatView200Messages(b *testing.B) {
@@ -126,7 +127,7 @@ func BenchmarkChatView200Messages(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_ = chat.View("Этап", 100, 40, true)
+		_ = chat.View("Этап", 100, 300, true)
 	}
 }
 
@@ -139,9 +140,6 @@ func BenchmarkChatView200MessagesNoVirtualization(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_ = chat.View("Этап", 100, 40, true)
+		_ = chat.View("Этап", 100, 300, true)
 	}
 }
-
-// varcheck — защита от неиспользуемого импорта strings при правках файла.
-var _ = strings.Contains
