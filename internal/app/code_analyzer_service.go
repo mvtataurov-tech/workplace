@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"sync"
-	"time"
 
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/parser"
 )
@@ -17,9 +16,11 @@ var ErrMapNotBuilt = errors.New("app: карта проекта не постр�
 // CodeAnalyzerService строит и кэширует ProjectMap (карту проекта) в памяти.
 //
 // Кэш инвалидируется, если с момента последнего сканирования изменился
-// mtime любого исходного файла, добавился/удалился файл или сменились
-// директория/список расширений. Парсинг AST всего проекта дорогой, а на
-// типичном дереве изменений мало — повторный обход почти всегда бесплатный.
+// отпечаток (mtime + размер) любого исходного файла, добавился/удалился
+// файл или сменились директория/список расширений. Парсинг AST всего
+// проекта дорогой, а на типичном дереве изменений мало — повторный обход
+// почти всегда бесплатный. Отпечаток файлов — тот же fileFingerprint,
+// что и у кэша токенов (context_tokens.go).
 type CodeAnalyzerService struct {
 	mu       sync.Mutex
 	analyzer parser.CodeAnalyzer
@@ -29,8 +30,8 @@ type CodeAnalyzerService struct {
 
 	pmap *parser.ProjectMap
 
-	// fingerprints — mtime каждого файла на момент последнего сканирования.
-	fingerprints map[string]time.Time
+	// fingerprints — отпечаток каждого файла на момент последнего сканирования.
+	fingerprints map[string]fileFingerprint
 }
 
 // NewCodeAnalyzerService создаёт сервис анализа. Пустой анализатор —
@@ -41,12 +42,12 @@ func NewCodeAnalyzerService(analyzer parser.CodeAnalyzer) *CodeAnalyzerService {
 	}
 	return &CodeAnalyzerService{
 		analyzer:     analyzer,
-		fingerprints: make(map[string]time.Time),
+		fingerprints: make(map[string]fileFingerprint),
 	}
 }
 
 // EnsureMapUpdated строит или обновляет карту проекта для директории dir.
-// Если кэш свежий (те же директория, расширения и mtime всех файлов) —
+// Если кэш свежий (те же директория, расширения и отпечатки всех файлов) —
 // повторный парсинг AST не выполняется.
 func (s *CodeAnalyzerService) EnsureMapUpdated(dir string, extensions ...string) error {
 	if dir == "" {
@@ -55,10 +56,10 @@ func (s *CodeAnalyzerService) EnsureMapUpdated(dir string, extensions ...string)
 
 	exts := parser.NormalizeExts(extensions)
 
-	// Отпечатки файлов собираются ДО захвата мьютекса анализа — обход
-	// дешёвый (только stat), зато решение «пересканировать или нет»
-	// принимается по актуальному состоянию диска.
-	fps, err := scanMTimes(dir, exts)
+	// Отпечатки файлов собираются до захвата мьютекса — обход дешёвый
+	// (только stat), зато решение «пересканировать или нет» принимается
+	// по актуальному состоянию диска.
+	fps, err := scanFingerprints(dir, exts)
 	if err != nil {
 		return fmt.Errorf("app: обновление карты проекта %q: %w", dir, err)
 	}
@@ -66,8 +67,8 @@ func (s *CodeAnalyzerService) EnsureMapUpdated(dir string, extensions ...string)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Кэш свежий: та же директория, расширения и все mtime совпадают.
-	if s.pmap != nil && s.dir == dir && sameExts(s.exts, exts) && sameMTimes(s.fingerprints, fps) {
+	// Кэш свежий: та же директория, расширения и все отпечатки совпадают.
+	if s.pmap != nil && s.dir == dir && sameExts(s.exts, exts) && sameFingerprints(s.fingerprints, fps) {
 		return nil
 	}
 
@@ -99,16 +100,16 @@ func (s *CodeAnalyzerService) FileSummary(path string) (*parser.FileSummary, err
 	return s.analyzer.GetFileSummary(path)
 }
 
-// scanMTimes собирает mtime всех исходных файлов директории (те же правила
-// обхода, что и у анализатора — parser.WalkSourceFiles).
-func scanMTimes(dir string, exts []string) (map[string]time.Time, error) {
-	fps := make(map[string]time.Time)
+// scanFingerprints собирает отпечатки (mtime + размер) всех исходных файлов
+// директории. Правила обхода те же, что и у анализатора — parser.WalkSourceFiles.
+func scanFingerprints(dir string, exts []string) (map[string]fileFingerprint, error) {
+	fps := make(map[string]fileFingerprint)
 	err := parser.WalkSourceFiles(dir, exts, func(path string) error {
 		info, err := os.Stat(path)
 		if err != nil {
 			return err
 		}
-		fps[path] = info.ModTime()
+		fps[path] = fileFingerprint{modTime: info.ModTime(), size: info.Size()}
 		return nil
 	})
 	if err != nil {
@@ -117,14 +118,14 @@ func scanMTimes(dir string, exts []string) (map[string]time.Time, error) {
 	return fps, nil
 }
 
-// sameMTimes — совпадают ли наборы «путь → mtime».
-func sameMTimes(a, b map[string]time.Time) bool {
+// sameFingerprints — совпадают ли наборы «путь → отпечаток».
+func sameFingerprints(a, b map[string]fileFingerprint) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for k, v := range a {
 		bv, ok := b[k]
-		if !ok || !bv.Equal(v) {
+		if !ok || bv != v {
 			return false
 		}
 	}
