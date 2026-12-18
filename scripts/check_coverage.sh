@@ -42,6 +42,7 @@ check "context_story"   'app/context_story\\.go:'   80
 check "code_generator"  'app/code_generator\\.go:'  80
 check "file_store"      'storage/file_store\\.go:'  90
 check "markdown"        'storage/markdown\\.go:'    90
+check "mcp"             'infrastructure/mcp/.*\\.go:' 80
 
 total=$(go tool cover -func="$PROFILE" | awk '/^total:/ {gsub("%","",$3); print $3}')
 if awk -v v="$total" -v m="$TOTAL_MIN" 'BEGIN{exit !(v+0 >= m+0)}'; then

@@ -44,6 +44,8 @@ type ContextBuilder struct {
 	sourceDir  string   // директория с исходным кодом (опционально)
 	sourceExts []string // расширения файлов исходного кода (по умолчанию .go)
 
+	ext *externalState // внешний источник (Jira/Confluence), nil — отключён
+
 	tokenizer Tokenizer       // подсчёт токенов (по умолчанию RuneTokenizer)
 	cache     *fileTokenCache // кэш токенов файлов с инвалидацией по mtime/size
 
@@ -93,6 +95,7 @@ func (b *ContextBuilder) BuildForStage(stage domain.Stage) ([]llm.Message, error
 		return nil, fmt.Errorf("app: чтение артефактов этапа %q: %w", stage, err)
 	}
 
+	artifacts = b.withExternal(artifacts)
 	parts := make([]contextPart, 0, len(artifacts))
 	for _, a := range artifacts {
 		parts = append(parts, contextPart{

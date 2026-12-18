@@ -17,6 +17,7 @@ import (
 	"github.com/mvtataurov-tech/workplace/internal/domain"
 	gitmanager "github.com/mvtataurov-tech/workplace/internal/infrastructure/git"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/mcp"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/storage"
 )
@@ -180,6 +181,14 @@ func NewAppWithConfig(client llm.LLMProvider, cfg Config) *App {
 	a.artifacts = fileStore
 	a.branchSrc = gitMgr
 	a.stageManager = workapp.NewStageManager(fileStore, gitMgr)
+
+	// MCP: если в config.yaml включена Jira, истории создаются в ней при
+	// утверждении этапа Stories. Неверная настройка не мешает запуску.
+	if reg, _ := mcp.LoadRegistry(llm.DefaultProjectConfigPath); reg != nil {
+		if tools, ok := reg.Tools(); ok {
+			a.stageManager.SetApprovalHook(workapp.NewStoryExporter(fileStore, tools, nil).OnApproved)
+		}
+	}
 
 	// Кэш ответов LLM зависит от артефактов: изменились — запись устарела.
 	a.cacheSync = workapp.NewArtifactCacheSync(fileStore, llm.CacheOf(client))

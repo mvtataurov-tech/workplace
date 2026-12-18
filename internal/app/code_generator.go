@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/mvtataurov-tech/workplace/internal/domain"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
@@ -86,6 +87,14 @@ func (g *CodeGenerator) SetSourceDir(dir string) {
 func (g *CodeGenerator) SetMaxTokens(n int) {
 	g.builder.SetMaxTokens(n)
 }
+
+// SetExternal подключает внешний источник требований (см. ContextBuilder.SetExternal).
+func (g *CodeGenerator) SetExternal(f ExternalFetcher, timeout time.Duration) {
+	g.builder.SetExternal(f, timeout)
+}
+
+// ExternalWarnings — предупреждения о недоступных внешних источниках.
+func (g *CodeGenerator) ExternalWarnings() []string { return g.builder.ExternalWarnings() }
 
 // SetCacheSync подключает синхронизацию кэша LLM с артефактами: перед
 // каждой генерацией устаревшие записи кэша удаляются.
