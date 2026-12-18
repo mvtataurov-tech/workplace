@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,14 @@ import (
 // maxInputRunes — максимальная длина строки ввода (защита от
 // бесконечного набора; edge case с очень длинными сообщениями).
 const maxInputRunes = 1024
+
+// MaxRenderedMessages — сколько сообщений истории рендерить за кадр
+// (прагматичная виртуализация). lipgloss-стилизация каждого сообщения —
+// основная стоимость кадра: на истории в 100+ сообщений стилизация всего
+// среза даёт input lag. Рендерятся только последние N; при усечении сверху
+// показывается faint-заглушка (см. historyHintStyle). Лимит можно переопределить
+// через SetMaxRenderedMessages.
+const MaxRenderedMessages = 50
 
 // llmChunkMsg — сообщение bubbletea с фрагментом потокового ответа LLM.
 //
@@ -111,6 +120,11 @@ type ChatModel struct {
 	// утверждения/проверки этапа; рисуется выделенной рамкой над строками
 	// статуса (nil — валидаций ещё не было).
 	validation *ValidationMessage
+
+	// maxRendered — лимит рендеримых сообщений истории за кадр
+	// (0 — значение по умолчанию MaxRenderedMessages). Виртуализация:
+	// стилизуются только последние N сообщений.
+	maxRendered int
 }
 
 // clock возвращает текущее время (с учётом подмены в тестах).
@@ -133,6 +147,11 @@ func (c *ChatModel) SetMaxTokens(n int) {
 
 // SetStreamUsage включает запрос точного числа токенов у сервера.
 func (c *ChatModel) SetStreamUsage(on bool) { c.streamUsage = on }
+
+// SetMaxRenderedMessages задаёт число сообщений истории, рендеримых за кадр
+// (прагматичная виртуализация; настраиваемость для конфигов/TUI). 0 или
+// отрицательное значение — вернуться к MaxRenderedMessages по умолчанию.
+func (c *ChatModel) SetMaxRenderedMessages(n int) { c.maxRendered = n }
 
 // SetCacheTags задаёт функцию, возвращающую теги кэша запроса (этап),
 // чтобы ответы инвалидировались при изменении артефактов.
@@ -343,8 +362,7 @@ func (c *ChatModel) nextChunkCmd() tea.Cmd {
 	return func() tea.Msg { return readChunk(ctx, gen, stream) }
 }
 
-// isPrintableKey — является ли строка клавиши одним печатаемым
-// символом (любая раскладка, UTF-8):
+// isPrintableKey — является ли строка клавиши одним печатаемым символом (любая раскладка, UTF-8):
 //   - ровно одна руна (НЕ байт: «ж» — 2 байта, но 1 руна);
 //   - не control-символ (< 0x20; пробел 0x20 разрешён).
 //
@@ -543,12 +561,26 @@ func barWidthFor(width int) int {
 	return 20
 }
 
+// renderLimit возвращает Effective лимит рендеримых сообщений истории:
+// переопределение модели (SetMaxRenderedMessages) либо MaxRenderedMessages.
+func (c ChatModel) renderLimit() int {
+	if c.maxRendered > 0 {
+		return c.maxRendered
+	}
+	return MaxRenderedMessages
+}
+
 // View отрисовывает чат-панель.
 //
 // Параметры:
 //   - stage — название текущего этапа (заголовок панели);
 //   - width, height — доступные размеры;
 //   - focused — находится ли фокус на чате.
+//
+// Производительность: до применения lipgloss-стилей история срезается
+// до последних renderLimit() сообщений (прагматичная виртуализация) и
+// дополнительно до строк, помещающихся в область. При усечении сверху
+// рисуется faint-заглушка с числом скрытых сообщений.
 func (c ChatModel) View(stage string, width, height int, focused bool) string {
 	if width < 10 {
 		width = 10
@@ -573,10 +605,25 @@ func (c ChatModel) View(stage string, width, height int, focused bool) string {
 		b.WriteString(hintStyle.Render("  Введите сообщение и нажмите Enter (help — справка)"))
 		b.WriteString("\n")
 	} else {
-		// Берём последние сообщения, помещающиеся в область.
+		// Прагматичная виртуализация: стилизуются только последние N
+		// сообщений истории (иначе lipgloss на 100+ сообщениях даёт lag).
+		limit := c.renderLimit()
 		start := 0
-		if len(c.messages) > messagesHeight {
+		if len(c.messages) > limit {
+			start = len(c.messages) - limit
+		}
+		// Из окна виртуализации берём последние сообщения, помещающиеся
+		// в область (окно никогда не шире вьюпорта — логика «последние
+		// строки» сохраняется, скролл/стриминг работают как раньше).
+		if len(c.messages)-start > messagesHeight {
 			start = len(c.messages) - messagesHeight
+		}
+
+		// Заглушка усечённой истории: пользователь видит, что сверху есть ещё сообщения.
+		if start > 0 {
+			hint := fmt.Sprintf("⋮ Показаны последние %d из %d сообщений. Используйте /clear для очистки истории.", len(c.messages)-start, len(c.messages))
+			b.WriteString(historyHintStyle.Render(hint))
+			b.WriteString("\n")
 		}
 
 		for i, m := range c.messages[start:] {
