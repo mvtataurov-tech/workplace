@@ -1,6 +1,7 @@
 // Integration-тесты REST API веб-миграции: этапы, таск-трекер, сборка,
 // аутентификация, rate limiting, cookie-сессии и SSE-события. Все
-// зависимости — in-memory фейки (структурно удовлетворяют интерфейсам app).
+// зависимости — in-memory фейки (структурно удовлетворяют интерфейсам app;
+// apiFakeShell/apiFailingValidator — в api_shell_fake.go).
 package web
 
 import (
@@ -19,7 +20,6 @@ import (
 	"github.com/mvtataurov-tech/workplace/internal/app"
 	"github.com/mvtataurov-tech/workplace/internal/domain"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
-	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
 )
 
 // --- Фейки -------------------------------------------------------------------
@@ -171,28 +171,6 @@ func (f *apiFakeTaskGit) PullRequestState(branch string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.prStates[branch], nil
-}
-
-// apiFakeShell — раннер сборки: режим «echo» выдаёт строки и завершается,
-// режим «block» ждёт отмены контекста.
-type apiFakeShell struct {
-	mode  string // "echo" | "block"
-	lines []string
-	ctxCh chan context.Context // сюда кладётся контекст StreamEx (буфер 1)
-}
-
-func (f *apiFakeShell) Run(_ context.Context, _, _ string) (*shell.ShellResult, error) {
-	return &shell.ShellResult{}, nil
-}
-
-func (f *apiFakeShell) Stream(ctx context.Context, cmd, dir string) (<-chan string, <-chan string, error) {
-	_, so, _, err := f.StreamEx(ctx, cmd, dir)
-	go func() { range so {} }()
-	return nil, so, err
-}
-
-func (f *apiFakeShell) StreamEx(_ context.Context, ctxArgHolder ...struct{}) (*chanX, *chanX, *chanX, error) {
-	return nil, nil, nil, nil // не используется напрямую — см. ниже
 }
 
 // --- Хелпер сервера -----------------------------------------------------------
