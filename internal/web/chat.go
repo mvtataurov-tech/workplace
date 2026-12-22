@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -46,9 +47,9 @@ func sse(w http.ResponseWriter, f http.Flusher, event string, data any) bool {
 //	done   {tokens, exact, ms}
 //	error  {message, tokens}
 //
-// Закрытие соединения клиентом (кнопка «Стоп», AbortController) отменяет
-// контекст запроса: HTTP-соединение к LLM закрывается. Уже полученный
-// текст остаётся в истории.
+// Отмена: закрытие соединения клиентом (AbortController) ИЛИ явный
+// POST /api/chat/cancel — оба отменяют контекст запроса: HTTP-соединение
+// к LLM закрывается. Уже полученный текст остаётся в истории.
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	var req chatRequest
 	if !decodeJSON(w, r, &req) {
@@ -98,12 +99,22 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		s.serveChatCommand(w, flusher, cmd)
 		return
 	}
+
+	// Контекст запроса с явной отменой (POST /api/chat/cancel).
+	ctx, cancelCtx := context.WithCancel(r.Context())
+	s.chatCancel = cancelCtx
 	s.history = append(s.history, llm.Message{Role: "user", Content: text})
 	s.persistLocked() // вопрос сохраняется сразу: он переживёт и падение сервера
 	history := append([]llm.Message(nil), s.history...)
 	provider, cfg := s.provider, s.effectiveLocked()
 	s.busy = true
 	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		s.chatCancel = nil
+		s.mu.Unlock()
+	}()
 
 	var reply strings.Builder
 	// Что бы ни случилось, фиксируем полученную часть ответа и снимаем busy.
@@ -124,7 +135,6 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	started := time.Now()
-	ctx := r.Context()
 	tokens, exact := 0, false
 
 	// События клиента (повтор, лимит, обрезка, fallback) приходят из горутин
@@ -165,7 +175,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-ctx.Done():
-			return // клиент отключился или нажал «Стоп»
+			return // клиент отключился или нажал «Стоп» (chat/cancel)
 
 		case <-ping.C:
 			wmu.Lock()
@@ -224,6 +234,20 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 func doneEvent(tokens int, exact bool, started time.Time) map[string]any {
 	return map[string]any{"tokens": tokens, "exact": exact, "ms": time.Since(started).Milliseconds()}
+}
+
+// handleChatCancel — POST /api/chat/cancel: явная отмена активного ответа LLM
+// (помимо abort'а соединения клиентом).
+func (s *Server) handleChatCancel(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	cancel := s.chatCancel
+	s.mu.Unlock()
+	if cancel == nil {
+		writeError(w, http.StatusConflict, "нечего отменять: ответ не генерируется")
+		return
+	}
+	cancel()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // serveChatCommand отвечает на /cache-stats и /clear-cache тем же SSE-потоком,

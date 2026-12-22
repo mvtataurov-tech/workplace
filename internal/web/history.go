@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/mvtataurov-tech/workplace/internal/app"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 )
 
@@ -110,11 +111,20 @@ func saveHistory(path string, h []llm.Message) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// persistLocked сохраняет историю; вызывать под s.mu. Ошибка записи не
-// должна ронять чат — она пишется в лог.
+// persistLocked сохраняет историю и зеркалит её в состояние сессий
+// (SessionManager), чтобы снапшот /api/session содержал актуальный чат.
+// Вызывать под s.mu; ошибка записи не роняет чат — она пишется в лог.
 func (s *Server) persistLocked() {
 	s.history = trimHistory(s.history)
 	if err := saveHistory(s.opts.HistoryPath, s.history); err != nil {
 		log.Printf("workplace-web: не удалось сохранить историю: %v", err)
 	}
+
+	// Зеркало чата в SessionManager (история серверная — одна на workspace;
+	// пер-сессийная изоляция чата — возможный шаг эволюции).
+	msgs := make([]app.Message, 0, len(s.history))
+	for _, m := range s.history {
+		msgs = append(msgs, app.Message{Role: m.Role, Content: m.Content})
+	}
+	s.sessions.SetChatAll(msgs)
 }

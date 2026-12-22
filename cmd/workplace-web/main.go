@@ -1,16 +1,18 @@
-// Точка входа веб-версии workplace: чат со стримингом ответов (SSE) и
-// редактор настроек в браузере.
+// Точка входа веб-версии workplace: чат со стримингом ответов (SSE),
+// REST API этапов и таск-трекера, стриминг сборки, push-события,
+// CI-генерация и редактор настроек в браузере.
 //
 // Запуск:
 //
 //	go run ./cmd/workplace-web                       # http://127.0.0.1:8080
 //	go run ./cmd/workplace-web -addr 127.0.0.1:9000
-//	go run ./cmd/workplace-web -config configs/llm-studio.example.json
+//	go run ./cmd/workplace-web -dir /path/to/project
 //
-// Настройки, сохранённые в интерфейсе, пишутся в файл -config
+// Конфигурация веб-сервера — секция web в .workplace/config.yaml плюс
+// переменные окружения WORKPLACE_WEB_* (host, port, auth, rate limit).
+// Настройки LLM, сохранённые в интерфейсе, пишутся в файл -config
 // (по умолчанию .workplace/llm.json). История чата хранится в
-// .workplace/chat-history.json (флаг -history). Переменные окружения WORKPLACE_LLM_*
-// перекрывают файл.
+// .workplace/chat-history.json; снапшоты сессий — в .workplace/sessions/.
 package main
 
 import (
@@ -22,30 +24,51 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/mvtataurov-tech/workplace/internal/app"
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/git"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/storage"
 	"github.com/mvtataurov-tech/workplace/internal/web"
 )
 
-// defaultConfigPath — файл настроек по умолчанию.
+// defaultConfigPath — файл настроек LLM по умолчанию.
 const defaultConfigPath = ".workplace/llm.json"
 
 // defaultHistoryPath — файл истории чата по умолчанию.
 const defaultHistoryPath = ".workplace/chat-history.json"
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:8080", "адрес прослушивания (host:port)")
-	configPath := flag.String("config", defaultConfigPath, "JSON-файл настроек LLM (его редактирует окно «Настройки»)")
+	addr := flag.String("addr", "", "адрес прослушивания (host:port; по умолчанию из web-конфига)")
+	configPath := flag.String("config", defaultConfigPath, "JSON-файл настроек LLM (его редактирует окно «Настройки")
 	historyPath := flag.String("history", defaultHistoryPath, "файл истории чата (пустая строка — не сохранять между запусками)")
-	allowRemote := flag.Bool("allow-remote", false, "разрешить доступ не с localhost (в интерфейсе нет авторизации!)")
+	projectDir := flag.String("dir", ".", "корень проекта (.workplace/, git-репозиторий, сборка)")
+	webConfigPath := flag.String("web-config", web.DefaultWebConfigPath, "YAML-конфигурация веб-сервера (секция web)")
+	allowRemote := flag.Bool("allow-remote", false, "разрешить доступ не с localhost")
 	flag.Parse()
 
-	if !web.IsLoopbackAddr(*addr) && !*allowRemote {
+	// Конфигурация веб-сервера: файл + env override.
+	webCfg, err := web.LoadWebConfig(*webConfigPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ошибка конфигурации веба: %v\n", err)
+		os.Exit(1)
+	}
+	listenAddr := *addr
+	if listenAddr == "" {
+		listenAddr = webCfg.Addr()
+	}
+
+	if !web.IsLoopbackAddr(listenAddr) && !*allowRemote && !(webCfg.Auth.Enabled && webCfg.Auth.configured()) {
 		fmt.Fprintf(os.Stderr, "адрес %q доступен не только с этого компьютера, а авторизации нет.\n"+
-			"Используйте 127.0.0.1:порт или добавьте -allow-remote, если понимаете риск.\n", *addr)
+			"Используйте 127.0.0.1:порт, включите auth в %s или добавьте -allow-remote.\n", listenAddr, *webConfigPath)
 		os.Exit(2)
+	}
+	if webCfg.Auth.Enabled && !webCfg.Auth.configured() {
+		fmt.Fprintf(os.Stderr, "предупреждение: auth включён, но ключ/пароль не задан — проверка пропускается\n")
 	}
 
 	// Кэш ответов, журнал ошибок и секция llm из .workplace/config.yaml.
@@ -55,14 +78,49 @@ func main() {
 		fmt.Fprintf(os.Stderr, "предупреждение: %v\n", w)
 	}
 
-	srv, err := web.New(web.Options{ConfigPath: *configPath, HistoryPath: *historyPath, AllowAnyHost: *allowRemote, Project: project})
+	// Infrastructure-слой проекта.
+	storeDir := filepath.Join(*projectDir, storage.DefaultDir)
+	artifactStore := storage.NewFileStore(storeDir)
+	taskStore := storage.NewTaskStore(storeDir)
+	gitMgr := git.NewGitManager(*projectDir)
+
+	// Прикладной слой.
+	stageMgr := app.NewStageManager(artifactStore, gitMgr)
+	stageMgr.SetArtifactsDir(filepath.Join(storage.DefaultDir))
+	taskSvc := app.NewTaskService(taskStore, gitMgr)
+	ciGen := app.NewCICDGenerator(gitMgr)
+	ciGen.SetOutputDir(*projectDir)
+	shellRunner := shell.NewShellRunner()
+
+	// Сессии: persistence в .workplace/sessions/, TTL из конфигурации.
+	sessionsDir := webCfg.SessionsDir
+	if !filepath.IsAbs(sessionsDir) {
+		sessionsDir = filepath.Join(*projectDir, sessionsDir)
+	}
+	sessionMgr := app.NewSessionManager(app.SessionOptions{
+		TTL:        webCfg.SessionTimeout,
+		PersistDir: sessionsDir,
+	})
+
+	srv, err := web.New(web.Options{
+		ConfigPath:  *configPath,
+		HistoryPath: *historyPath,
+		AllowAnyHost: *allowRemote,
+		Project:     project,
+		WebConfig:   &webCfg,
+		Sessions:    sessionMgr,
+		Stages:      stageMgr,
+		Tasks:       taskSvc,
+		Shell:       shellRunner,
+		CI:          ciGen,
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ошибка настройки: %v\n", err)
 		os.Exit(1)
 	}
 
 	httpSrv := &http.Server{
-		Addr:              *addr,
+		Addr:              listenAddr,
 		Handler:           srv,
 		ReadHeaderTimeout: 10 * time.Second,
 		// WriteTimeout не задаём: SSE-ответ живёт столько, сколько генерируется.
@@ -72,7 +130,7 @@ func main() {
 	defer stop()
 
 	// Контекст запросов — производный от сигнального: по Ctrl+C активные
-	// стримы отменяются и соединения с LLM закрываются.
+	// стримы и сборки отменяются, соединения закрываются.
 	httpSrv.BaseContext = func(net.Listener) context.Context { return ctx }
 
 	go func() {
@@ -84,7 +142,12 @@ func main() {
 		}
 	}()
 
-	fmt.Printf("workplace-web: http://%s  (настройки: %s, история: %s, остановка: Ctrl+C)\n", *addr, *configPath, historyLabel(*historyPath))
+	authLabel := "выкл"
+	if webCfg.Auth.Enabled && webCfg.Auth.configured() {
+		authLabel = string(webCfg.Auth.Type) + " " + MaskSecretForLog(&webCfg)
+	}
+	fmt.Printf("workplace-web: http://%s  (настройки: %s, история: %s, сессии: %s, auth: %s, остановка: Ctrl+C)\n",
+		listenAddr, *configPath, historyLabel(*historyPath), sessionsDir, authLabel)
 	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintf(os.Stderr, "ошибка сервера: %v\n", err)
 		os.Exit(1)
@@ -96,4 +159,14 @@ func historyLabel(p string) string {
 		return "не сохраняется"
 	}
 	return p
+}
+
+// MaskSecretForLog — маскировка секрета аутентификации для стартового лога.
+func MaskSecretForLog(cfg *web.WebConfig) string {
+	switch cfg.Auth.Type {
+	case web.AuthBasic:
+		return "user=" + cfg.Auth.Username
+	default:
+		return "key=" + web.MaskSecret(cfg.Auth.APIKey)
+	}
 }
