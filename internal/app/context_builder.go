@@ -286,6 +286,16 @@ func estimateTokens(s string) int {
 	return utf8.RuneCountInString(s)
 }
 
+// UsagePercent возвращает долю бюджета токенов, израсходованную последней
+// сборкой (0..1; > 1 — лимит превышен). Предназначена для прогресс-бара
+// и метрик «использовано токенов».
+func (r ContextReport) UsagePercent() float64 {
+	if r.MaxTokens <= 0 {
+		return 0
+	}
+	return float64(r.UsedTokens) / float64(r.MaxTokens)
+}
+
 // joinArtifactContents склеивает содержимое нескольких артефактов с
 // заголовками.
 func joinArtifactContents(artifacts []*domain.Artifact) string {
