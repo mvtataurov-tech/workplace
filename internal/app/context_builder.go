@@ -36,7 +36,7 @@ type contextPart struct {
 	priority int
 
 	// tokenCount — кэш оценки длины секции (title + content) в токенах.
-	// truncateParts вычисляет его один раз на входе и далее поддерживает
+	// truncatePartsWith вычисляет его один раз на входе и далее поддерживает
 	// инкрементально при усечении отдельной секции, что даёт O(N) вместо
 	// пересчёта суммы длин ВСЕХ частей на каждой итерации (O(N²)).
 	tokenCount int
@@ -60,12 +60,14 @@ type ContextBuilder struct {
 	cache     *fileTokenCache // кэш токенов файлов с инвалидацией по mtime/size
 
 	reportMu   sync.Mutex
-	lastReport ContextReport // отчёт последней сборки BuildForStory
+	lastReport ContextReport // отчёт последней сборки BuildForStory/BuildForStage
 }
 
 // NewContextBuilder создаёт сборщик контекста с дефолтным лимитом токенов.
 // Необязательный второй аргумент — токенизатор (по умолчанию RuneTokenizer:
-// одна руна ≈ один токен).
+// одна руна ≈ один токен). Для точного BPE-подсчёта передайте
+// TiktokenTokenizer (NewTiktokenTokenizer / TokenizerFromEnv) либо подмените
+// его позже через SetTokenizer.
 func NewContextBuilder(store contextSource, tokenizer ...Tokenizer) *ContextBuilder {
 	var tk Tokenizer = RuneTokenizer{}
 	if len(tokenizer) > 0 && tokenizer[0] != nil {
@@ -108,6 +110,11 @@ func (b *ContextBuilder) SetCodeAnalyzer(svc *CodeAnalyzerService) {
 
 // BuildForStage собирает контекст для этапа: системный промпт +
 // все артефакты этапа.
+//
+// Обрезка и подсчёт токенов выполняются токенизатором билдера (точным —
+// после ROAD-07). Итог сборки сохраняется в ContextReport (LastReport):
+// UsedTokens/MaxTokens — метрика «использовано токенов» для прогресс-бара
+// и логов, Sections — режим каждой секции артефакта.
 func (b *ContextBuilder) BuildForStage(stage domain.Stage) ([]llm.Message, error) {
 	artifacts, err := b.store.ListByStage(stage)
 	if err != nil {
@@ -128,14 +135,57 @@ func (b *ContextBuilder) BuildForStage(stage domain.Stage) ([]llm.Message, error
 		"Ты — помощник по этапу жизненного цикла «%s». Ниже артефакты этого этапа.",
 		stage,
 	)
-	return assembleMessages(system, parts, b.maxTokens), nil
+
+	count := b.tokenizer.Count
+
+	// Предварительная обрезка по оценке (title+content); финальная проверка
+	// выполняется ниже по фактическому числу токенов сообщения — BPE-счётчик
+	// не аддитивен, оценка может отличаться на несколько токенов заголовка.
+	truncated := truncatePartsWith(count, parts, b.maxTokens-count(system))
+
+	messages := make([]llm.Message, 0, len(truncated)+1)
+	messages = append(messages, llm.Message{Role: "system", Content: system})
+
+	used := count(system)
+	sections := make([]SectionReport, 0, len(truncated))
+	for _, p := range truncated {
+		if strings.TrimSpace(p.content) == "" {
+			continue // пустые секции пропускаем
+		}
+		content := fmt.Sprintf("### %s\n\n%s", p.title, p.content)
+		cost := count(content)
+		mode := ModeFull
+		if strings.HasSuffix(p.content, truncMarker) {
+			mode = ModeTruncated
+		}
+		if used+cost > b.maxTokens {
+			// Не поместилось — помечаем пропущенной (бюджет исчерпан).
+			sections = append(sections, SectionReport{Name: p.title, Mode: ModeOmitted})
+			continue
+		}
+		messages = append(messages, llm.Message{Role: "user", Content: content})
+		used += cost
+		sections = append(sections, SectionReport{Name: p.title, Mode: mode, Tokens: cost})
+	}
+
+	b.storeReport(ContextReport{MaxTokens: b.maxTokens, UsedTokens: used, Sections: sections})
+	return messages, nil
 }
 
 // assembleMessages собирает сообщения LLM из системного промпта и секций,
-// предварительно обрезав секции под лимит токенов.
+// предварительно обрезав секции под лимит токенов (руновая эвристика).
+//
+// Сохранена для обратной совместимости; BuildForStage использует
+// токенизатор билдера напрямую.
 func assembleMessages(system string, parts []contextPart, maxTokens int) []llm.Message {
+	return assembleMessagesWith(estimateTokens, system, parts, maxTokens)
+}
+
+// assembleMessagesWith — то же, что assembleMessages, но с произвольным
+// счётчиком токенов.
+func assembleMessagesWith(count func(string) int, system string, parts []contextPart, maxTokens int) []llm.Message {
 	// Бюджет считаем за вычетом системного промпта.
-	parts = truncateParts(parts, maxTokens-estimateTokens(system))
+	parts = truncatePartsWith(count, parts, maxTokens-count(system))
 
 	messages := make([]llm.Message, 0, len(parts)+1)
 	messages = append(messages, llm.Message{Role: "system", Content: system})
@@ -157,19 +207,25 @@ const truncMarker = "\n…(обрезано)"
 
 // truncateParts обрезает секции с наименьшим приоритетом (удваивая длину)
 // до тех пор, пока суммарная оценка токенов не станет ≤ maxTokens.
+// Счётчик — руновая эвристика estimateTokens (обратная совместимость).
+func truncateParts(parts []contextPart, maxTokens int) []contextPart {
+	return truncatePartsWith(estimateTokens, parts, maxTokens)
+}
+
+// truncatePartsWith обрезает секции с наименьшим приоритетом (удваивая длину)
+// до тех пор, пока суммарная оценка токенов не станет ≤ maxTokens.
+// Счётчик токенов — произвольный (токенизатор билдера или эвристика).
 //
 // Сложность O(N + усечённая длина):
 //   - длины частей вычисляются одним проходом при входе и кэшируются
-//     в tokenCount; при усечении секции сумма обновляется инкрементально
-//     (раньше total() пересчитывался на каждой итерации по всем частям —
-//     это давало O(N²));
+//     в tokenCount; при усечении секции сумма обновляется инкрементально;
 //   - выбор секции с наименьшим приоритетом кэшируется между итерациями:
 //     пока выбранная секция непуста, полный скан вернул бы её же (минимум
 //     по приоритетам не растёт — части только уменьшаются, а пустые
 //     секции «не оживают»), поэтому полный скан выполняется лишь когда
 //     кэшированная секция обнулилась. Результат выбора побитово совпадает
 //     с полным сканом на каждой итерации (см. TestTruncatePartsEquivalence).
-func truncateParts(parts []contextPart, maxTokens int) []contextPart {
+func truncatePartsWith(count func(string) int, parts []contextPart, maxTokens int) []contextPart {
 	if maxTokens <= 0 {
 		return parts
 	}
@@ -177,7 +233,7 @@ func truncateParts(parts []contextPart, maxTokens int) []contextPart {
 	// Единичная инициализация длин: O(N) вместо пересчёта на каждой итерации.
 	sum := 0
 	for i := range parts {
-		parts[i].tokenCount = estimateTokens(parts[i].title) + estimateTokens(parts[i].content)
+		parts[i].tokenCount = count(parts[i].title) + count(parts[i].content)
 		sum += parts[i].tokenCount
 	}
 
@@ -185,7 +241,7 @@ func truncateParts(parts []contextPart, maxTokens int) []contextPart {
 	setContent := func(i int, content string) {
 		sum -= parts[i].tokenCount
 		parts[i].content = content
-		parts[i].tokenCount = estimateTokens(parts[i].title) + estimateTokens(content)
+		parts[i].tokenCount = count(parts[i].title) + count(content)
 		sum += parts[i].tokenCount
 	}
 
@@ -224,7 +280,7 @@ func truncateParts(parts []contextPart, maxTokens int) []contextPart {
 	return parts
 }
 
-// estimateTokens — грубая оценка количества токенов: один руна ≈ один токен
+// estimateTokens — грубая оценка количества токенов: одна руна ≈ один токен
 // (консервативная эвристика без токенизатора).
 func estimateTokens(s string) int {
 	return utf8.RuneCountInString(s)
