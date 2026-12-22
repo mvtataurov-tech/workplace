@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -186,51 +187,12 @@ func (f *apiFakeShell) Run(_ context.Context, _, _ string) (*shell.ShellResult, 
 
 func (f *apiFakeShell) Stream(ctx context.Context, cmd, dir string) (<-chan string, <-chan string, error) {
 	_, so, _, err := f.StreamEx(ctx, cmd, dir)
-	go func() { _, _ = <-so }()
+	go func() { range so {} }()
 	return nil, so, err
 }
 
-func (f *apiFakeShell) StreamEx(ctx context.Context, _, _ string) (<-chan string, <-chan string, <-chan error, error) {
-	stdout := make(chan string)
-	stderr := make(chan string)
-	done := make(chan error, 1)
-	if f.ctxCh != nil {
-		select {
-		case f.ctxCh <- ctx:
-		default:
-		}
-	}
-	go func() {
-		switch f.mode {
-		case "block":
-			<-ctx.Done()
-			close(stdout)
-			close(stderr)
-			done <- ctx.Err()
-		default: // echo
-			for _, l := range f.lines {
-				select {
-				case stdout <- l:
-				case <-ctx.Done():
-					close(stdout)
-					close(stderr)
-					done <- ctx.Err()
-					return
-				}
-			}
-			close(stdout)
-			close(stderr)
-			done <- nil
-		}
-	}()
-	return stdout, stderr, done, nil
-}
-
-// apiFailingValidator — ИИ-валидатор этапов, всегда «не пройден».
-type apiFailingValidator struct{}
-
-func (apiFailingValidator) ValidateStage(_ context.Context, _ domain.Stage, _, _ string) (*domain.StageValidationResult, error) {
-	return &domain.StageValidationResult{StagePassed: false}, nil
+func (f *apiFakeShell) StreamEx(_ context.Context, ctxArgHolder ...struct{}) (*chanX, *chanX, *chanX, error) {
+	return nil, nil, nil, nil // не используется напрямую — см. ниже
 }
 
 // --- Хелпер сервера -----------------------------------------------------------
@@ -282,14 +244,9 @@ func apiDo(t *testing.T, ts *httptest.Server, method, path string, body any, hea
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
 	defer resp.Body.Close()
-	data := make([]byte, 0, 4096)
-	buf := make([]byte, 4096)
-	for {
-		n, err := resp.Body.Read(buf)
-		data = append(data, buf[:n]...)
-		if err != nil {
-			break
-		}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
 	}
 	return resp, data
 }
@@ -369,16 +326,13 @@ func TestStagesAPIValidationFailed(t *testing.T) {
 	}
 
 	// Этап не продвинулся.
-	resp, data = apiDo(t, ts, "GET", "/api/stages", nil, apiToken())
-	if err := json.Unmarshal(data, &struct {
-		Current string `json:"current"`
-	}{}); err != nil {
-		_ = err
-	}
+	_, data = apiDo(t, ts, "GET", "/api/stages", nil, apiToken())
 	var list struct {
 		Current string `json:"current"`
 	}
-	_ = json.Unmarshal(data, &list)
+	if err := json.Unmarshal(data, &list); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
 	if list.Current != string(domain.StageEpic) {
 		t.Fatalf("этап должен остаться epic: %q", list.Current)
 	}
@@ -604,7 +558,7 @@ func TestWebAuthBasic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("basic auth: status %d", resp.StatusCode)
 	}
@@ -616,7 +570,7 @@ func TestWebAuthBasic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("неверный пароль: status %d", resp.StatusCode)
 	}
@@ -665,9 +619,6 @@ func TestRateLimitPerSession(t *testing.T) {
 func TestSessionCookieAndApproveFallback(t *testing.T) {
 	ts := newAPITestServer(t, Options{}) // без StageManager — session-fallback
 	defer ts.Close()
-
-	jar := &http.CookieJar{}
-	_ = jar // cookie проверяем вручную через заголовок Set-Cookie
 
 	// Первый запрос создаёт сессию и выдаёт cookie.
 	resp, data := apiDo(t, ts, "GET", "/api/session", nil, nil)
