@@ -1,6 +1,7 @@
 // Package web — веб-интерфейс workplace: HTTP-сервер с чатом (стриминг
-// ответов LLM по SSE) и редактором настроек. Интерфейс — статические файлы,
-// встроенные в бинарник; зависимостей от TUI-пакета нет.
+// ответов LLM по SSE), редактором настроек, REST API этапов и таск-трекера,
+// стримингом сборки, push-событиями и CI-генерацией. Интерфейс —
+// статические файлы, встроенные в бинарник; зависимостей от TUI-пакета нет.
 package web
 
 import (
@@ -15,8 +16,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/mvtataurov-tech/workplace/internal/app"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
 )
 
 //go:embed static
@@ -44,6 +48,21 @@ type Options struct {
 	// AllowAnyHost отключает проверку заголовка Host (нужна при публикации
 	// не на loopback). По умолчанию принимаются только localhost-адреса.
 	AllowAnyHost bool
+
+	// --- Веб-миграция: сессии, этапы, задачи, сборка, CI -----------------
+
+	// Sessions — менеджер сессий; nil — создаётся в памяти (TTL из WebConfig).
+	Sessions *app.SessionManager
+	// Stages — Stage Manager этапов; nil — состояние этапов ведётся в сессии.
+	Stages *app.StageManager
+	// Tasks — сервис таск-трекера; nil — эндпоинты задач отвечают 501.
+	Tasks *app.TaskService
+	// Shell — раннер команд сборки (стриминг); nil — сборка отключена.
+	Shell shell.ErrorShellRunner
+	// CI — генератор GitHub Actions workflow; nil — /api/ci/generate → 501.
+	CI *app.CICDGenerator
+	// WebConfig — конфигурация веб-сервера; nil — дефолты + env override.
+	WebConfig *WebConfig
 }
 
 // Server — HTTP-обработчик веб-интерфейса.
@@ -58,6 +77,17 @@ type Server struct {
 	provider llm.LLMProvider
 	history  []llm.Message
 	busy     bool // идёт стриминг (одновременно — один)
+	chatCancel context.CancelFunc // отмена активного ответа LLM
+
+	// --- Веб-миграция ------------------------------------------------------
+	sessions *app.SessionManager
+	stages   *app.StageManager
+	tasks    *app.TaskService
+	build    *BuildService
+	ci       *app.CICDGenerator
+	hub      *Hub
+	webCfg   WebConfig
+	limiter  *rateLimiter
 }
 
 // New создаёт сервер: читает настройки (отсутствие файла — не ошибка).
@@ -77,10 +107,28 @@ func New(opts Options) (*Server, error) {
 		return nil, err
 	}
 
-	s := &Server{
-		opts: opts, mux: http.NewServeMux(), cfg: cfg, provider: opts.NewProvider(cfg),
-		history: loadHistory(opts.HistoryPath),
+	webCfg := DefaultWebConfig()
+	if opts.WebConfig != nil {
+		webCfg = *opts.WebConfig
 	}
+	if webCfg.Auth.Type == "" {
+		webCfg.Auth.Type = AuthAPIKey
+	}
+
+	sessions := opts.Sessions
+	if sessions == nil {
+		sessions = app.NewSessionManager(app.SessionOptions{TTL: webCfg.SessionTimeout})
+	}
+
+	s := &Server{
+		opts:     opts, mux: http.NewServeMux(), cfg: cfg, provider: opts.NewProvider(cfg),
+		history:  loadHistory(opts.HistoryPath),
+		sessions: sessions, stages: opts.Stages, tasks: opts.Tasks, ci: opts.CI,
+		webCfg:  webCfg,
+		limiter: newRateLimiter(webCfg.RateLimit, time.Minute),
+	}
+	s.hub = NewHub()
+	s.build = NewBuildService(opts.Shell, s.hub, sessions)
 
 	static, err := fs.Sub(staticFiles, "static")
 	if err != nil {
@@ -90,15 +138,41 @@ func New(opts Options) (*Server, error) {
 	s.route("GET", "/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+
+	// Чат и состояние.
 	s.route("GET", "/api/state", s.handleState)
 	s.route("POST", "/api/chat", s.handleChat)
 	s.route("POST", "/api/chat/clear", s.handleClear)
+	s.route("POST", "/api/chat/cancel", s.handleChatCancel)
 	s.route("GET", "/api/cache/stats", s.handleCacheStats)
 	s.route("POST", "/api/cache/clear", s.handleCacheClear)
 	s.route("GET", "/api/settings", s.handleGetSettings)
 	s.route("PUT", "/api/settings", s.handlePutSettings)
 	s.route("POST", "/api/settings/test", s.handleTestSettings)
 	s.route("POST", "/api/models", s.handleModels)
+
+	// Сессии и push-события.
+	s.route("GET", "/api/session", s.handleSessionState)
+	s.route("GET", "/api/events", s.handleEvents)
+
+	// Этапы: точный путь (список) + префикс /api/stages/ (утверждение).
+	s.route("GET", "/api/stages", s.handleStagesList)
+	s.mux.HandleFunc("/api/stages/", s.handleStagesPrefix)
+
+	// Таск-трекер.
+	s.route("GET", "/api/tasks/tree", s.handleTasksTree)
+	s.route("POST", "/api/tasks/sync", s.handleTasksSync)
+	s.route("POST", "/api/tasks/story", s.handleTasksStory)
+	s.route("POST", "/api/tasks/feature", s.handleTasksFeature)
+
+	// Сборка.
+	s.route("POST", "/api/build/start", s.handleBuildStart)
+	s.route("POST", "/api/build/cancel", s.handleBuildCancel)
+	s.route("GET", "/api/build/status", s.handleBuildStatus)
+	s.route("GET", "/api/build/stream", s.handleBuildStream)
+
+	// CI/CD.
+	s.route("POST", "/api/ci/generate", s.handleCIGenerate)
 	return s, nil
 }
 
@@ -149,7 +223,8 @@ func (s *Server) route(method, path string, h http.HandlerFunc) {
 	s.routes[path][method] = h
 }
 
-// ServeHTTP реализует http.Handler: защитные проверки и маршрутизация.
+// ServeHTTP реализует http.Handler: защитные проверки, аутентификация,
+// сессии, rate limiting и маршрутизация.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -161,6 +236,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// localhost-имена.
 	if !s.opts.AllowAnyHost && !isLoopbackHost(r.Host) {
 		http.Error(w, "forbidden host", http.StatusForbidden)
+		return
+	}
+
+	// Аутентификация (все эндпоинты кроме /healthz).
+	if r.URL.Path != "/healthz" && s.webCfg.Auth.Enabled && s.webCfg.Auth.configured() && !s.webCfg.Auth.check(r) {
+		h.Set("WWW-Authenticate", s.webCfg.Auth.realm())
+		writeError(w, http.StatusUnauthorized, "требуется аутентификация")
 		return
 	}
 
@@ -178,6 +260,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	}
+
+	// Сессия + rate limiting для API.
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		id, created := sessionIDFromRequest(r)
+		s.sessions.GetOrCreate(id)
+		s.sessions.Touch(id)
+		if !s.limiter.Allow(id, time.Now()) {
+			writeError(w, http.StatusTooManyRequests, "слишком много запросов; лимит в минуту исчерпан")
+			return
+		}
+		if created {
+			s.setSessionCookie(w, id)
+		}
+		r = r.WithContext(context.WithValue(r.Context(), sessionCtxKey{}, id))
 	}
 
 	s.mux.ServeHTTP(w, r)
@@ -238,8 +335,9 @@ type messageDTO struct {
 	Content string `json:"content"`
 }
 
-// handleState — состояние для первой отрисовки: история, модель, лимиты.
-func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
+// handleState — состояние для первой отрисовки: история, модель, лимиты,
+// снимок сессии (этап, статусы, сборка).
+func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -247,11 +345,19 @@ func (s *Server) handleState(w http.ResponseWriter, _ *http.Request) {
 	for _, m := range s.history {
 		hist = append(hist, messageDTO{Role: m.Role, Content: m.Content})
 	}
+
+	sid := sessionCtxID(r)
+	sess, _ := s.sessions.Snapshot(sid)
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"model":     s.effectiveLocked().Model,
-		"maxTokens": s.cfg.MaxTokens,
-		"busy":      s.busy,
-		"history":   hist,
+		"model":          s.effectiveLocked().Model,
+		"maxTokens":      s.cfg.MaxTokens,
+		"busy":           s.busy,
+		"history":        hist,
+		"session_id":     sid,
+		"current_stage":  sess.CurrentStage,
+		"stage_statuses": sess.StageStatuses,
+		"build":          sess.Build,
 	})
 }
 
