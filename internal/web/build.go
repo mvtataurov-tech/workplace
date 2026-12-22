@@ -6,8 +6,11 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -221,7 +224,7 @@ func (s *Server) handleBuildStart(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	command := trimSpace(req.Command)
+	command := strings.TrimSpace(req.Command)
 	if command == "" {
 		writeError(w, http.StatusBadRequest, "пустая команда")
 		return
@@ -245,7 +248,10 @@ func (s *Server) handleBuildCancel(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil && r.ContentLength > 0 {
 		dec := json.NewDecoder(r.Body)
 		dec.DisallowUnknownFields()
-		_ = dec.Decode(&req) // пустое/битое тело — отмена текущей операции
+		if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			// Битое тело — не ошибка: отменяем текущую операцию.
+			req.ID = ""
+		}
 	}
 	if s.build.Cancel(req.ID) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
