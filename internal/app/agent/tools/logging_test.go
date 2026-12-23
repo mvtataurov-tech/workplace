@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -33,11 +34,12 @@ func TestWithLogging(t *testing.T) {
 }
 
 func TestRedactedArgsJSON(t *testing.T) {
+	secretKey := "sk-" + strings.Repeat("K", 45)
 	out := redactedArgsJSON(map[string]any{
 		"command": "echo hi",
-		"token":   "super-secret-value",
+		"api_key": secretKey,
 	})
 	require.Contains(t, out, "echo hi")
-	// Ключ со словом secret маскируется RedactSecrets.
-	require.NotContains(t, out, "super-secret-value")
+	// Значение маскируется llm.RedactSecrets (sk-ключи → sk-***).
+	require.NotContains(t, out, strings.Repeat("K", 45))
 }

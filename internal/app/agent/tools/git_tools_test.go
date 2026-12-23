@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 
@@ -81,7 +82,7 @@ func TestGitCommit_Errors(t *testing.T) {
 	require.NoError(t, os.WriteFile(dir+"/a.go", []byte("package a"), 0o644))
 	runner := &fakeRunner{result: &shell.ShellResult{}}
 
-	// Несуществующий файл — предметная ошибка до коммита.
+	// Несуществующий файл и path traversal — предметная ошибка до коммита.
 	committer := &fakeCommitter{}
 	tool := NewGitCommitTool(dir, runner, committer)
 	res, err := tool.Execute(context.Background(), map[string]any{
@@ -92,7 +93,7 @@ func TestGitCommit_Errors(t *testing.T) {
 	require.True(t, res.IsError)
 	require.Contains(t, res.Output, "не найдены")
 
-	// Нечего коммитить — понятное сообщение.
+	// Нечего коммитить — понятное сообщение (errors.Is сквозь обёртку).
 	committer.err = fmt.Errorf("обёртка: %w", git.ErrNothingToCommit)
 	res, err = tool.Execute(context.Background(), map[string]any{"message": "feat: x"})
 	require.NoError(t, err)
@@ -117,6 +118,7 @@ func TestGitStatus_Tool(t *testing.T) {
 	require.Contains(t, res.Output, "?? b.go")
 	require.Equal(t, 2, res.Metadata["changed"])
 	require.Equal(t, "git status --porcelain", runner.lastCmd)
+	require.Equal(t, dir, runner.lastWorkDir)
 
 	// Чистое дерево.
 	runner.result = &shell.ShellResult{Stdout: ""}
@@ -124,9 +126,11 @@ func TestGitStatus_Tool(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, res.Output, "чистое")
 
-	// Сбой git — предметная ошибка.
-	runner.err = shell.ErrGitNotFoundLike()
-	_ = runner // смена ошибки не обязательна для проверки; см. ниже отдельный кейс
+	// Сбой команды — предметная ошибка.
+	runner.err = fmt.Errorf("git: not found")
+	res, err = tool.Execute(context.Background(), map[string]any{})
+	require.NoError(t, err)
+	require.True(t, res.IsError)
 }
 
 // --- git_diff (AGENT-GIT-02) -------------------------------------------------------------
