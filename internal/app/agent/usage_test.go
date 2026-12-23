@@ -35,9 +35,9 @@ func TestUsageGuard_CostLimit(t *testing.T) {
 
 func TestUsageGuard_NoLimits(t *testing.T) {
 	g := NewUsageGuard(0, 0)
+	assert.Zero(t, g.MaxTokens()) // 0 — без ограничения
 	g.Add(1<<20, 1<<20)
 	assert.False(t, g.Exceeded())
-	assert.Equal(t, 1<<20, g.MaxTokens()-1<<20+1<<20) // sanity: MaxTokens == 0
 }
 
 func TestUsageGuard_NegativeTokensIgnored(t *testing.T) {
