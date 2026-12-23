@@ -61,6 +61,10 @@ func parseAgentCommand(input string) (agentCommand, bool) {
 	case restLower == "history" || restLower == "история":
 		return agentCommand{Kind: agentCmdHistory}, true
 
+	case restLower == "resume" || restLower == "продолжить":
+		// Без ID — App покажет подсказку «agent resume <id>».
+		return agentCommand{Kind: agentCmdResume}, true
+
 	case strings.HasPrefix(restLower, "resume "):
 		id := strings.TrimSpace(rest[len("resume "):])
 		if id == "" {
