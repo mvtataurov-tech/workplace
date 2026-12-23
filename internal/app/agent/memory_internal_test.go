@@ -29,6 +29,14 @@ func (s memStubTool) Execute(_ context.Context, _ map[string]any) (*ToolResult, 
 	return &ToolResult{Output: s.output}, nil
 }
 
+// permissiveSecurity — политика со всеми инструментами на автоподтверждении:
+// тестовые стабы не входят в defaultToolRisks и считаются RiskHigh.
+func permissiveSecurity() *SecurityPolicy {
+	pol := DefaultSecurityPolicy()
+	pol.AutoApproveRisk = RiskCritical
+	return &pol
+}
+
 // --- buildMessages (AGENT-MEM-07) ---------------------------------------------------
 
 func TestBuildMessages_FullContext(t *testing.T) {
@@ -110,7 +118,7 @@ func TestAutoExtractKnowledge(t *testing.T) {
 			Name:      AttemptCompletionTool,
 			Arguments: map[string]any{"result": "Готово"},
 		}}}, nil).Once()
-	// Суммаризация/извлечение: анализ сессии после attempt_completion.
+	// Анализ сессии после attempt_completion.
 	m.On("Chat", mock.Anything, mock.Anything, mock.Anything).
 		Return(&llm.Response{Content: "- Проект написан на Go 1.21\n- Для тестов нужен PostgreSQL"}, nil).Once()
 
@@ -187,7 +195,7 @@ func TestToolOutputSummarization(t *testing.T) {
 			Enabled: true, ThresholdTokens: 50,
 		}
 
-		a := NewAgent(cfg, AgentDeps{LLM: m})
+		a := NewAgent(cfg, AgentDeps{LLM: m, Security: permissiveSecurity()})
 		_ = a.deps.Registry.Register(memStubTool{name: "big_tool", output: big})
 
 		res, runErr := a.Run(context.Background(), "Большой вывод")
@@ -229,7 +237,7 @@ func TestToolOutputSummarization(t *testing.T) {
 			Enabled: true, ThresholdTokens: 50,
 		}
 
-		a := NewAgent(cfg, AgentDeps{LLM: m})
+		a := NewAgent(cfg, AgentDeps{LLM: m, Security: permissiveSecurity()})
 		_ = a.deps.Registry.Register(memStubTool{name: "file_read", output: big})
 
 		res, runErr := a.Run(context.Background(), "Чтение файла")
@@ -274,17 +282,16 @@ func TestAgent_Run_ShortTermMemoryIntegration(t *testing.T) {
 	a := NewAgent(AgentConfig{Model: "test-model", MaxIterations: 5}, AgentDeps{
 		LLM:       m,
 		ShortTerm: stm,
+		Security:  permissiveSecurity(),
 	})
 	_ = a.deps.Registry.Register(memStubTool{name: "noop", output: "ок"})
 
 	res, runErr := a.Run(context.Background(), "Длинная задача")
 	require.NoError(t, runErr)
 
-	// История зеркалится в краткосрочную память (без суммаризации — всё на месте).
-	require.GreaterOrEqual(t, stm.Len(), 4) // assistant+tool ×2 + tool завершения
-	for _, msg := range stm.Get() {
-		_ = msg
-	}
+	// История зеркалится в краткосрочную память (без суммаризации — всё на месте):
+	// assistant+tool ×2 + tool-сообщение завершения.
+	require.GreaterOrEqual(t, stm.Len(), 5)
 	// Полная история результата не меньше истории памяти.
 	require.GreaterOrEqual(t, len(res.Messages), stm.Len())
 	m.AssertExpectations(t)
