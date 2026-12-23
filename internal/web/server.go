@@ -1,8 +1,8 @@
 // Package web — веб-интерфейс workplace: HTTP-сервер с чатом (стриминг
 // ответов LLM по SSE), редактором настроек, REST API этапов и таск-трекера,
-// стримингом сборки, push-событиями, CI-генерацией и WebSocket-обновлениями
-// задач. Интерфейс — статические файлы, встроенные в бинарник; зависимостей
-// от TUI-пакета нет.
+// стримингом сборки, push-событиями, CI-генерацией, WebSocket-обновлениями
+// задач и AI-агентом (REST + SSE-стрим событий). Интерфейс — статические
+// файлы, встроенные в бинарник; зависимостей от TUI-пакета нет.
 package web
 
 import (
@@ -64,6 +64,12 @@ type Options struct {
 	CI *app.CICDGenerator
 	// WebConfig — конфигурация веб-сервера; nil — дефолты + env override.
 	WebConfig *WebConfig
+
+	// --- AI-агент (AGENT-UI-03) -------------------------------------------
+
+	// Agent — сервис сессий агента: REST /api/agent/* и SSE-стрим событий.
+	// nil — маршруты агента не регистрируются.
+	Agent *AgentService
 }
 
 // Server — HTTP-обработчик веб-интерфейса.
@@ -87,6 +93,7 @@ type Server struct {
 	taskCache *treeCache // кэш дерева задач (инвалидация при изменениях)
 	build     *BuildService
 	ci        *app.CICDGenerator
+	agents    *AgentService // сервис сессий AI-агента (nil — выключен)
 	hub       *Hub
 	webCfg    WebConfig
 	limiter   *rateLimiter
@@ -181,6 +188,12 @@ func New(opts Options) (*Server, error) {
 
 	// CI/CD.
 	s.route("POST", "/api/ci/generate", s.handleCIGenerate)
+
+	// AI-агент (AGENT-UI-03): REST + SSE, если сервис задан.
+	if opts.Agent != nil {
+		s.agents = opts.Agent
+		s.registerAgentRoutes()
+	}
 	return s, nil
 }
 
