@@ -7,6 +7,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -14,7 +16,9 @@ import (
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
 )
 
-// fakeRunner — заглушка ShellExecutor с записью последнего вызова.
+// fakeRunner — заглушка ShellExecutor/StreamShellRunner с записью последнего
+// вызова: Run отдаёт готовый результат, StreamEx адаптирует его к стримингу
+// (построчная отправка в каналы, ошибка завершения в канал done).
 type fakeRunner struct {
 	result      *shell.ShellResult
 	err         error
@@ -26,6 +30,53 @@ func (f *fakeRunner) Run(ctx context.Context, command, workDir string) (*shell.S
 	f.lastCmd = command
 	f.lastWorkDir = workDir
 	return f.result, f.err
+}
+
+// StreamEx — адаптация результата Run к интерфейсу стриминга.
+func (f *fakeRunner) StreamEx(ctx context.Context, command, workDir string) (<-chan string, <-chan string, <-chan error, error) {
+	f.lastCmd = command
+	f.lastWorkDir = workDir
+
+	var outText, errText string
+	exitCode := 0
+	if f.result != nil {
+		outText = f.result.Stdout
+		errText = f.result.Stderr
+		exitCode = f.result.ExitCode
+	}
+
+	stdout := make(chan string)
+	stderr := make(chan string)
+	done := make(chan error, 1)
+
+	feed := func(ch chan<- string, s string) {
+		defer close(ch)
+		for _, line := range strings.Split(s, "\n") {
+			select {
+			case ch <- line:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); feed(stdout, outText) }()
+	go func() { defer wg.Done(); feed(stderr, errText) }()
+	go func() {
+		wg.Wait()
+		switch {
+		case f.err != nil:
+			done <- f.err
+		case exitCode != 0:
+			done <- &shell.ExitError{Command: command, ExitCode: exitCode}
+		default:
+			done <- nil
+		}
+	}()
+
+	return stdout, stderr, done, nil
 }
 
 // --- SafeJoin -------------------------------------------------------------------

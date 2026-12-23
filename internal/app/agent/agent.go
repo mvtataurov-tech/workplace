@@ -60,6 +60,7 @@ type StepLog struct {
 type AgentResult struct {
 	Task             string
 	FinalAnswer      string
+	FilesChanged     []string // изменённые файлы из attempt_completion (AGENT-COMP-01)
 	Iterations       int
 	PromptTokens     int
 	CompletionTokens int
@@ -77,6 +78,7 @@ type SessionRecord struct {
 	Model            string        `json:"model"`
 	Iterations       int           `json:"iterations"`
 	FinalAnswer      string        `json:"final_answer,omitempty"`
+	FilesChanged     []string      `json:"files_changed,omitempty"`
 	Error            string        `json:"error,omitempty"`
 	PromptTokens     int           `json:"prompt_tokens"`
 	CompletionTokens int           `json:"completion_tokens"`
@@ -191,6 +193,11 @@ func (a *Agent) Run(ctx context.Context, task string) (*AgentResult, error) {
 			// Встроенный инструмент завершения задачи.
 			if tc.Name == AttemptCompletionTool {
 				result.FinalAnswer = completionResult(tc.Arguments)
+				// Список изменённых файлов (AGENT-COMP-01): из аргументов
+				// attempt_completion и/или из состояния одноимённого инструмента.
+				if files := completionFiles(tc.Arguments); len(files) > 0 {
+					result.FilesChanged = files
+				}
 				messages = append(messages, llm.Message{
 					Role: "tool", ToolCallID: tc.ID, Content: "Задача завершена.",
 				})
@@ -318,8 +325,8 @@ func (a *Agent) compactHistory(messages []llm.Message) []llm.Message {
 
 	summary := llm.Message{Role: "user", Content: fmt.Sprintf(
 		"[Суммаризация истории] Контекст превысил %d байт; пропущено %d промежуточных "+
-			"сообщений (вызовы инструментов и результаты). Продолжай работу, опираясь "+
-			"на последние события.", a.cfg.MaxContextBytes, dropped)}
+		"сообщений (вызовы инструментов и результаты). Продолжай работу, опираясь "+
+		"на последние события.", a.cfg.MaxContextBytes, dropped)}
 
 	compacted := make([]llm.Message, 0, len(heads)+1+len(tail))
 	compacted = append(compacted, heads...)
@@ -352,6 +359,7 @@ func (a *Agent) saveSession(result *AgentResult, messages []llm.Message, runErr 
 		Model:            a.cfg.Model,
 		Iterations:       result.Iterations,
 		FinalAnswer:      result.FinalAnswer,
+		FilesChanged:     result.FilesChanged,
 		Error:            errMsg,
 		PromptTokens:     result.PromptTokens,
 		CompletionTokens: result.CompletionTokens,
@@ -400,20 +408,43 @@ func attemptCompletionTool() llm.Tool {
 					"type":        "string",
 					"description": "Итоговый ответ пользователю (что сделано и результат).",
 				},
+				"summary": map[string]interface{}{
+					"type":        "string",
+					"description": "Краткое резюме проделанной работы.",
+				},
+				"files_changed": map[string]interface{}{
+					"type":        "array",
+					"description": "Изменённые файлы от корня проекта (необязательно).",
+				},
 			},
-			"required": []string{"result"},
 		},
 	}
 }
 
 // completionResult извлекает финальный ответ из аргументов attempt_completion.
 func completionResult(args map[string]any) string {
-	for _, key := range []string{"result", "reason", "completion"} {
+	for _, key := range []string{"result", "summary", "reason", "completion"} {
 		if v, ok := args[key].(string); ok && v != "" {
 			return v
 		}
 	}
 	return ""
+}
+
+// completionFiles извлекает список изменённых файлов из аргументов
+// attempt_completion (files_changed: массив строк).
+func completionFiles(args map[string]any) []string {
+	list, ok := args["files_changed"].([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(list))
+	for _, v := range list {
+		if s, ok := v.(string); ok && s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // redactArgs сериализует аргументы инструмента в JSON с маскировкой секретов.

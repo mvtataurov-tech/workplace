@@ -3,7 +3,10 @@
 // жизненного цикла разработки.
 package domain
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // ArtifactType — тип артефакта проекта.
 type ArtifactType string
@@ -18,6 +21,19 @@ const (
 
 // AllTypes — все возможные типы артефактов.
 var AllTypes = []ArtifactType{Epic, Requirement, Architecture, ArtifactFeature, ArtifactStory}
+
+// ParseArtifactType разбирает строку в тип артефакта (регистронезависимо).
+// Используется инструментами агента и парсингом входных данных.
+func ParseArtifactType(s string) (ArtifactType, error) {
+	normalized := ArtifactType(strings.ToLower(strings.TrimSpace(s)))
+	for _, t := range AllTypes {
+		if t == normalized {
+			return t, nil
+		}
+	}
+	return "", fmt.Errorf("domain: неизвестный тип артефакта %q (epic, requirement, "+
+		"architecture, feature, story)", s)
+}
 
 // Status — статус прохождения артефакта.
 type Status string
