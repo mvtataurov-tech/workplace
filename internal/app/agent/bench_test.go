@@ -37,8 +37,8 @@ type benchLLM struct {
 }
 
 var (
-	_ LLMProvider     = (*benchLLM)(nil)
-	_ memory.ChatModel = (*benchLLM)(nil)
+	_ LLMProvider      = (*benchLLM)(nil) // ChatWithTools — ReAct-цикл
+	_ memory.ChatModel = (*benchLLM)(nil) // Chat — суммаризация и извлечение знаний
 )
 
 func (l *benchLLM) ChatWithTools(ctx context.Context, messages []llm.Message,
@@ -112,9 +112,21 @@ func (t *benchTool) Execute(ctx context.Context, args map[string]any) (*ToolResu
 	return &ToolResult{Output: fmt.Sprintf("Файл %s записан (%d байт).", path, len(content))}, nil
 }
 
-// --- Вспомогательная сборка агента ----------------------------------------------
+// --- Вспомогательные функции ----------------------------------------------------
 
-func benchAgent(b *testing.B, llmProvider LLMProvider, steps []llm.Response,
+// benchTempDir — временный каталог с очисткой после бенчмарка.
+func benchTempDir(b *testing.B) string {
+	b.Helper()
+	dir, err := os.MkdirTemp("", "agent-bench-")
+	if err != nil {
+		b.Fatalf("временный каталог: %v", err)
+	}
+	b.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+// benchAgent собирает агента со стубом LLM и набором инструментов.
+func benchAgent(b *testing.B, llmStub *benchLLM, steps []llm.Response,
 	tools ...Tool) *Agent {
 	b.Helper()
 	reg := NewToolRegistry()
@@ -123,10 +135,10 @@ func benchAgent(b *testing.B, llmProvider LLMProvider, steps []llm.Response,
 			b.Fatalf("регистрация инструмента: %v", err)
 		}
 	}
-	llmProvider.(*benchLLM).steps = steps
+	llmStub.steps = steps
 	return NewAgent(
 		AgentConfig{Model: "bench-model", MaxIterations: 30},
-		AgentDeps{LLM: llmProvider, Registry: reg}, // WorkDir пуст — без записи сессии на диск
+		AgentDeps{LLM: llmStub, Registry: reg}, // WorkDir пуст — без записи сессии на диск
 	)
 }
 
@@ -135,7 +147,7 @@ func benchAgent(b *testing.B, llmProvider LLMProvider, steps []llm.Response,
 // BenchmarkAgent_SimpleTask — простой ReAct-цикл: один инструмент + завершение.
 // Цель: < 30 секунд (с реальным LLM); здесь измеряется оверхед ядра.
 func BenchmarkAgent_SimpleTask(b *testing.B) {
-	dir := b.TempDir()
+	dir := benchTempDir(b)
 	llmStub := &benchLLM{}
 	a := benchAgent(b, llmStub,
 		[]llm.Response{
@@ -159,7 +171,7 @@ func BenchmarkAgent_SimpleTask(b *testing.B) {
 // BenchmarkAgent_ComplexTask — сложная задача из 10 шагов инструментов
 // + завершение. Цель: < 2 минут (с реальным LLM).
 func BenchmarkAgent_ComplexTask(b *testing.B) {
-	dir := b.TempDir()
+	dir := benchTempDir(b)
 	llmStub := &benchLLM{}
 
 	var steps []llm.Response
@@ -187,7 +199,7 @@ func BenchmarkAgent_ComplexTask(b *testing.B) {
 // BenchmarkToolExecution — скорость выполнения одного инструмента (запись
 // файла). Цель: < 100 мс на вызов без shell_exec.
 func BenchmarkToolExecution(b *testing.B) {
-	dir := b.TempDir()
+	dir := benchTempDir(b)
 	tool := &benchTool{dir: dir}
 	args := map[string]any{"path": "out.txt", "content": strings.Repeat("данные ", 100)}
 
@@ -227,7 +239,7 @@ func BenchmarkMemorySummarization(b *testing.B) {
 func BenchmarkContextBuilding(b *testing.B) {
 	ctx := context.Background()
 
-	lt, err := memory.NewFileBasedMemory(b.TempDir(), 100)
+	lt, err := memory.NewFileBasedMemory(benchTempDir(b), 100)
 	if err != nil {
 		b.Fatalf("долгосрочная память: %v", err)
 	}

@@ -140,8 +140,8 @@ func chatCompletionBody(model string, step scriptedStep) map[string]any {
 				id = fmt.Sprintf("call_%d", i+1)
 			}
 			calls = append(calls, map[string]any{
-				"id":   id,
-				"type": "function",
+				"id":       id,
+				"type":     "function",
 				"function": map[string]any{
 					"name":      tc.Name,
 					"arguments": string(args), // wire-формат: аргументы — JSON-строка
@@ -160,7 +160,7 @@ func chatCompletionBody(model string, step scriptedStep) map[string]any {
 	}
 }
 
-// ToolCalls / ChatCalls — счётчики запросов (с tools и служебных).
+// ToolRequests / ChatCalls — счётчики запросов (с tools и служебных).
 func (s *agentLLM) ToolRequests() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -304,10 +304,8 @@ func TestAgent_CodeRefactoring(t *testing.T) {
 		}},
 		scriptedStep{ToolCalls: []scriptedCall{
 			call("file_write", map[string]any{
-				"path": "math.go",
-				"content": "package calc\n\n" +
-					"// Sum возвращает сумму элементов.\n" +
-					"func Sum(xs []int) int {\n\ttotal := 0\n\tfor _, v := range xs {\n\t\ttotal += v\n\t}\n\treturn total\n}\n",
+				"path":    "math.go",
+				"content": "package calc\n\n// Sum возвращает сумму элементов.\nfunc Sum(xs []int) int {\n\ttotal := 0\n\tfor _, v := range xs {\n\t\ttotal += v\n\t}\n\treturn total\n}\n",
 			}),
 		}},
 		scriptedStep{ToolCalls: []scriptedCall{
@@ -355,10 +353,8 @@ func TestAgent_BugFixing(t *testing.T) {
 		}},
 		scriptedStep{ToolCalls: []scriptedCall{
 			call("file_write", map[string]any{
-				"path": "calc.go",
-				"content": "package calc\n\n" +
-					"// Sum возвращает сумму элементов (пустой срез → 0).\n" +
-					"func Sum(xs []int) int {\n\ttotal := 0\n\tfor _, v := range xs {\n\t\ttotal += v\n\t}\n\treturn total\n}\n",
+				"path":    "calc.go",
+				"content": "package calc\n\n// Sum возвращает сумму элементов (пустой срез → 0).\nfunc Sum(xs []int) int {\n\ttotal := 0\n\tfor _, v := range xs {\n\t\ttotal += v\n\t}\n\treturn total\n}\n",
 			}),
 		}},
 		completion("Баг исправлен: total инициализируется нулём.", "calc.go"),
@@ -398,9 +394,8 @@ func TestAgent_TestGeneration(t *testing.T) {
 		}},
 		scriptedStep{ToolCalls: []scriptedCall{
 			call("file_write", map[string]any{
-				"path": "calc_test.go",
-				"content": "package calc\n\nimport \"testing\"\n\n" +
-					"func TestAdd(t *testing.T) {\n\tif got := Add(2, 3); got != 5 {\n\t\tt.Fatalf(\"Add(2,3) = %d, хотят 5\", got)\n\t}\n}\n",
+				"path":    "calc_test.go",
+				"content": "package calc\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif got := Add(2, 3); got != 5 {\n\t\tt.Fatalf(\"Add(2,3) = %d, хотят 5\", got)\n\t}\n}\n",
 			}),
 		}},
 		scriptedStep{ToolCalls: []scriptedCall{

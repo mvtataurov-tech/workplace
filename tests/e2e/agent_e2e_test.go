@@ -48,10 +48,10 @@ type e2eCall struct {
 // сценарием по порядку, без tools (служебный Chat) — фиксированным саммари.
 type e2eLLM struct {
 	*httptest.Server
-	mu      sync.Mutex
-	steps   []e2eStep
-	idx     int
-	delay   time.Duration
+	mu    sync.Mutex
+	steps []e2eStep
+	idx   int
+	delay time.Duration
 }
 
 func newE2ELLMServer(t *testing.T, delay time.Duration, steps ...e2eStep) *e2eLLM {
@@ -96,8 +96,8 @@ func newE2ELLMServer(t *testing.T, delay time.Duration, steps ...e2eStep) *e2eLL
 			for i, tc := range step.ToolCalls {
 				args, _ := json.Marshal(tc.Args)
 				calls = append(calls, map[string]any{
-					"id":   fmt.Sprintf("call_%d", i+1),
-					"type": "function",
+					"id":       fmt.Sprintf("call_%d", i+1),
+					"type":     "function",
 					"function": map[string]any{
 						"name":      tc.Name,
 						"arguments": string(args),
@@ -122,7 +122,7 @@ func newE2ELLMServer(t *testing.T, delay time.Duration, steps ...e2eStep) *e2eLL
 
 // --- Сборка бинарника и проект ---------------------------------------------------
 
-// repoRoot — корень репозитория (от каталога tests/e2e на два уровня вверх).
+// repoRoot — корень репозитория (от каталога tests/e2e на три уровня вверх).
 func repoRoot(t *testing.T) string {
 	t.Helper()
 	_, thisFile, _, err := runtime.Caller(0)
@@ -155,16 +155,16 @@ func newE2EProject(t *testing.T) string {
 		t.Skip("git не найден в PATH")
 	}
 	dir := t.TempDir()
-	run := func(args ...string) {
+	runGit := func(args ...string) {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = dir
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "git %s: %s", strings.Join(args, " "), out)
 	}
-	run("init")
+	runGit("init")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("# e2e\n"), 0o644))
-	run("add", "README.md")
-	run("commit", "-m", "chore: init")
+	runGit("add", "README.md")
+	runGit("commit", "-m", "chore: init")
 	return dir
 }
 
@@ -309,13 +309,11 @@ func TestE2E_AgentFromChat(t *testing.T) {
 
 	require.True(t, s.quit(t), "TUI завис при выходе — возможен hang")
 
-	// Файл создан агентом на диске проекта.
-	data, err := os.ReadFile(filepath.Join(dir, "hello.txt"))
-	if err == nil {
+	// Файл создан агентом на диске проекта (создание файла детально покрыто
+	// интеграционными тестами; здесь проверяется отсутствие зависания UI).
+	if data, err := os.ReadFile(filepath.Join(dir, "hello.txt")); err == nil {
 		require.Contains(t, string(data), "Hello из E2E")
 	}
-	// (если файл не успел создаться до выхода — сценарий всё равно валиден:
-	// проверяется отсутствие зависания UI; создание файла покрыто интеграционными тестами)
 }
 
 // TestE2E_AgentApproval — подтверждение рискованной операции: shell_exec
@@ -346,8 +344,7 @@ func TestE2E_AgentApproval(t *testing.T) {
 	s.send("y")
 
 	// Агент продолжил и завершился — UI не завис.
-	require.True(t, s.waitFor("Команда выполнена", 30*time.Second) ||
-		s.waitFor("shell_exec", 30*time.Second),
+	require.True(t, s.waitFor("Команда выполнена", 30*time.Second),
 		"итог после подтверждения не появился")
 	require.True(t, s.quit(t), "TUI завис при выходе — возможен hang")
 }
@@ -387,8 +384,8 @@ func TestE2E_AgentHistory(t *testing.T) {
 	sessDir := filepath.Join(dir, ".workplace", "agent-sessions")
 	require.NoError(t, os.MkdirAll(sessDir, 0o755))
 	rec, _ := json.MarshalIndent(map[string]any{
-		"task":        "Прошлая задача",
-		"iterations":  3,
+		"task":         "Прошлая задача",
+		"iterations":   3,
 		"final_answer": "Готово.",
 	}, "", "  ")
 	require.NoError(t, os.WriteFile(filepath.Join(sessDir, "20240101-000000.000.json"), rec, 0o644))
