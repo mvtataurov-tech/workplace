@@ -19,7 +19,6 @@ import (
 
 	"github.com/mvtataurov-tech/workplace/internal/app/agent"
 	"github.com/mvtataurov-tech/workplace/internal/app/agent/tools"
-	"github.com/mvtataurov-tech/workplace/internal/infrastructure/git"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
 )
@@ -116,6 +115,7 @@ func main() {
 
 	runner := shell.NewShellRunner(shell.WithTimeout(time.Minute))
 	reg := agent.NewToolRegistry()
+	// GitCommitTool (git_commit) добавляется так же: tools.NewGitCommitTool(".", runner, gitManager).
 	if err := tools.RegisterAll(reg,
 		tools.NewFileWriteTool("."),
 		tools.NewFileReadTool("."),
@@ -127,8 +127,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	_ = git.DefaultBranch // пример: GitManager доступен для git_commit-инструмента
-
 	a := agent.NewAgent(
 		agent.AgentConfig{
 			Model:         envOr("WORKPLACE_LLM_MODEL", "qwen2.5-coder"),
@@ -137,8 +135,8 @@ func main() {
 		agent.AgentDeps{
 			LLM:       client,
 			Registry:  reg,
-			Security:  &policy,          // политика из примера
-			Approval:  stdinApproval(),  // подтверждение рискованных операций
+			Security:  &policy,         // политика из примера
+			Approval:  stdinApproval(), // подтверждение рискованных операций
 			Usage:     agent.NewUsageGuard(policy.MaxTokensPerSession, 0), // лимит токенов
 			SessionID: "example-policy",
 		},
