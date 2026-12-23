@@ -2,7 +2,6 @@ package memory_test
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -118,4 +117,17 @@ func TestLongTermMemory_FileBased_MaxEntriesEviction(t *testing.T) {
 	time.Sleep(2 * time.Millisecond)
 	require.NoError(t, m.Store("b", "вторая", nil))
 	time.Sleep(2 * time.Millisecond)
-	require.NoError(t, m.Store("c", 
+	require.NoError(t, m.Store("c", "самая свежая", nil))
+
+	all, err := m.List()
+	require.NoError(t, err)
+	require.Len(t, all, 2) // вытеснена самая старая запись «a»
+
+	keys := map[string]bool{}
+	for _, e := range all {
+		keys[e.Key] = true
+	}
+	require.False(t, keys["a"])
+	require.True(t, keys["b"])
+	require.True(t, keys["c"])
+}
