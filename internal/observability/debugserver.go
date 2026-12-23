@@ -46,6 +46,7 @@ func Start(addr string) (*http.Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("observability: прослушивание %s: %w", addr, err)
 	}
+	srv.Addr = ln.Addr().String()
 	go func() { _ = srv.Serve(ln) }()
 	return srv, nil
 }

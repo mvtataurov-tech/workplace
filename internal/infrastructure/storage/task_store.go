@@ -8,8 +8,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mvtataurov-tech/workplace/internal/domain"
+	"github.com/mvtataurov-tech/workplace/internal/pkg/metrics"
 )
 
 // Подпапки хранилища задач внутри .workplace/.
@@ -35,6 +37,7 @@ const (
 //
 // Формат — Markdown + YAML front-matter (id, type, title, parent_id,
 // status, priority; у историй ещё branch, pr, external_id и external_url).
+// Операции наблюдаются метриками (длительности и ошибки по op).
 type TaskStore struct {
 	dir string
 }
@@ -56,6 +59,16 @@ func (s *TaskStore) path(sub, id string) string {
 
 // SaveFeature сохраняет фичу.
 func (s *TaskStore) SaveFeature(f *domain.Feature) error {
+	start := time.Now()
+	err := s.saveFeature(f)
+	metrics.ObserveOp("tasks.save_feature", time.Since(start))
+	if err != nil {
+		metrics.IncErrors("tasks.save_feature", "write")
+	}
+	return err
+}
+
+func (s *TaskStore) saveFeature(f *domain.Feature) error {
 	if err := f.Validate(); err != nil {
 		return err
 	}
@@ -79,6 +92,16 @@ func (s *TaskStore) SaveFeature(f *domain.Feature) error {
 
 // SaveStory сохраняет историю.
 func (s *TaskStore) SaveStory(st *domain.Story) error {
+	start := time.Now()
+	err := s.saveStory(st)
+	metrics.ObserveOp("tasks.save_story", time.Since(start))
+	if err != nil {
+		metrics.IncErrors("tasks.save_story", "write")
+	}
+	return err
+}
+
+func (s *TaskStore) saveStory(st *domain.Story) error {
 	if err := st.Validate(); err != nil {
 		return err
 	}
@@ -114,6 +137,16 @@ func (s *TaskStore) SaveStory(st *domain.Story) error {
 
 // LoadFeature загружает фичу (ErrNotFound, если нет).
 func (s *TaskStore) LoadFeature(id string) (*domain.Feature, error) {
+	start := time.Now()
+	f, err := s.loadFeature(id)
+	metrics.ObserveOp("tasks.load_feature", time.Since(start))
+	if err != nil && errors.Is(err, ErrNotFound) {
+		metrics.IncErrors("tasks.load_feature", "not_found")
+	}
+	return f, err
+}
+
+func (s *TaskStore) loadFeature(id string) (*domain.Feature, error) {
 	fields, content, err := readTask(s.path(FeaturesDir, id), id)
 	if err != nil {
 		return nil, err
@@ -134,19 +167,28 @@ func (s *TaskStore) LoadFeature(id string) (*domain.Feature, error) {
 
 // LoadStory загружает историю (ErrNotFound, если нет).
 func (s *TaskStore) LoadStory(id string) (*domain.Story, error) {
+	start := time.Now()
+	st, err := s.loadStory(id)
+	metrics.ObserveOp("tasks.load_story", time.Since(start))
+	if err != nil && errors.Is(err, ErrNotFound) {
+		metrics.IncErrors("tasks.load_story", "not_found")
+	}
+	return st, err
+}
+
+func (s *TaskStore) loadStory(id string) (*domain.Story, error) {
 	fields, content, err := readTask(s.path(StoriesDir, id), id)
 	if err != nil {
 		return nil, err
 	}
 	st := &domain.Story{
-		ID:       fields[fieldID],
-		ParentID: fields[fieldParentID],
-		Title:    fields[fieldTitle],
-		Status:   domain.TaskStatus(fields[fieldStatus]),
-		Priority: domain.Priority(fields[fieldPriority]),
-		Branch:   fields[fieldBranch],
-		Content:  content,
-
+		ID:          fields[fieldID],
+		ParentID:    fields[fieldParentID],
+		Title:       fields[fieldTitle],
+		Status:      domain.TaskStatus(fields[fieldStatus]),
+		Priority:    domain.Priority(fields[fieldPriority]),
+		Branch:      fields[fieldBranch],
+		Content:     content,
 		ExternalID:  fields[fieldExtID],
 		ExternalURL: fields[fieldExtURL],
 	}
@@ -163,15 +205,39 @@ func (s *TaskStore) LoadStory(id string) (*domain.Story, error) {
 	return st, nil
 }
 
+// UpdateStoryStatus меняет статус истории (load + save одним вызовом;
+// используется вместо цикла Load/Save на стороне приложения).
+func (s *TaskStore) UpdateStoryStatus(id string, status domain.TaskStatus) error {
+	if !domain.IsValidTaskStatus(status) {
+		return fmt.Errorf("storage: история %q: неизвестный статус %q", id, status)
+	}
+	st, err := s.loadStory(id)
+	if err != nil {
+		return err
+	}
+	st.Status = status
+	return s.saveStory(st)
+}
+
 // ListFeatures возвращает все фичи, отсортированные по ID.
 func (s *TaskStore) ListFeatures() ([]*domain.Feature, error) {
+	start := time.Now()
+	out, err := s.listFeatures()
+	metrics.ObserveOp("tasks.list_features", time.Since(start))
+	if err != nil {
+		metrics.IncErrors("tasks.list_features", "read")
+	}
+	return out, err
+}
+
+func (s *TaskStore) listFeatures() ([]*domain.Feature, error) {
 	ids, err := listIDs(filepath.Join(s.dir, FeaturesDir))
 	if err != nil {
 		return nil, err
 	}
 	var out []*domain.Feature
 	for _, id := range ids {
-		f, err := s.LoadFeature(id)
+		f, err := s.loadFeature(id)
 		if err != nil {
 			return nil, err
 		}
@@ -182,13 +248,23 @@ func (s *TaskStore) ListFeatures() ([]*domain.Feature, error) {
 
 // ListStories возвращает все истории, отсортированные по ID.
 func (s *TaskStore) ListStories() ([]*domain.Story, error) {
+	start := time.Now()
+	out, err := s.listStories()
+	metrics.ObserveOp("tasks.list_stories", time.Since(start))
+	if err != nil {
+		metrics.IncErrors("tasks.list_stories", "read")
+	}
+	return out, err
+}
+
+func (s *TaskStore) listStories() ([]*domain.Story, error) {
 	ids, err := listIDs(filepath.Join(s.dir, StoriesDir))
 	if err != nil {
 		return nil, err
 	}
 	var out []*domain.Story
 	for _, id := range ids {
-		st, err := s.LoadStory(id)
+		st, err := s.loadStory(id)
 		if err != nil {
 			return nil, err
 		}
