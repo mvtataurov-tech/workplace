@@ -63,6 +63,9 @@ type ToolResult struct {
 	// IsError — true, если это ошибка: попадает в контекст как негативный
 	// observation, но не прерывает ReAct-цикл.
 	IsError bool `json:"is_error,omitempty"`
+	// Risk — уровень риска выполненной операции (AGENT-SEC-01). Проставляется
+	// агентом по ClassifyOperation и используется UI для отображения бейджа риска.
+	Risk OperationRisk `json:"risk,omitempty"`
 	// Metadata — доп. данные (например, путь файла, exit code).
 	Metadata map[string]any `json:"metadata,omitempty"`
 }

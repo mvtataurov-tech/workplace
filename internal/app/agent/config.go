@@ -34,6 +34,11 @@ type AgentConfig struct {
 	// (имена клиентов из секции mcp config.yaml, например «gateway»).
 	// Пустой список — разрешены все настроенные серверы.
 	AllowedMCPServers []string `yaml:"allowed_mcp_servers"`
+
+	// Security — политика безопасности агента (AGENT-SEC-02): уровень риска
+	// автоподтверждения, whitelist/blacklist команд, заблокированные пути и
+	// лимиты. Загружается из секции agent.security того же config.yaml.
+	Security SecurityPolicy `yaml:"security"`
 }
 
 // withDefaults возвращает копию конфигурации с заполненными значениями по умолчанию.
@@ -54,6 +59,12 @@ func (c AgentConfig) withDefaults() AgentConfig {
 	return out
 }
 
+// SecurityPolicyWithDefaults возвращает нормализованную политику безопасности
+// конфигурации (значения по умолчанию для незаполненных полей).
+func (c AgentConfig) SecurityPolicyWithDefaults() SecurityPolicy {
+	return c.Security.withDefaults()
+}
+
 // agentYAML — секция «agent» в config.yaml проекта.
 type agentYAML struct {
 	Agent AgentConfig `yaml:"agent"`
@@ -62,7 +73,7 @@ type agentYAML struct {
 // LoadAgentConfig загружает конфигурацию агента из YAML-файла
 // (секция agent) и применяет значения по умолчанию.
 func LoadAgentConfig(path string) (*AgentConfig, error) {
-	data, err := os.ReadFile(path)
+	data, err := readFileForConfig(path)
 	if err != nil {
 		return nil, fmt.Errorf("agent: чтение конфигурации %s: %w", path, err)
 	}
@@ -72,4 +83,10 @@ func LoadAgentConfig(path string) (*AgentConfig, error) {
 	}
 	cfg := f.Agent.withDefaults()
 	return &cfg, nil
+}
+
+// readFileForConfig читает файл конфигурации проекта (общий хелпер для
+// LoadAgentConfig и LoadSecurityPolicy).
+func readFileForConfig(path string) ([]byte, error) {
+	return os.ReadFile(path)
 }
