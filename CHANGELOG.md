@@ -1,0 +1,59 @@
+# Changelog
+
+Все значимые изменения проекта документируются в этом файле.
+Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
+
+## [Unreleased]
+
+### Добавлено — AI-агент: финальная полировка (AGENT-TEST-01…08)
+
+#### Тесты
+
+- **Интеграционные тесты агента** (`tests/integration/agent_test.go`, тег `integration`):
+  семь сценариев ReAct-цикла на настоящих git/shell/ФС с mock LLM (httptest,
+  OpenAI wire-format c `tool_calls`): создание файла, рефакторинг кода,
+  исправление бага через чтение вывода команды, генерация тестов для функции,
+  многошаговая задача (5+ шагов), подтверждение операции пользователем
+  (approve/reject) и переполнение контекста с суммаризацией истории.
+  Проверка: файлы созданы, коммиты сделаны, сессия сохранена, логи корректны.
+- **E2E-тесты TUI** (`tests/e2e/agent_e2e_test.go`, тег `e2e`): реальный
+  бинарник `cmd/workplace` запускается в псевдотерминале (`script(1)`),
+  команды подаются с клавиатуры, LLM — фейковый сервер. Сценарии: запуск
+  агента из чата, подтверждение операции (модалка), отмена `Ctrl+C`,
+  просмотр истории сессий. Проверка: UI не зависает.
+- **Бенчмарки** (`internal/app/agent/bench_test.go`):
+  `BenchmarkAgent_SimpleTask`, `BenchmarkAgent_ComplexTask` (10 шагов),
+  `BenchmarkToolExecution`, `BenchmarkMemorySummarization`,
+  `BenchmarkContextBuilding`. Целевые показатели: простая задача < 30 с,
+  сложная < 2 мин, инструмент < 100 мс (без shell_exec), суммаризация < 5 с.
+
+#### Документация и примеры
+
+- `examples/agent/basic` — программный запуск агента;
+- `examples/agent/custom_tool` — собственный инструмент (`agent.Tool`);
+- `examples/agent/custom_policy` — политика безопасности, подтверждение
+  операций и лимит токенов сессии;
+- README: секция «AI-агент» с примерами команд чата;
+- `doc/requirements.md`: секция «AI-агент» с ID AGENT-* (включая AGENT-TEST-*);
+- `configs/config.example.yaml`: секция `agent` (model, max_iterations,
+  security); `configs/workplace.example.env`: блок переменных агента;
+- Makefile: цели `test-e2e` и `bench-agent`.
+
+### Миграция
+
+Breaking changes нет — агент **opt-in**: включается командой чата `agent`
+или программно через `agent.NewAgent`. Существующие конфигурации
+совместимы; новые ключи секции `agent:` необязательны (применяются
+значения по умолчанию).
+
+### Известные ограничения
+
+- Требует LLM с поддержкой **function calling** (tool use); модели без
+  tool use вернут только текстовые ответы — агент завершится первой же
+  итерацией без инструментов.
+- Безопасность зависит от конфигурации: при пустом `security.allowed_commands`
+  разрешены все shell-команды (кроме blacklist); без `Approval`-колбэка
+  операции выше `auto_approve_risk` отклоняются (fail-closed).
+- E2E-тесты требуют POSIX (`script(1)`); на Windows — skip.
+- Суммаризация истории и извлечение знаний требуют модель, удовлетворяющую
+  обычный `Chat` (есть у всех провайдеров проекта).
