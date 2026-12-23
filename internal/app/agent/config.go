@@ -17,14 +17,23 @@ const (
 
 // AgentConfig — конфигурация агента.
 type AgentConfig struct {
-	Model            string  `yaml:"model"`             // модель LLM (пусто — из Config провайдера)
-	MaxIterations    int     `yaml:"max_iterations"`    // лимит шагов ReAct-цикла
-	MaxTokensPerStep int     `yaml:"max_tokens_per_step"`
-	Temperature      float64 `yaml:"temperature"`
-	SystemPrompt     string  `yaml:"system_prompt"`    // пустой — DefaultSystemPrompt (шаблон)
-	ProjectName      string  `yaml:"project_name"`     // подстановка в шаблон промпта
-	Language         string  `yaml:"language"`         // язык ответов (ru/en)
-	MaxContextBytes  int     `yaml:"max_context_bytes"` // порог суммаризации истории
+	Model            string   `yaml:"model"`              // модель LLM (пусто — из Config провайдера)
+	MaxIterations    int      `yaml:"max_iterations"`     // лимит шагов ReAct-цикла
+	MaxTokensPerStep int      `yaml:"max_tokens_per_step"`
+	Temperature      float64  `yaml:"temperature"`
+	SystemPrompt     string   `yaml:"system_prompt"`     // пустой — DefaultSystemPrompt (шаблон)
+	ProjectName      string   `yaml:"project_name"`      // подстановка в шаблон промпта
+	Language         string   `yaml:"language"`          // язык ответов (ru/en)
+	MaxContextBytes  int      `yaml:"max_context_bytes"` // порог суммаризации истории
+
+	// AllowedCommands — whitelist базовых команд инструмента shell_exec
+	// (первое слово командной строки). Пустой список — разрешены все команды.
+	AllowedCommands []string `yaml:"allowed_commands"`
+
+	// AllowedMCPServers — whitelist MCP-серверов инструмента mcp_call
+	// (имена клиентов из секции mcp config.yaml, например «gateway»).
+	// Пустой список — разрешены все настроенные серверы.
+	AllowedMCPServers []string `yaml:"allowed_mcp_servers"`
 }
 
 // withDefaults возвращает копию конфигурации с заполненными значениями по умолчанию.
