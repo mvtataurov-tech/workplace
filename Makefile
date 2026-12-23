@@ -2,7 +2,7 @@
 GO ?= go
 PKGS := ./internal/...
 
-.PHONY: test test-integration test-cover test-race test-cover-modules test-ci fmt vet
+.PHONY: test test-integration test-cover test-race test-cover-modules test-ci fmt vet bench bench-storage bench-app bench-llm
 
 # Все юнит-тесты (без реального API; интеграционные LLM-тесты пропускаются без OPENAI_API_KEY).
 test:
@@ -42,3 +42,21 @@ vet:
 test-ci: fmt vet test-race test-cover
 	./scripts/check_coverage.sh coverage.out
 	@echo "Все проверки пройдены"
+
+# --- Бенчмарки производительности -------------------------------------------------
+
+# Все бенчмарки критических путей (ListByStage, ContextBuilder, TaskSync, LLM Stream).
+bench:
+	$(GO) test -run='^$$' -bench=. -benchmem $(PKGS)
+
+# Только хранилище: ListByStage (индекс/наивный путь), UpdateStatuses batch.
+bench-storage:
+	$(GO) test -run='^$$' -bench='ListByStage|UpdateStatus' -benchmem ./internal/infrastructure/storage/
+
+# Только прикладной слой: сборка контекста и синхронизация статусов.
+bench-app:
+	$(GO) test -run='^$$' -bench='ContextBuilder|TaskSync' -benchmem ./internal/app/
+
+# Только LLM: пропускная способность стриминга (httptest SSE-сервер).
+bench-llm:
+	$(GO) test -run='^$$' -bench=LLMStream -benchmem ./internal/infrastructure/llm/

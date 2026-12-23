@@ -60,13 +60,11 @@ func (s *benchTaskStore) ListStories() ([]*domain.Story, error) {
 	return out, nil
 }
 
-// benchSyncGit — фейковый git: PullRequestState имитирует внешний процесс
-// gh pr view (задержкой не обременяемся, считаем вызовы). При batch == true
-// реализует batchPRStater (один вызов на все ветки).
+// benchSyncGit — фейковый git без batch-метода: PullRequestState имитирует
+// внешний процесс gh pr view (счётчик вызовов — сколько раз «запустился gh»).
 type benchSyncGit struct {
-	batch     bool
-	prCalls   atomic.Int64 // число внешних «процессов» gh
-	branch    string
+	prCalls atomic.Int64
+	branch  string
 }
 
 func (g *benchSyncGit) CreateBranch(string) error { return nil }
@@ -83,7 +81,13 @@ func (g *benchSyncGit) PullRequestState(string) (string, error) {
 	return "OPEN", nil
 }
 
-func (g *benchSyncGit) PullRequestStates(branches []string) (map[string]string, error) {
+// benchBatchGit — тот же фейковый git + batchPRStater: состояния PR для всех
+// веток одним вызовом (gh pr list).
+type benchBatchGit struct {
+	benchSyncGit
+}
+
+func (g *benchBatchGit) PullRequestStates(branches []string) (map[string]string, error) {
 	g.prCalls.Add(1) // один внешний процесс на все ветки
 	out := make(map[string]string, len(branches))
 	for _, b := range branches {
@@ -110,7 +114,7 @@ func benchStories(n int) *benchTaskStore {
 // gh pr view (лимит syncParallelism = 8).
 func BenchmarkTaskSync_50_PerBranch(b *testing.B) {
 	store := benchStories(50)
-	gitMock := &benchSyncGit{batch: false}
+	gitMock := &benchSyncGit{}
 	svc := NewTaskService(store, gitMock)
 
 	b.ReportAllocs()
@@ -126,7 +130,7 @@ func BenchmarkTaskSync_50_PerBranch(b *testing.B) {
 // BenchmarkTaskSync_50_Batch — batch-путь: один gh pr list на все ветки.
 func BenchmarkTaskSync_50_Batch(b *testing.B) {
 	store := benchStories(50)
-	gitMock := &benchSyncGit{batch: true}
+	gitMock := &benchBatchGit{}
 	svc := NewTaskService(store, gitMock)
 
 	b.ReportAllocs()
@@ -139,11 +143,11 @@ func BenchmarkTaskSync_50_Batch(b *testing.B) {
 	b.Logf("внешних вызовов gh: %d", gitMock.prCalls.Load())
 }
 
-// BenchmarkTaskSyncAsync — стоимость запуска фоновой синхронизации
-// (не блокирует UI): сам прогон + доставка результата в канал.
+// BenchmarkTaskSyncAsync — стоимость фоновой синхронизации (не блокирует UI):
+// запуск горутины + доставка результата в канал.
 func BenchmarkTaskSyncAsync(b *testing.B) {
 	store := benchStories(50)
-	gitMock := &benchSyncGit{batch: true}
+	gitMock := &benchBatchGit{}
 	svc := NewTaskService(store, gitMock)
 
 	b.ResetTimer()

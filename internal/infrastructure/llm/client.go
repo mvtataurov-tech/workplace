@@ -13,6 +13,9 @@ import (
 	"time"
 
 	openai "github.com/sashabaranov/go-openai"
+
+	"github.com/mvtataurov-tech/workplace/internal/pkg/metrics"
+	"github.com/mvtataurov-tech/workplace/internal/pkg/ttlcache"
 )
 
 // Классифицированные ошибки клиента.
@@ -30,12 +33,19 @@ var (
 // Клиент повторяет запросы при таймаутах, 429 и 5xx (retry.go), обрезает
 // слишком большой контекст, переключается на запасную модель и, если
 // передан кэш, отвечает из него без обращения к API.
+//
+// Производительность: HTTP-пул соединений (DefaultTransport), TTL-кэш
+// списка моделей (models.go) и метрики длительностей/ошибок каждого запроса
+// (op = llm.chat / llm.stream / llm.chat_tools).
 type LLMClient struct {
 	config Config
 	client *openai.Client // запросы Chat (общий таймаут)
 
 	// streamClient — клиент для Stream: без общего таймаута на тело ответа.
 	streamClient *openai.Client
+
+	// models — TTL-кэш списка моделей (ListModels).
+	models *ttlcache.Cache[[]string]
 
 	retry   RetryConfig                                      // действующие настройки повторов
 	cache   *Cache                                           // кэш ответов (nil — без кэша)
@@ -54,7 +64,13 @@ var _ LLMProvider = (*LLMClient)(nil)
 //	client := NewLLMClient(config, NewCache(".workplace/cache/llm"))
 func NewLLMClient(config Config, cache ...*Cache) *LLMClient {
 	cfg := config.WithDefaults()
-	c := &LLMClient{config: cfg, retry: cfg.Retry.Effective(), sleep: sleepCtx, now: time.Now}
+	c := &LLMClient{
+		config: cfg,
+		retry:  cfg.Retry.Effective(),
+		sleep:  sleepCtx,
+		now:    time.Now,
+		models: ttlcache.New[[]string](ModelListTTL),
+	}
 	for _, ch := range cache {
 		if ch != nil {
 			c.cache = ch
@@ -62,9 +78,11 @@ func NewLLMClient(config Config, cache ...*Cache) *LLMClient {
 		}
 	}
 
+	// Пул соединений: явный транспорт с MaxIdleConnsPerHost вместо
+	// http.DefaultTransport (там всего 2 idle-соединения на хост).
 	base := cfg.Transport
 	if base == nil {
-		base = http.DefaultTransport
+		base = DefaultTransport()
 	}
 
 	openaiCfg := openai.DefaultConfig(cfg.APIKey)
@@ -80,7 +98,7 @@ func NewLLMClient(config Config, cache ...*Cache) *LLMClient {
 	streamCfg := openaiCfg
 	streamBase := cfg.Transport
 	if streamBase == nil {
-		t := http.DefaultTransport.(*http.Transport).Clone()
+		t := DefaultTransport()
 		t.ResponseHeaderTimeout = cfg.Timeout
 		streamBase = t
 	}
@@ -125,8 +143,17 @@ func (c *LLMClient) Config() Config {
 }
 
 // Chat отправляет диалог и возвращает полный ответ (непоточный режим).
-// Если ответ есть в кэше, API не вызывается.
+// Если ответ есть в кэше, API не вызывается. Длительность и класс ошибки
+// пишутся в метрики (op = llm.chat).
 func (c *LLMClient) Chat(ctx context.Context, messages []Message, opts ChatOptions) (*Response, error) {
+	start := time.Now()
+	resp, err := c.doChat(ctx, messages, opts)
+	observeRequest("chat", start, err)
+	return resp, err
+}
+
+// doChat — тело Chat без обёртки метрик.
+func (c *LLMClient) doChat(ctx context.Context, messages []Message, opts ChatOptions) (*Response, error) {
 	key := c.cacheKey(messages, opts)
 	if cached, ok := c.cacheLookup(key, opts); ok {
 		return &Response{
@@ -186,6 +213,13 @@ func (c *LLMClient) Chat(ctx context.Context, messages []Message, opts ChatOptio
 // Кэш здесь не используется: ключ кэша не учитывает список инструментов,
 // а диалоги с инструментами короткоживущие (цикл валидатора на один прогон).
 func (c *LLMClient) ChatWithTools(ctx context.Context, messages []Message, tools []Tool, opts ChatOptions) (*Response, error) {
+	start := time.Now()
+	resp, err := c.doChatWithTools(ctx, messages, tools, opts)
+	observeRequest("chat_tools", start, err)
+	return resp, err
+}
+
+func (c *LLMClient) doChatWithTools(ctx context.Context, messages []Message, tools []Tool, opts ChatOptions) (*Response, error) {
 	opts.Tools = tools // buildRequest кладёт инструменты в запрос
 
 	resp, run, err := runWithRetry(ctx, c, "chat_tools", messages, opts,
@@ -252,7 +286,18 @@ const terminalGrace = 200 * time.Millisecond
 // Stream отправляет диалог и возвращает канал потоковых фрагментов.
 // Канал закрывается после получения [DONE] или при ошибке —
 // в последнем чанке будет Done == true (и, возможно, Err).
+//
+// В метрики (op = llm.stream) пишется длительность установки соединения
+// и ошибки до первого фрагмента; ошибки чтения потока приходят через
+// канал (StreamChunk.Err).
 func (c *LLMClient) Stream(ctx context.Context, messages []Message, opts ChatOptions) (<-chan StreamChunk, error) {
+	start := time.Now()
+	ch, err := c.doStream(ctx, messages, opts)
+	observeRequest("stream", start, err)
+	return ch, err
+}
+
+func (c *LLMClient) doStream(ctx context.Context, messages []Message, opts ChatOptions) (<-chan StreamChunk, error) {
 	key := c.cacheKey(messages, opts)
 	if cached, ok := c.cacheLookup(key, opts); ok {
 		return replayCached(ctx, cached), nil
@@ -414,6 +459,35 @@ func (c *LLMClient) pumpStream(ctx context.Context, stream *openai.ChatCompletio
 				}
 			}
 		}
+	}
+}
+
+// --- Метрики ---------------------------------------------------------------------
+
+// observeRequest пишет длительность операции и класс ошибки в метрики:
+// workplace_op_duration_seconds{op="llm.<op>"} и workplace_errors_total.
+func observeRequest(op string, start time.Time, err error) {
+	metrics.ObserveOp("llm."+op, time.Since(start))
+	if err != nil {
+		metrics.IncErrors("llm."+op, errorKind(err))
+	}
+}
+
+// errorKind классифицирует ошибку запроса для метрики workplace_errors_total.
+func errorKind(err error) string {
+	switch {
+	case errors.Is(err, ErrTimeout), errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, ErrNetwork):
+		return "network"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	default:
+		var apiErr *openai.APIError
+		if errors.As(err, &apiErr) {
+			return "api"
+		}
+		return "other"
 	}
 }
 

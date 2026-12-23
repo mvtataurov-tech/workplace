@@ -7,6 +7,7 @@
 //	go run ./cmd/workplace-web                       # http://127.0.0.1:8080
 //	go run ./cmd/workplace-web -addr 127.0.0.1:9000
 //	go run ./cmd/workplace-web -dir /path/to/project
+//	go run ./cmd/workplace-web -debug-addr 127.0.0.1:6060   # pprof + /metrics
 //
 // Конфигурация веб-сервера — секция web в .workplace/config.yaml плюс
 // переменные окружения WORKPLACE_WEB_* (host, port, auth, rate limit).
@@ -33,6 +34,7 @@ import (
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/storage"
+	"github.com/mvtataurov-tech/workplace/internal/observability"
 	"github.com/mvtataurov-tech/workplace/internal/web"
 )
 
@@ -49,6 +51,8 @@ func main() {
 	projectDir := flag.String("dir", ".", "корень проекта (.workplace/, git-репозиторий, сборка)")
 	webConfigPath := flag.String("web-config", web.DefaultWebConfigPath, "YAML-конфигурация веб-сервера (секция web)")
 	allowRemote := flag.Bool("allow-remote", false, "разрешить доступ не с localhost")
+	debugAddr := flag.String("debug-addr", os.Getenv(observability.EnvDebugAddr),
+		"адрес debug-сервера: /debug/pprof/* и /metrics (пусто — выключен; env WORKPLACE_DEBUG_ADDR)")
 	flag.Parse()
 
 	// Конфигурация веб-сервера: файл + env override.
@@ -76,6 +80,17 @@ func main() {
 	defer project.Close()
 	for _, w := range warns {
 		fmt.Fprintf(os.Stderr, "предупреждение: %v\n", w)
+	}
+
+	// Debug-сервер: pprof-профили и метрики Prometheus (опционально).
+	if *debugAddr != "" {
+		srv, dErr := observability.Start(*debugAddr)
+		if dErr != nil {
+			fmt.Fprintf(os.Stderr, "предупреждение: debug-сервер %s: %v\n", *debugAddr, dErr)
+		} else {
+			defer func() { _ = srv.Shutdown(context.Background()) }()
+			fmt.Printf("workplace-web: pprof — http://%s/debug/pprof/ , метрики — http://%s/metrics\n", *debugAddr, *debugAddr)
+		}
 	}
 
 	// Infrastructure-слой проекта.

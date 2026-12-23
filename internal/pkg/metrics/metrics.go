@@ -213,13 +213,13 @@ func (r *Registry) Encode() []byte {
 			scalars = append(scalars, valueEntry{name: s.Name, labels: copyLabels(s.Labels), value: s.Value})
 		}
 	}
-	sort.Slice(stableSlice(scalars), func(i, j int) bool {
+	sort.Slice(scalars, func(i, j int) bool {
 		if scalars[i].name != scalars[j].name {
 			return scalars[i].name < scalars[j].name
 		}
 		return metricKey(scalars[i].name, scalars[i].labels) < metricKey(scalars[j].name, scalars[j].labels)
 	})
-	for _, s := range stableSlice(scalars) {
+	for _, s := range scalars {
 		if len(s.labels) == 0 {
 			fmt.Fprintf(&b, "%s %s\n", s.name, formatFloat(s.value))
 			continue
@@ -299,10 +299,3 @@ func copyLabels(labels map[string]string) map[string]string {
 }
 
 func formatFloat(v float64) string { return strconv.FormatFloat(v, 'g', -1, 64) }
-
-// stableSlice — копия среза (сортировка на месте не нужна снаружи).
-func stableSlice(in []valueEntry) []valueEntry {
-	out := make([]valueEntry, len(in))
-	copy(out, in)
-	return out
-}

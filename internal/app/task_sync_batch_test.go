@@ -12,7 +12,7 @@ import (
 // одним вызовом, статусы применяются те же правила, что и в fallback-пути.
 func TestSyncStatusesUsesBatchPath(t *testing.T) {
 	store := benchStories(3)
-	gitMock := &benchSyncGit{batch: true}
+	gitMock := &benchBatchGit{}
 	svc := NewTaskService(store, gitMock)
 
 	changed, err := svc.SyncStatuses()
@@ -25,20 +25,30 @@ func TestSyncStatusesUsesBatchPath(t *testing.T) {
 	}
 }
 
-// TestSyncStatusesBatchFallsBack — batch-запрос упал: SyncStatuses откатывается
-// на конкурентные поштучные запросы и результат тот же.
+// TestSyncStatusesBatchFallsBack — batch-запрос падает: SyncStatuses
+// откатывается на конкурентные поштучные запросы, результат тот же.
 func TestSyncStatusesBatchFallsBack(t *testing.T) {
 	store := benchStories(3)
-	svc := NewTaskService(store, &fallingBackGit{benchSyncGit: benchSyncGit{}})
+	svc := NewTaskService(store, &fallingBackGit{})
 
 	changed, err := svc.SyncStatuses()
 	require.NoError(t, err)
 	assert.Len(t, changed, 3)
 }
 
+// TestSyncStatusesAsync — асинхронная синхронизация отдаёт результат в канал.
+func TestSyncStatusesAsync(t *testing.T) {
+	store := benchStories(2)
+	svc := NewTaskService(store, &benchBatchGit{})
+
+	res := <-svc.SyncStatusesAsync()
+	require.NoError(t, res.Err)
+	assert.Len(t, res.Changed, 2)
+}
+
 // fallingBackGit — batchPRStater, который всегда падает (проверка отката).
 type fallingBackGit struct {
-	benchSyncGit
+	benchBatchGit
 }
 
 func (g *fallingBackGit) PullRequestStates([]string) (map[string]string, error) {
