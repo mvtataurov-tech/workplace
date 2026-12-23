@@ -41,7 +41,7 @@ type AgentCallbacks struct {
 
 // AgentDeps — зависимости агента (все через интерфейсы).
 type AgentDeps struct {
-	LLM       LLMProvider // также используется для служебных вызовов Chat (суммаризация, извлечение знаний)
+	LLM       LLMProvider // если также удовлетворяет memory.ChatModel — используется для служебных вызовов Chat (суммаризация, извлечение знаний)
 	Registry  *ToolRegistry
 	Logger    *slog.Logger // nil → io.Discard
 	Callbacks AgentCallbacks
@@ -123,9 +123,10 @@ type SessionRecord struct {
 type Agent struct {
 	cfg        AgentConfig
 	deps       AgentDeps
-	security   SecurityPolicy // нормализованная политика (withDefaults применены)
-	approver   *Approver      // подтверждение рискованных операций (AGENT-SEC-03)
-	summarizer *memory.Summarizer // служебные суммаризации через LLM с кэшем (AGENT-MEM-06)
+	security   SecurityPolicy      // нормализованная политика (withDefaults применены)
+	approver   *Approver           // подтверждение рискованных операций (AGENT-SEC-03)
+	summarizer *memory.Summarizer  // служебные суммаризации через LLM с кэшем (AGENT-MEM-06)
+	chatModel  memory.ChatModel    // deps.LLM, если удовлетворяет ChatModel; nil — служебный Chat недоступен
 }
 
 // NewAgent создаёт агента; пустые поля конфигурации заполняются значениями
@@ -144,9 +145,13 @@ func NewAgent(cfg AgentConfig, deps AgentDeps) *Agent {
 	}
 	security := deps.Security.withDefaults()
 
+	// Служебные вызовы Chat (суммаризация, извлечение знаний) доступны,
+	// если провайдер удовлетворяет memory.ChatModel (удовлетворяет llm.LLMProvider).
 	var summarizer *memory.Summarizer
-	if deps.LLM != nil {
-		summarizer = memory.NewSummarizer(deps.LLM)
+	var chatModel memory.ChatModel
+	if cm, ok := deps.LLM.(memory.ChatModel); ok {
+		chatModel = cm
+		summarizer = memory.NewSummarizer(cm)
 	}
 
 	return &Agent{
@@ -155,6 +160,7 @@ func NewAgent(cfg AgentConfig, deps AgentDeps) *Agent {
 		security:   security,
 		approver:   NewApprover(security, deps.Approval),
 		summarizer: summarizer,
+		chatModel:  chatModel,
 	}
 }
 
