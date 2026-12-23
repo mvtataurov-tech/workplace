@@ -148,7 +148,9 @@ func NewMemoryListTool(ltm memory.LongTermMemory) *MemoryListTool {
 func (t *MemoryListTool) Name() string { return "memory_list" }
 
 // Description — описание для LLM.
-func (t *MemorySearchTool) Description() string { return t.Name() }
+func (t *MemoryListTool) Description() string {
+	return "Возвращает список всех записей долгосрочной памяти агента (ключ, дата, текст), недавние первыми."
+}
 
 // Parameters — JSON Schema аргументов.
 func (t *MemoryListTool) Parameters() agent.Schema {
