@@ -9,6 +9,10 @@
 <body>
   <header class="topbar">
     <h1>Workplace</h1>
+    <div id="view-seg" class="seg" role="group" aria-label="Разделы">
+      <button type="button" data-view="chat" aria-pressed="true">Чат</button>
+      <button type="button" data-view="tasks" aria-pressed="false">Задачи</button>
+    </div>
     <span id="model" class="chip" title="Модель LLM"></span>
     <span class="spacer"></span>
     <button id="clear-btn" class="ghost" type="button">Очистить</button>
@@ -53,64 +57,76 @@
     </p>
   </main>
 
-  <dialog id="settings" class="settings">
-    <form id="settings-form" method="dialog">
-      <h2>Настройки</h2>
-      <p id="settings-path" class="hint"></p>
+  <!-- Таск-трекер: веб-версия TUI task_tracker -->
+  <main class="tt" id="view-tasks" hidden>
+    <div class="tt-toolbar">
+      <h2 id="tt-title">Дерево задач</h2>
+      <span class="spacer"></span>
+      <input id="tt-search" type="text" placeholder="Поиск по названию…" aria-label="Поиск по задачам">
+      <select id="tt-filter" aria-label="Фильтр по статусу">
+        <option value="all">Все статусы</option>
+        <option value="draft">Черновики</option>
+        <option value="in_progress">В работе</option>
+        <option value="done">Выполнено</option>
+      </select>
+      <button id="tt-add-feature" type="button" title="Создать фичу в эпике">＋ Фича</button>
+      <button id="tt-sync" class="primary" type="button" title="Сверить статусы с pull request'ами (POST /api/tasks/sync)">⟳ Синхронизировать</button>
+      <span id="tt-conn" class="chip" title="WebSocket: соединение с сервером">○ ws</span>
+    </div>
+    <p id="tt-sync-info" class="hint"></p>
+    <div id="tt-tree" class="tt-tree" aria-live="polite"><p class="hint">Загрузка дерева…</p></div>
+    <div id="tt-notice" class="notice" role="alert" hidden></div>
+  </main>
 
-      <fieldset>
-        <legend>Подключение к LLM</legend>
-        <label>Endpoint
-          <input name="endpoint" type="url" placeholder="https://api.openai.com/v1" autocomplete="off">
-          <small>OpenAI, LM Studio (http://localhost:1234/v1), Ollama (http://localhost:11434/v1)</small>
-        </label>
-        <label>Модель
-          <span class="row">
-            <input name="model" type="text" autocomplete="off" list="models-list">
-            <button id="models-btn" type="button" title="Запросить список моделей у сервера (GET /v1/models)">Список моделей</button>
-          </span>
-          <datalist id="models-list"></datalist>
-          <small>Для LM Studio и Ollama нажмите «Список моделей» — выберите загруженную модель.</small>
-        </label>
-        <label>Ключ API
-          <input name="apiKey" type="password" autocomplete="new-password" placeholder="">
-          <small id="key-hint"></small>
-        </label>
-        <label class="inline"><input name="clearApiKey" type="checkbox"> Удалить сохранённый ключ</label>
-      </fieldset>
-
-      <fieldset>
-        <legend>Генерация</legend>
-        <div class="grid">
-          <label>Лимит токенов ответа
-            <input name="maxTokens" type="number" min="0" step="1">
-            <small>0 — без лимита; он же «100 %» полосы прогресса</small>
-          </label>
-          <label>Таймаут, сек
-            <input name="timeoutSeconds" type="number" min="0" max="3600" step="1">
-          </label>
-          <label>Температура
-            <input name="temperature" type="number" min="0" max="2" step="0.1" placeholder="по умолчанию">
-          </label>
-        </div>
-        <label>Системная инструкция
-          <textarea name="systemPrompt" rows="3"></textarea>
-        </label>
-        <label class="inline"><input name="streamUsage" type="checkbox"> Точный подсчёт токенов от сервера (include_usage)</label>
-      </fieldset>
-
-      <p id="env-note" class="hint" hidden></p>
-      <div id="settings-msg" class="notice" hidden></div>
-
+  <!-- Детали задачи -->
+  <dialog id="tt-details" class="settings tt-dialog">
+      <h2 id="tt-d-title"></h2>
+      <p class="hint" id="tt-d-meta"></p>
+      <div id="tt-d-content" class="tt-content"></div>
+      <label>Статус
+        <span class="row" id="tt-d-statuses"></span>
+      </label>
+      <label id="tt-d-branch-row">Git-ветка / PR
+        <span class="row"><code id="tt-d-branch"></code><a id="tt-d-pr" href="#" target="_blank" rel="noopener" hidden>Открыть PR ↗</a></span>
+      </label>
+      <label>Базовый URL репозитория (для ссылок на PR)
+        <input id="tt-d-repo" type="text" placeholder="https://github.com/org/repo" autocomplete="off">
+        <small>Сохраняется в браузере; используется кнопкой «Создать PR» и ссылками.</small>
+      </label>
       <div class="buttons end">
-        <button id="test-btn" type="button">Проверить соединение</button>
-        <button id="settings-cancel" type="button">Закрыть</button>
-        <button id="settings-save" type="submit" class="primary">Сохранить</button>
+        <button type="button" id="tt-d-createpr">Создать PR</button>
+        <button type="button" id="tt-details-close">Закрыть</button>
+      </div>
+  </dialog>
+
+  <!-- Создание истории / фичи -->
+  <dialog id="tt-create" class="settings tt-dialog">
+    <form id="tt-create-form">
+      <h2 id="tt-c-title">Создать историю</h2>
+      <p class="hint" id="tt-c-parent"></p>
+      <label>ID<input name="id" type="text" required autocomplete="off" placeholder="story_login"></label>
+      <label>Заголовок<input name="title" type="text" required></label>
+      <label>Приоритет
+        <select name="priority">
+          <option value="">—</option>
+          <option value="low">низкий</option>
+          <option value="medium">средний</option>
+          <option value="high">высокий</option>
+        </select>
+      </label>
+      <div id="tt-create-msg" class="notice" hidden></div>
+      <div class="buttons end">
+        <button type="button" id="tt-create-cancel">Отмена</button>
+        <button type="submit" class="primary">Создать</button>
       </div>
     </form>
   </dialog>
 
+  <!-- Контекстное меню узла дерева -->
+  <ul id="tt-menu" class="tt-menu" hidden></ul>
+
   <script src="/markdown.js"></script>
   <script src="/app.js"></script>
+  <script src="/tasks.js"></script>
 </body>
 </html>

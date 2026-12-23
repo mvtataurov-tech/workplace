@@ -155,3 +155,65 @@ details.think summary { cursor: pointer; user-select: none; }
 .chip-btn { font: 12px ui-monospace, Menlo, Consolas, monospace; padding: 1px 8px; border-radius: 999px; color: var(--muted); }
 .cmds { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .composer textarea { max-height: 200px; }
+
+/* ---- Таск-трекер (раздел «Задачи») ---------------------------------------- */
+.tt {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  width: 100%; max-width: 980px; margin: 0 auto; padding: 12px 16px 16px; gap: 8px;
+}
+.tt-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tt-toolbar h2 { font-size: 17px; margin: 0; overflow-wrap: anywhere; }
+.tt-toolbar input[type=text] { width: auto; flex: 1; min-width: 140px; max-width: 260px; }
+.tt select {
+  font: inherit; color: var(--text); background: var(--panel);
+  border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px;
+}
+#tt-conn.on { color: var(--ok); border-color: var(--ok); }
+.tt-tree {
+  flex: 1; min-height: 0; overflow-y: auto;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--panel); padding: 8px;
+}
+.tt-node { margin: 2px 0; }
+.tt-row {
+  display: flex; align-items: center; gap: 8px; padding: 5px 8px;
+  border-radius: 8px; cursor: pointer; user-select: none;
+}
+.tt-row:hover { background: var(--bar-bg); }
+.tt-toggle { width: 1em; color: var(--muted); font-size: 12px; text-align: center; flex: none; }
+.tt-badge {
+  font-size: 11px; padding: 1px 8px; border-radius: 999px;
+  white-space: nowrap; flex: none; border: 1px solid transparent;
+}
+.st-draft { background: var(--bar-bg); color: var(--muted); }
+.st-in_progress { background: rgba(224, 168, 32, .22); border-color: rgba(224, 168, 32, .5); }
+.st-done { background: rgba(46, 160, 67, .2); border-color: rgba(46, 160, 67, .5); }
+.tt-name { flex: 1; overflow-wrap: anywhere; }
+.tt-feature .tt-name { font-weight: 600; }
+.tt-idchip { font: 11px ui-monospace, Menlo, Consolas, monospace; color: var(--muted); white-space: nowrap; }
+.tt-count { font-size: 12px; color: var(--muted); flex: none; }
+.tt-branch {
+  font: 12px ui-monospace, Menlo, Consolas, monospace; color: var(--muted);
+  background: var(--bg); border-radius: 6px; padding: 0 6px; white-space: nowrap;
+}
+.tt-pr { font-size: 12px; text-decoration: none; color: var(--accent); white-space: nowrap; }
+.tt-kids { margin-left: 18px; border-left: 1px dashed var(--border); padding-left: 6px; }
+
+/* Контекстное меню */
+.tt-menu {
+  position: fixed; z-index: 50; margin: 0; padding: 4px; list-style: none;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .18); min-width: 210px;
+}
+.tt-menu li { padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 14px; }
+.tt-menu li:hover { background: var(--bar-bg); }
+
+/* Диалоги таск-трекера */
+.tt-content { max-height: 200px; overflow-y: auto; font-size: 14px; margin-top: 8px; }
+.tt-status-btn.cur { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+#tt-d-branch-row code { font: 13px ui-monospace, Menlo, Consolas, monospace; }
+
+@media (max-width: 640px) {
+  .tt-toolbar input[type=text] { max-width: none; order: 10; flex-basis: 100%; }
+  .tt-branch { display: none; }
+  .tt-idchip { display: none; }
+}
