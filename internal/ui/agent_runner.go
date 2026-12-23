@@ -67,7 +67,8 @@ func (r *AgentRunner) History(limit int) ([]*agent.UISession, error) {
 	return r.store.List(limit)
 }
 
-// LoadSession загружает сессию по ID (для «agent resume <id>»).\func (r *AgentRunner) LoadSession(id string) (*agent.UISession, error) {
+// LoadSession загружает сессию по ID (для «agent resume <id>»).
+func (r *AgentRunner) LoadSession(id string) (*agent.UISession, error) {
 	if r.store == nil {
 		return nil, errors.New("agent: хранилище сессий не настроено")
 	}
