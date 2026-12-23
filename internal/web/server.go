@@ -1,7 +1,8 @@
 // Package web — веб-интерфейс workplace: HTTP-сервер с чатом (стриминг
 // ответов LLM по SSE), редактором настроек, REST API этапов и таск-трекера,
-// стримингом сборки, push-событиями и CI-генерацией. Интерфейс —
-// статические файлы, встроенные в бинарник; зависимостей от TUI-пакета нет.
+// стримингом сборки, push-событиями, CI-генерацией и WebSocket-обновлениями
+// задач. Интерфейс — статические файлы, встроенные в бинарник; зависимостей
+// от TUI-пакета нет.
 package web
 
 import (
@@ -80,14 +81,15 @@ type Server struct {
 	chatCancel context.CancelFunc // отмена активного ответа LLM
 
 	// --- Веб-миграция ------------------------------------------------------
-	sessions *app.SessionManager
-	stages   *app.StageManager
-	tasks    *app.TaskService
-	build    *BuildService
-	ci       *app.CICDGenerator
-	hub      *Hub
-	webCfg   WebConfig
-	limiter  *rateLimiter
+	sessions  *app.SessionManager
+	stages    *app.StageManager
+	tasks     *app.TaskService
+	taskCache *treeCache // кэш дерева задач (инвалидация при изменениях)
+	build     *BuildService
+	ci        *app.CICDGenerator
+	hub       *Hub
+	webCfg    WebConfig
+	limiter   *rateLimiter
 }
 
 // New создаёт сервер: читает настройки (отсутствие файла — не ошибка).
@@ -124,8 +126,9 @@ func New(opts Options) (*Server, error) {
 		opts:     opts, mux: http.NewServeMux(), cfg: cfg, provider: opts.NewProvider(cfg),
 		history:  loadHistory(opts.HistoryPath),
 		sessions: sessions, stages: opts.Stages, tasks: opts.Tasks, ci: opts.CI,
-		webCfg:  webCfg,
-		limiter: newRateLimiter(webCfg.RateLimit, time.Minute),
+		taskCache: newTreeCache(),
+		webCfg:    webCfg,
+		limiter:   newRateLimiter(webCfg.RateLimit, time.Minute),
 	}
 	s.hub = NewHub()
 	s.build = NewBuildService(opts.Shell, s.hub, sessions)
@@ -159,11 +162,16 @@ func New(opts Options) (*Server, error) {
 	s.route("GET", "/api/stages", s.handleStagesList)
 	s.mux.HandleFunc("/api/stages/", s.handleStagesPrefix)
 
-	// Таск-трекер.
+	// Таск-трекер: точные пути + префикс /api/tasks/ (<id>/status, webhook;
+	// точные пути зарегистрированы выше и имеют приоритет в ServeMux).
 	s.route("GET", "/api/tasks/tree", s.handleTasksTree)
 	s.route("POST", "/api/tasks/sync", s.handleTasksSync)
 	s.route("POST", "/api/tasks/story", s.handleTasksStory)
 	s.route("POST", "/api/tasks/feature", s.handleTasksFeature)
+	s.mux.HandleFunc("/api/tasks/", s.handleTasksPrefix)
+
+	// WebSocket real-time обновлений задач (snapshot + батчи событий).
+	s.mux.HandleFunc("/ws/tasks", s.handleTasksWS)
 
 	// Сборка.
 	s.route("POST", "/api/build/start", s.handleBuildStart)
@@ -283,7 +291,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // isLoopbackHost — host[:port] указывает на localhost / 127.0.0.0/8 / ::1.
 func isLoopbackHost(hostport string) bool {
 	host := hostport
-	if h, _, err := net.SplitHostPort(hostport); err == nil {
+	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
 	host = strings.Trim(host, "[]")
