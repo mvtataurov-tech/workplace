@@ -110,10 +110,6 @@ func NewAgent(cfg AgentConfig, deps AgentDeps) *Agent {
 // (+ встроенный attempt_completion) → выполнение tool_call'ов → результаты
 // как сообщения role "tool" → повтор. Ошибки инструментов не прерывают цикл:
 // они возвращаются модели как негативные observations.
-type (
-	_ struct{}
-)
-
 func (a *Agent) Run(ctx context.Context, task string) (*AgentResult, error) {
 	start := time.Now()
 	result := &AgentResult{Task: task}
