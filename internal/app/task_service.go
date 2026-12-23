@@ -24,8 +24,7 @@ type taskStorer interface {
 	ListStories() ([]*domain.Story, error)
 }
 
-// taskGit — узкий интерфейс git для таск-трекера (реализация —
-// git.GitManager).
+// taskGit — узкий интерфейс git для таск-трекера (реализация — git.GitManager).
 type taskGit interface {
 	CreateBranch(name string) error
 	Checkout(branch string) error
@@ -40,6 +39,16 @@ type taskGit interface {
 // PullRequestState, если реализатора нет или batch-запрос упал.
 type batchPRStater interface {
 	PullRequestStates(branches []string) (map[string]string, error)
+}
+
+// parentStatusRecalculator — необязательный интерфейс хранилища задач:
+// пересчёт статусов предков из статусов их детей (TT-03: статус фичи
+// выводится из историй, статус эпика — из фич). Реализует
+// sqlite.SQLiteTaskStore; файловый storage.TaskStore интерфейс не реализует
+// (его EffectiveStatus считается in-memory в domain.BuildTaskTree), поэтому
+// сервис проверяет его через type assertion и при отсутствии ничего не делает.
+type parentStatusRecalculator interface {
+	RecalculateParentStatuses(ctx context.Context, id string) error
 }
 
 // DefaultEpicID — ID корня дерева, пока эпик не задан явно.
@@ -88,6 +97,19 @@ func (s *TaskService) notifyStatus(st *domain.Story) {
 	if s.onStatus != nil {
 		cp := *st
 		s.onStatus(&cp)
+	}
+}
+
+// recalcAncestorStatuses best-effort пересчитывает статусы предков истории
+// из её детей (TT-03): фича выводится из историй, эпик — из фич. Вызывается
+// после успешного SaveStory. Ошибка намеренно игнорируется: статус истории
+// уже сохранён, а отображаемый статус фичи в любом случае выводится
+// in-memory (domain.FeatureNode.EffectiveStatus) — пересчёт в БД лишь
+// держит хранилище и UI-дерево согласованными. Хранилище без реализации
+// интерфейса (файловый TaskStore) отбрасывается type assertion'ом.
+func (s *TaskService) recalcAncestorStatuses(storyID string) {
+	if rs, ok := s.store.(parentStatusRecalculator); ok {
+		_ = rs.RecalculateParentStatuses(context.Background(), storyID)
 	}
 }
 
@@ -160,7 +182,11 @@ func (s *TaskService) CreateStory(st *domain.Story) error {
 		}
 		st.Branch = branch
 	}
-	return s.store.SaveStory(st)
+	if err := s.store.SaveStory(st); err != nil {
+		return err
+	}
+	s.recalcAncestorStatuses(st.ID) // TT-03: статус фичи/эпика — из детей
+	return nil
 }
 
 // createBranchKeepingCurrent создаёт ветку и возвращает рабочее дерево
@@ -195,6 +221,7 @@ func (s *TaskService) SetStoryStatus(id string, status domain.TaskStatus) error 
 	if err := s.store.SaveStory(st); err != nil {
 		return err
 	}
+	s.recalcAncestorStatuses(id) // TT-03: статус фичи/эпика — из детей
 	s.notifyStatus(st)
 	return nil
 }
@@ -315,6 +342,7 @@ func (s *TaskService) SyncStatuses() ([]string, error) {
 			errs = append(errs, fmt.Errorf("%s: %w", st.ID, err))
 			continue
 		}
+		s.recalcAncestorStatuses(st.ID) // TT-03: статус фичи/эпика — из детей
 		s.notifyStatus(st)
 		changed = append(changed, st.ID)
 	}
