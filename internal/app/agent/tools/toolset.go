@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/mvtataurov-tech/workplace/internal/app/agent"
+	"github.com/mvtataurov-tech/workplace/internal/app/agent/memory"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
 )
 
@@ -33,6 +34,12 @@ type AdvancedDeps struct {
 	Tasks TaskServiceAPI // task_*; *app.TaskService
 
 	MCP MCPCaller // mcp_call; *mcp.Gateway
+
+	// LongTerm — долгосрочная память агента (memory_store/search/list/delete);
+	// ShortTerm — краткосрочная память (memory_recall). nil → инструменты
+	// соответствующего типа не включаются.
+	LongTerm  memory.LongTermMemory
+	ShortTerm *memory.ShortTermMemory
 
 	AllowedCommands   []string // whitelist команд shell_exec (agent.allowed_commands)
 	AllowedMCPServers []string // whitelist серверов mcp_call (agent.allowed_mcp_servers)
@@ -94,6 +101,13 @@ func NewAdvancedTools(d AdvancedDeps) []agent.Tool {
 	// mcp_call (AGENT-MCP-01).
 	if d.MCP != nil {
 		add(NewMCPCallTool(d.MCP, d.AllowedMCPServers))
+	}
+
+	// memory_* (AGENT-MEM-03).
+	if d.LongTerm != nil || d.ShortTerm != nil {
+		for _, t := range NewMemoryTools(d.LongTerm, d.ShortTerm) {
+			add(t)
+		}
 	}
 
 	// think и attempt_completion — без внешних зависимостей.
