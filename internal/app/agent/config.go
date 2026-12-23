@@ -5,6 +5,8 @@ import (
 	"os"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/mvtataurov-tech/workplace/internal/app/agent/memory"
 )
 
 // Значения AgentConfig по умолчанию.
@@ -39,6 +41,11 @@ type AgentConfig struct {
 	// автоподтверждения, whitelist/blacklist команд, заблокированные пути и
 	// лимиты. Загружается из секции agent.security того же config.yaml.
 	Security SecurityPolicy `yaml:"security"`
+
+	// Memory — система памяти агента (AGENT-MEM-01…07): краткосрочная память
+	// с суммаризацией, долгосрочная память, автоизвлечение знаний и лимиты
+	// секций контекста. Загружается из секции agent.memory.
+	Memory memory.Config `yaml:"memory"`
 }
 
 // withDefaults возвращает копию конфигурации с заполненными значениями по умолчанию.
@@ -56,6 +63,7 @@ func (c AgentConfig) withDefaults() AgentConfig {
 	if out.MaxContextBytes <= 0 {
 		out.MaxContextBytes = DefaultMaxContextBytes
 	}
+	out.Memory = out.Memory.WithDefaults()
 	return out
 }
 
