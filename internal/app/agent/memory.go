@@ -105,12 +105,16 @@ const knowledgeExtractPrompt = `Ты анализируешь завершённ
 // сохраняет ключевые факты в долгосрочную память (AGENT-MEM-04). Ошибки не
 // прерывают Run: сбой извлечения логируется как warning.
 func (a *Agent) extractKnowledge(ctx context.Context, messages []llm.Message) {
+	if a.chatModel == nil {
+		a.deps.Logger.Warn("agent: автоизвлечение знаний — провайдер LLM не поддерживает Chat")
+		return
+	}
 	transcript := buildTranscript(messages)
 	if strings.TrimSpace(transcript) == "" {
 		return
 	}
 
-	resp, err := a.deps.LLM.Chat(ctx, []llm.Message{
+	resp, err := a.chatModel.Chat(ctx, []llm.Message{
 		{Role: "system", Content: knowledgeExtractPrompt},
 		{Role: "user", Content: transcript},
 	}, llm.ChatOptions{Model: a.cfg.Model})
@@ -163,7 +167,7 @@ func buildTranscript(messages []llm.Message) string {
 
 // parseFacts разбирает ответ модели в список фактов: JSON-массив строк или
 // объектов {"fact": ...}, иначе — построчно (строки с маркерами «- », «* »,
-// «• », «1.»).
+// «• »).
 func parseFacts(content string) []string {
 	s := strings.TrimSpace(content)
 	if s == "" {
