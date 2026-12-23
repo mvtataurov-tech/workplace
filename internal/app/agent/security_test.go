@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -38,9 +39,9 @@ func TestParseOperationRisk(t *testing.T) {
 
 func TestClassifyOperation(t *testing.T) {
 	cases := []struct {
-		tool   string
-		args   map[string]any
-		want   OperationRisk
+		tool string
+		args map[string]any
+		want OperationRisk
 	}{
 		{"file_read", nil, RiskSafe},
 		{"git_status", nil, RiskSafe},
@@ -285,9 +286,9 @@ func TestAgentSecurity_UserRejectsOperation(t *testing.T) {
 				Arguments: map[string]any{"command": "go test ./..."}}}},
 			{Content: "done"},
 		}},
-		Registry:  reg,
-		Security:  &pol,
-		Audit:     al,
+		Registry: reg,
+		Security: &pol,
+		Audit:    al,
 		Approval: func(ctx context.Context, req ApprovalRequest) (bool, error) {
 			return false, nil // пользователь отклонил
 		},
