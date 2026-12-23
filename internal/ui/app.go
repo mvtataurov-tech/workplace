@@ -1,7 +1,7 @@
 // Package ui содержит компоненты пользовательского интерфейса
 // TUI-приложения workplace: корневой компонент, сайдбар этапов,
 // чат-панель с интеграцией LLM и Stage Manager, code_view панель
-// сборки (Shell Runner) и генерацию CI/CD workflow.
+// сборки (Shell Runner), генерация CI/CD workflow и панель AI-агента.
 package ui
 
 import (
@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	workapp "github.com/mvtataurov-tech/workplace/internal/app"
+	"github.com/mvtataurov-tech/workplace/internal/app/agent"
 	"github.com/mvtataurov-tech/workplace/internal/domain"
 	gitmanager "github.com/mvtataurov-tech/workplace/internal/infrastructure/git"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
@@ -80,6 +81,12 @@ type App struct {
 	rebuildPending bool   // после отмены текущей сборки запустить новую
 	streamTicking  bool   // запущен ли таймер перерисовки индикатора стриминга
 	replies        int    // сколько ответов LLM уже учтено как «несохранённые»
+
+	// AI-агент (AGENT-UI): панель вывода, активный запуск и раннер.
+	agentPanel  AgentPanel   // панель агента (AGENT-UI-02)
+	showAgent   bool         // показывать панель агента вместо чата
+	agentRun    *AgentRun    // активный запуск агента (nil — не запущен)
+	agentRunner *AgentRunner // раннер агента (создаётся в NewAppWithConfig)
 }
 
 // artifactSaver — хранилище артефактов, необходимое для сохранения (Ctrl+S).
@@ -182,6 +189,21 @@ func NewAppWithConfig(client llm.LLMProvider, cfg Config) *App {
 
 	// Shell Runner для панели сборки: стандартный раннер с таймаутом.
 	a.build = NewBuildModel(shell.NewShellRunner())
+
+	// AI-агент (AGENT-UI): раннер с LLM-клиентом приложения и панель вывода.
+	// Настройки интерфейса — из секции agent.ui config.yaml (ошибки не фатальны).
+	a.agentPanel = NewAgentPanel()
+	a.agentRunner = NewAgentRunner(client, nil, agent.AgentConfig{})
+	a.agentRunner.SetWorkDir(".")
+	a.agentRunner.SetStore(agent.NewSessionStore("."))
+	if uicfg, err := agent.LoadAgentUIConfig(agent.DefaultUIConfigPath); err == nil {
+		a.agentPanel.SetShowThoughts(uicfg.TUI.ShowThoughts)
+		a.agentPanel.SetShowToolCalls(uicfg.TUI.ShowToolCalls)
+		a.agentRunner.SetSound(uicfg.TUI.SoundNotification)
+		if uicfg.Notifications.Enabled && strings.TrimSpace(uicfg.Notifications.WebhookURL) != "" {
+			a.agentRunner.SetNotifier(agent.NewNotifier(uicfg.Notifications.WebhookURL))
+		}
+	}
 
 	// Stage Manager и CI-генератор: артефакты в .workplace/, git-репозиторий —
 	// текущая директория запуска (корень проекта).
@@ -386,7 +408,7 @@ func (a *App) approveCurrentStage() {
 }
 
 // Update — обработка сообщений bubbletea (клавиши, размеры окна,
-// фрагменты потокового ответа LLM, строки вывода сборки).
+// фрагменты потокового ответа LLM, строки вывода сборки и события агента).
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -460,11 +482,28 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 
+	case agentThoughtMsg, agentToolCallMsg, agentToolResultMsg,
+		agentApprovalMsg, agentProgressMsg, agentDoneMsg:
+		// События AI-агента (AGENT-UI-01/02): обрабатываются независимо
+		// от фокуса — стриминг продолжается при переключении на сайдбар.
+		var cmd tea.Cmd
+		a.agentPanel, cmd = a.agentPanel.Update(msg)
+		if _, done := msg.(agentDoneMsg); done {
+			a.onAgentFinished()
+		} else if line := a.agentPanel.StatusLine(); line != "" {
+			a.notice = line
+		}
+		return a, cmd
+
 	case tea.KeyMsg:
 		a.notice = "" // сообщение в статус-баре живёт до следующей клавиши
 
-		// Ctrl+C во время ответа LLM отменяет стриминг (соединение
-		// закрывается), а не выходит из приложения; повторный Ctrl+C — выход.
+		// Ctrl+C во время работы агента — отмена через context (AGENT-UI-01);
+		// Ctrl+C во время ответа LLM отменяет стриминг, а не выходит.
+		if msg.String() == "ctrl+c" && a.agentPanel.Running() {
+			a.cancelAgent()
+			return a, nil
+		}
 		if msg.String() == "ctrl+c" && a.chat.IsStreaming() {
 			a.chat.CancelStreaming()
 			a.notice = "стриминг отменён"
@@ -474,6 +513,20 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Модальная справка поглощает все клавиши.
 		if a.showHelp {
 			return a.handleHelpKey(msg.String())
+		}
+
+		// Модальное окно подтверждения операций агента (AGENT-UI-01):
+		// Enter/y — Approve, Esc/n — Reject; остальные клавиши поглощаются.
+		if a.agentPanel.ApprovalPending() {
+			switch msg.String() {
+			case "enter", "y":
+				a.respondAgentApproval(true)
+				return a, nil
+			case a.keymap.Close, "escape", "n":
+				a.respondAgentApproval(false)
+				return a, nil
+			}
+			return a, nil
 		}
 
 		// Настраиваемые горячие клавиши работают в любом фокусе.
@@ -549,6 +602,12 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, nil
 		}
 
+		// Клавиша «c»: закрыть панель агента и вернуться в чат (после завершения).
+		if msg.String() == "c" && a.showAgent && !a.agentPanel.Running() {
+			a.showAgent = false
+			return a, nil
+		}
+
 		// Клавиша «b»: запуск сборки. Срабатывает на сайдбаре и при
 		// открытой панели сборки (в чате буквы уходят в поле ввода).
 		if msg.String() == "b" && (a.focus == FocusSidebar || a.showBuild) {
@@ -569,7 +628,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		// Команды чата на Enter: диалог CI, «утверждаю», справка,
-		// «build [команда]» и «ci [шаги]».
+		// «build [команда]», «ci [шаги]» и «agent <задача>».
 		if a.focus == FocusChat && msg.String() == "enter" {
 			input := strings.TrimSpace(a.chat.InputText())
 
@@ -599,6 +658,13 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if handled, cmd := a.runTaskCommand(input); handled {
 				a.chat.ClearInput()
 				return a, cmd
+			}
+
+			// Команды агента: «agent <задача>», «/agent …», «agent history»,
+			// «agent resume <id>» (AGENT-UI-01).
+			if acmd, ok := parseAgentCommand(input); ok {
+				a.chat.ClearInput()
+				return a, a.runAgentCommand(acmd)
 			}
 
 			switch {
@@ -667,9 +733,9 @@ func (a *App) retryLast() tea.Cmd {
 	return a.withStreamTick(cmd)
 }
 
-// View — отрисовка интерфейса: сайдбар слева, справа чат или
-// code_view панель сборки (если открыта), внизу статус-бар; поверх —
-// модальная справка, если она открыта.
+// View — отрисовка интерфейса: сайдбар слева, справа чат, code_view панель
+// сборки или панель агента (если открыта), внизу статус-бар; поверх — модальная
+// справка и модалка подтверждения операций агента.
 func (a *App) View() string {
 	// Нижняя строка занята статус-баром.
 	bodyHeight := a.height - 1
@@ -690,11 +756,15 @@ func (a *App) View() string {
 		rightWidth = 10
 	}
 
-	// Правая панель: build при открытой сборке, иначе чат.
+	// Правая панель: агент при открытой панели агента, build при открытой
+	// сборке, иначе чат.
 	var rightView string
-	if a.showBuild {
+	switch {
+	case a.showAgent:
+		rightView = a.agentPanel.View(rightWidth, bodyHeight, a.focus == FocusChat)
+	case a.showBuild:
 		rightView = a.build.View(rightWidth, bodyHeight, a.focus == FocusChat)
-	} else {
+	default:
 		rightView = a.chat.View(a.CurrentStage(), rightWidth, bodyHeight, a.focus == FocusChat)
 	}
 
@@ -705,19 +775,36 @@ func (a *App) View() string {
 			a.help.View(a.width, bodyHeight),
 			lipgloss.WithWhitespaceBackground(bgColor))
 	}
+
+	// Модальное окно подтверждения операций агента (AGENT-UI-01) поверх всего.
+	if req := a.agentPanel.PendingApproval(); req != nil {
+		modalWidth := 64
+		if a.width-8 < modalWidth {
+			modalWidth = max(30, a.width-8)
+		}
+		body = lipgloss.Place(a.width, bodyHeight, lipgloss.Center, lipgloss.Center,
+			RenderAgentApproval(*req, modalWidth),
+			lipgloss.WithWhitespaceBackground(bgColor))
+	}
+
 	main := appStyle.Width(a.width).Height(bodyHeight).Render(body)
 
 	return lipgloss.JoinVertical(lipgloss.Left, main, a.statusBar())
 }
 
 // statusBar отрисовывает статус-бар: ветка, модель, тема, индикатор сохранения.
+// Во время работы агента справа показывается его прогресс (AGENT-UI-01).
 func (a *App) statusBar() string {
+	notice := a.notice
+	if notice == "" && a.agentPanel.Running() {
+		notice = a.agentPanel.StatusLine()
+	}
 	return RenderStatusBar(StatusInfo{
 		Branch: a.branch,
 		Model:  a.model,
 		Theme:  CurrentTheme().Name,
 		Dirty:  a.dirty,
-		Notice: a.notice,
+		Notice: notice,
 		Help:   a.keymap.Help,
 	}, a.width)
 }
