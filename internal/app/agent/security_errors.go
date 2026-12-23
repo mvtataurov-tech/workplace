@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Типизированные ошибки подсистемы безопасности (AGENT-SEC-01..07) в том же
