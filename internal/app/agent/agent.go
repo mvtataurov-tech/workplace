@@ -33,6 +33,9 @@ type AgentCallbacks struct {
 	// (используется инструментом ask_user). Возвращает ответ и признак
 	// «пользователь подтвердил».
 	ConfirmUser func(question string) (string, bool)
+	// OnUsageLimit вызывается при исчерпании лимита токенов/стоимости сессии
+	// (AGENT-SEC-07): UI уведомляет пользователя и ставит сессию на паузу.
+	OnUsageLimit func(snap UsageSnapshot)
 }
 
 // AgentDeps — зависимости агента (все через интерфейсы).
@@ -44,6 +47,20 @@ type AgentDeps struct {
 	// WorkDir — корень проекта: если задан, сессия сохраняется в
 	// .workplace/agent-sessions/{timestamp}.json.
 	WorkDir string
+
+	// Security — политика безопасности (AGENT-SEC-02); nil → DefaultSecurityPolicy.
+	Security *SecurityPolicy
+	// Approval — блокирующий callback подтверждения рискованных операций
+	// у пользователя (AGENT-SEC-03). nil → fail-closed: операции выше
+	// AutoApproveRisk отклоняются.
+	Approval ApprovalCallback
+	// Audit — журнал аудита вызовов инструментов (AGENT-SEC-06); nil → выключен.
+	Audit *AuditLogger
+	// Usage — страж лимитов токенов/стоимости сессии (AGENT-SEC-07);
+	// nil → без ограничения.
+	Usage *UsageGuard
+	// SessionID — идентификатор сессии для записей аудит-лога.
+	SessionID string
 }
 
 // StepLog — запись об одном шаге агента (для журнала и сессии).
@@ -64,6 +81,9 @@ type AgentResult struct {
 	Iterations       int
 	PromptTokens     int
 	CompletionTokens int
+	TotalTokens      int     // PromptTokens + CompletionTokens (AGENT-SEC-07)
+	CostUSD          float64 // стоимость сессии, если её сообщает UsageGuard
+	UsageLimited     bool    // цикл остановлен лимитом использования (AGENT-SEC-07)
 	Steps            []StepLog
 	Messages         []llm.Message // полная история диалога
 	Duration         time.Duration
@@ -88,8 +108,10 @@ type SessionRecord struct {
 
 // Agent — AI-агент с ReAct-циклом.
 type Agent struct {
-	cfg  AgentConfig
-	deps AgentDeps
+	cfg      AgentConfig
+	deps     AgentDeps
+	security SecurityPolicy // нормализованная политика (withDefaults применены)
+	approver *Approver       // подтверждение рискованных операций (AGENT-SEC-03)
 }
 
 // NewAgent создаёт агента; пустые поля конфигурации заполняются значениями
@@ -102,7 +124,26 @@ func NewAgent(cfg AgentConfig, deps AgentDeps) *Agent {
 	if deps.Registry == nil {
 		deps.Registry = NewToolRegistry()
 	}
-	return &Agent{cfg: cfg, deps: deps}
+	if deps.Security == nil {
+		pol := DefaultSecurityPolicy()
+		deps.Security = &pol
+	}
+	security := deps.Security.withDefaults()
+	return &Agent{
+		cfg:      cfg,
+		deps:     deps,
+		security: security,
+		approver: NewApprover(security, deps.Approval),
+	}
+}
+
+// maxIterations — эффективный лимит итераций: политика безопасности перекрывает
+// AgentConfig.MaxIterations, если задана явно.
+func (a *Agent) maxIterations() int {
+	if a.deps.Security != nil && a.deps.Security.MaxIterations > 0 {
+		return a.deps.Security.MaxIterations
+	}
+	return a.cfg.MaxIterations
 }
 
 // Run выполняет ReAct-цикл до attempt_completion, текстового финального
@@ -111,7 +152,9 @@ func NewAgent(cfg AgentConfig, deps AgentDeps) *Agent {
 // Цикл: системный промпт + задача → ChatWithTools с инструментами реестра
 // (+ встроенный attempt_completion) → выполнение tool_call'ов → результаты
 // как сообщения role "tool" → повтор. Ошибки инструментов не прерывают цикл:
-// они возвращаются модели как негативные observations.
+// они возвращаются модели как негативные observations. Каждый вызов инструмента
+// проходит через безопасность (AGENT-SEC-01..07): классификация риска,
+// подтверждение пользователя, аудит и лимиты сессии.
 func (a *Agent) Run(ctx context.Context, task string) (*AgentResult, error) {
 	start := time.Now()
 	result := &AgentResult{Task: task}
@@ -135,12 +178,13 @@ func (a *Agent) Run(ctx context.Context, task string) (*AgentResult, error) {
 	}
 	toolsList := append(a.deps.Registry.ToOpenAITools(), attemptCompletionTool())
 
+	maxIter := a.maxIterations()
 	a.deps.Logger.Info("agent run started",
 		"task", truncate(task, 500), "model", a.cfg.Model,
-		"max_iterations", a.cfg.MaxIterations)
+		"max_iterations", maxIter)
 
 	finished := false
-	for iteration := 1; iteration <= a.cfg.MaxIterations && runErr == nil; iteration++ {
+	for iteration := 1; iteration <= maxIter && runErr == nil; iteration++ {
 		// Отмена через context — на границе каждой итерации.
 		if err := ctx.Err(); err != nil {
 			runErr = &UserCancelledError{}
@@ -171,7 +215,25 @@ func (a *Agent) Run(ctx context.Context, task string) (*AgentResult, error) {
 
 		result.PromptTokens += resp.PromptTokens
 		result.CompletionTokens += resp.CompletionTokens
+		result.TotalTokens += resp.PromptTokens + resp.CompletionTokens
 		result.Iterations = iteration
+
+		// Лимиты сессии (AGENT-SEC-07): токены и стоимость.
+		if a.deps.Usage != nil {
+			a.deps.Usage.Add(resp.PromptTokens, resp.CompletionTokens)
+			snap := a.deps.Usage.Snapshot()
+			result.CostUSD = snap.CostUSD
+			if a.deps.Usage.Exceeded() {
+				result.UsageLimited = true
+				a.deps.Logger.Warn("agent: лимит использования сессии исчерпан",
+					"tokens", snap.TotalTokens, "limit", a.deps.Usage.MaxTokens())
+				if a.deps.Callbacks.OnUsageLimit != nil {
+					a.deps.Callbacks.OnUsageLimit(snap)
+				}
+				runErr = &UsageLimitError{Tokens: snap.TotalTokens, Limit: a.deps.Usage.MaxTokens()}
+				break
+			}
+		}
 
 		// Текстовый ответ без tool_call'ов — финальный ответ модели.
 		if len(resp.ToolCalls) == 0 {
@@ -228,7 +290,7 @@ func (a *Agent) Run(ctx context.Context, task string) (*AgentResult, error) {
 	}
 
 	if runErr == nil && !finished {
-		runErr = &MaxIterationsError{Iterations: a.cfg.MaxIterations}
+		runErr = &MaxIterationsError{Iterations: maxIter}
 	}
 
 	result.Duration = time.Since(start)
@@ -249,9 +311,9 @@ func (a *Agent) Run(ctx context.Context, task string) (*AgentResult, error) {
 	return result, runErr
 }
 
-// executeTool выполняет один tool_call: поиск в реестре, Execute,
-// нормализация ошибки и логирование. Ошибки не паникуют — превращаются
-// в ToolResult с IsError для передачи модели.
+// executeTool выполняет один tool_call: поиск в реестре, подтверждение риска
+// (AGENT-SEC-01/03), Execute и запись в аудит-лог (AGENT-SEC-06). Ошибки не
+// паникуют — превращаются в ToolResult с IsError для передачи модели.
 func (a *Agent) executeTool(ctx context.Context, iteration int, tc llm.ToolCall) *ToolResult {
 	if a.deps.Callbacks.OnStepStart != nil {
 		a.deps.Callbacks.OnStepStart(iteration, tc.Name, tc.Arguments)
@@ -271,6 +333,54 @@ func (a *Agent) executeTool(ctx context.Context, iteration int, tc llm.ToolCall)
 	a.deps.Logger.Info("agent tool call",
 		"iteration", iteration, "tool", tc.Name, "args", redactArgs(tc.Arguments))
 
+	stepStart := time.Now()
+
+	// Безопасность (AGENT-SEC-01/03): классификация риска и подтверждение.
+	risk := ClassifyOperation(tc.Name, tc.Arguments)
+	approvalReq := approvalRequestFor(tc.Name, tc.Arguments)
+	approvalReq.Risk = risk
+
+	approved, approvedBy, apErr := a.approver.Request(ctx, approvalReq)
+	if apErr != nil {
+		a.deps.Logger.Error("agent: подтверждение операции не получено",
+			"iteration", iteration, "tool", tc.Name, "error", llm.RedactSecrets(apErr.Error()))
+		a.auditToolCall(AuditEntry{
+			SessionID:  a.deps.SessionID,
+			Iteration:  iteration,
+			ToolName:   tc.Name,
+			Args:       tc.Arguments,
+			Risk:       risk,
+			Approved:   false,
+			DurationMS: time.Since(stepStart).Milliseconds(),
+			Result:     apErr.Error(),
+		})
+		return &ToolResult{
+			Output:  fmt.Sprintf("%s. Сообщи пользователю и выбери другой способ.", apErr.Error()),
+			IsError: true,
+			Risk:    risk,
+		}
+	}
+	if !approved {
+		rejected := &ApprovalRejectedError{ToolName: tc.Name}
+		a.deps.Logger.Info("agent: операция отклонена пользователем",
+			"iteration", iteration, "tool", tc.Name)
+		a.auditToolCall(AuditEntry{
+			SessionID:  a.deps.SessionID,
+			Iteration:  iteration,
+			ToolName:   tc.Name,
+			Args:       tc.Arguments,
+			Risk:       risk,
+			Approved:   false,
+			DurationMS: time.Since(stepStart).Milliseconds(),
+			Result:     rejected.Error(),
+		})
+		return &ToolResult{
+			Output:  fmt.Sprintf("%s. Пользователь не подтвердил операцию — сообщи об этом и выбери другой способ.", rejected.Error()),
+			IsError: true,
+			Risk:    risk,
+		}
+	}
+
 	tr, err := tool.Execute(ctx, tc.Arguments)
 	if err != nil {
 		execErr := &ToolExecutionError{Name: tc.Name, Err: err}
@@ -284,15 +394,72 @@ func (a *Agent) executeTool(ctx context.Context, iteration int, tc llm.ToolCall)
 		}
 		tr.IsError = true
 	}
+	tr.Risk = risk
 
 	a.deps.Logger.Info("agent tool result",
 		"iteration", iteration, "tool", tc.Name,
 		"result", truncate(llm.RedactSecrets(tr.Output), 2000))
 
+	// Аудит (AGENT-SEC-06).
+	resultText := "ok"
+	if tr.IsError {
+		resultText = truncate(llm.RedactSecrets(tr.Output), 500)
+	}
+	a.auditToolCall(AuditEntry{
+		SessionID:  a.deps.SessionID,
+		Iteration:  iteration,
+		ToolName:   tc.Name,
+		Args:       tc.Arguments,
+		Risk:       risk,
+		Approved:   true,
+		ApprovedBy: approvedBy,
+		DurationMS: time.Since(stepStart).Milliseconds(),
+		Result:     resultText,
+	})
+
 	if a.deps.Callbacks.OnObservation != nil {
 		a.deps.Callbacks.OnObservation(iteration, tr)
 	}
 	return tr
+}
+
+// auditToolCall пишет запись о вызове инструмента в аудит-лог (AGENT-SEC-06).
+// No-op, если Audit не задан; ошибки записи не прерывают цикл.
+func (a *Agent) auditToolCall(entry AuditEntry) {
+	if a.deps.Audit == nil {
+		return
+	}
+	entry.SessionID = a.deps.SessionID
+	if entry.Timestamp.IsZero() {
+		entry.Timestamp = time.Now().UTC()
+	}
+	if err := a.deps.Audit.Log(entry); err != nil {
+		a.deps.Logger.Warn("agent: запись аудит-лога",
+			"tool", entry.ToolName, "error", err.Error())
+	}
+}
+
+// approvalRequestFor строит ApprovalRequest из аргументов вызова инструмента:
+// Reason — из аргумента «reason» (если инструмент его принимает), FilesAffected —
+// из «path»/«file»/«paths».
+func approvalRequestFor(toolName string, args map[string]any) ApprovalRequest {
+	req := ApprovalRequest{ToolName: toolName, Args: args}
+	if s, ok := args["reason"].(string); ok && s != "" {
+		req.Reason = s
+	}
+	for _, key := range []string{"path", "file"} {
+		if s, ok := args[key].(string); ok && s != "" {
+			req.FilesAffected = append(req.FilesAffected, s)
+		}
+	}
+	if list, ok := args["paths"].([]any); ok {
+		for _, v := range list {
+			if s, ok := v.(string); ok && s != "" {
+				req.FilesAffected = append(req.FilesAffected, s)
+			}
+		}
+	}
+	return req
 }
 
 // emitThought — логирование и стриминг текстовой части ответа модели.
@@ -325,8 +492,8 @@ func (a *Agent) compactHistory(messages []llm.Message) []llm.Message {
 
 	summary := llm.Message{Role: "user", Content: fmt.Sprintf(
 		"[Суммаризация истории] Контекст превысил %d байт; пропущено %d промежуточных "+
-		"сообщений (вызовы инструментов и результаты). Продолжай работу, опираясь "+
-		"на последние события.", a.cfg.MaxContextBytes, dropped)}
+			"сообщений (вызовы инструментов и результаты). Продолжай работу, опираясь "+
+			"на последние события.", a.cfg.MaxContextBytes, dropped)}
 
 	compacted := make([]llm.Message, 0, len(heads)+1+len(tail))
 	compacted = append(compacted, heads...)
