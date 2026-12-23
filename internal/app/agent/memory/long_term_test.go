@@ -1,7 +1,7 @@
 package memory_test
 
 import (
-	"filepath"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -52,7 +52,7 @@ func TestLongTermMemory_FileBased_StoreAndSearch(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, all, 3)
 
-	res, err = m.Search("т", 2) // широкий запрос с лимитом
+	res, err = m.Search("е", 2) // широкий запрос с лимитом
 	require.NoError(t, err)
 	require.LessOrEqual(t, len(res), 2)
 }
@@ -86,4 +86,36 @@ func TestLongTermMemory_FileBased_OverwriteKeepsSingleEntry(t *testing.T) {
 func TestLongTermMemory_FileBased_Delete(t *testing.T) {
 	m := newFileMemory(t, 100)
 	require.NoError(t, m.Store("keep", "останется", nil))
-	require.NoError(t, m.Store("drop", 
+	require.NoError(t, m.Store("drop", "удалится", nil))
+
+	require.NoError(t, m.Delete("drop"))
+
+	all, err := m.List()
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	require.Equal(t, "keep", all[0].Key)
+
+	// Повторное удаление — ErrMemoryNotFound.
+	err = m.Delete("drop")
+	require.ErrorIs(t, err, memory.ErrMemoryNotFound)
+
+	// Пустой ключ.
+	err = m.Delete("  ")
+	require.ErrorIs(t, err, memory.ErrEmptyKey)
+}
+
+func TestLongTermMemory_FileBased_StoreValidation(t *testing.T) {
+	m := newFileMemory(t, 100)
+	require.ErrorIs(t, m.Store("", "контент", nil), memory.ErrEmptyKey)
+}
+
+// --- Eviction по max_entries ---------------------------------------------------------
+
+func TestLongTermMemory_FileBased_MaxEntriesEviction(t *testing.T) {
+	m := newFileMemory(t, 2)
+
+	require.NoError(t, m.Store("a", "самая старая", nil))
+	time.Sleep(2 * time.Millisecond)
+	require.NoError(t, m.Store("b", "вторая", nil))
+	time.Sleep(2 * time.Millisecond)
+	require.NoError(t, m.Store("c", 
