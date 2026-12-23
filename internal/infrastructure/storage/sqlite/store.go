@@ -10,6 +10,11 @@
 // Конкурентный доступ обеспечивается режимом WAL (параллельные читатели)
 // и busy_timeout (переживание гонки писателей) — в отличие от файловых .md
 // с поштучным переименованием.
+//
+// Файлы пакета:
+//   - store.go     — подключение БД, схема, CRUD над TaskMeta;
+//   - task_store.go — реализация интерфейса app.taskStorer (доменные
+//     domain.Feature/domain.Story), context-методы и GetTaskTree.
 package sqlite
 
 import (
@@ -19,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/mvtataurov-tech/workplace/internal/domain"
@@ -37,6 +43,10 @@ const (
 	DefaultDir = ".workplace"
 	// DBFileName — имя файла базы данных.
 	DBFileName = "tasks.db"
+	// DefaultEpicID / DefaultEpicTitle — корень дерева, пока эпик не задан
+	// явно через SetEpic (зеркалит app.DefaultEpicID).
+	DefaultEpicID    = "epic_001"
+	DefaultEpicTitle = "Epic"
 	// timeFormat — формат меток времени (совместим с DATETIME SQLite).
 	timeFormat = "2006-01-02 15:04:05"
 )
@@ -50,19 +60,21 @@ const (
 	TaskStory   TaskType = "story"
 )
 
-// ErrNotFound — задача с таким id отсутствует в БД.
-var ErrNotFound = errors.New("sqlite storage: задача не найдена")
+// ErrNotFound — задача с таким id отсутствует в БД. Обёрнута над
+// sql.ErrNoRows, поэтому errors.Is совпадает и с ErrNotFound, и с
+// sql.ErrNoRows (вызывающий код может проверять любую из двух).
+var ErrNotFound = fmt.Errorf("sqlite storage: задача не найдена: %w", sql.ErrNoRows)
 
 // TaskMeta — метаданные одного узла дерева задач (строка таблицы tasks).
 type TaskMeta struct {
-	ID       string
-	Type     TaskType
-	ParentID string // "" для эпиков (корней)
-	Title    string
-	Status   domain.TaskStatus
-	Priority domain.Priority
-	Branch   string // пусто — ветки нет
-	PRURL    string // пусто — PR ещё не создан
+	ID        string
+	Type      TaskType
+	ParentID  string // "" для эпиков (корней)
+	Title     string
+	Status    domain.TaskStatus
+	Priority  domain.Priority
+	Branch    string // пусто — ветки нет
+	PRURL     string // пусто — PR ещё не создан
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -72,6 +84,12 @@ type TaskMeta struct {
 type SQLiteTaskStore struct {
 	db   *sql.DB
 	path string // путь к файлу tasks.db
+
+	epicID    string // корень дерева (SetEpic)
+	epicTitle string
+
+	migrateOnce sync.Once // ленивая миграция доп. колонок (task_store.go)
+	migrateErr  error
 }
 
 // New открывает (или создаёт) БД в папке dir и инициализирует схему.
@@ -103,7 +121,12 @@ func New(dir string) (*SQLiteTaskStore, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("sqlite storage: ping %q: %w", path, err)
 	}
-	s := &SQLiteTaskStore{db: db, path: path}
+	s := &SQLiteTaskStore{
+		db:        db,
+		path:      path,
+		epicID:    DefaultEpicID,
+		epicTitle: DefaultEpicTitle,
+	}
 	if err := InitSchema(db); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -117,7 +140,12 @@ func NewInMemory() (*SQLiteTaskStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sqlite storage: in-memory open: %w", err)
 	}
-	s := &SQLiteTaskStore{db: db, path: ":memory:"}
+	s := &SQLiteTaskStore{
+		db:        db,
+		path:      ":memory:",
+		epicID:    DefaultEpicID,
+		epicTitle: DefaultEpicTitle,
+	}
 	if err := InitSchema(db); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -140,6 +168,20 @@ func (s *SQLiteTaskStore) Path() string { return s.path }
 
 // Close закрывает пул соединений.
 func (s *SQLiteTaskStore) Close() error { return s.db.Close() }
+
+// SetEpic задаёт корень дерева задач (используется GetTaskTree).
+// Пустые значения не затирают текущие.
+func (s *SQLiteTaskStore) SetEpic(id, title string) {
+	if id != "" {
+		s.epicID = id
+	}
+	if title != "" {
+		s.epicTitle = title
+	}
+}
+
+// EpicID возвращает ID корня дерева.
+func (s *SQLiteTaskStore) EpicID() string { return s.epicID }
 
 // --- запись ----------------------------------------------------------------
 
@@ -189,33 +231,6 @@ func (s *SQLiteTaskStore) Upsert(t *TaskMeta) error {
 	t.CreatedAt = parseTime(createdAt)
 	t.UpdatedAt = parseTime(updatedAt)
 	return nil
-}
-
-// UpdateStatus меняет статус задачи и updated_at.
-func (s *SQLiteTaskStore) UpdateStatus(id string, status domain.TaskStatus) error {
-	if !domain.IsValidTaskStatus(status) {
-		return fmt.Errorf("sqlite storage: неизвестный статус %q", status)
-	}
-	res, err := s.db.Exec(
-		`UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?`,
-		string(status), time.Now().UTC().Format(timeFormat), id,
-	)
-	if err != nil {
-		return fmt.Errorf("sqlite storage: update status %q: %w", id, err)
-	}
-	return requireAffected(res, id)
-}
-
-// UpdatePRURL привязывает pull request к истории.
-func (s *SQLiteTaskStore) UpdatePRURL(id, prURL string) error {
-	res, err := s.db.Exec(
-		`UPDATE tasks SET pr_url = NULLIF(?, ''), updated_at = ? WHERE id = ?`,
-		prURL, time.Now().UTC().Format(timeFormat), id,
-	)
-	if err != nil {
-		return fmt.Errorf("sqlite storage: update pr_url %q: %w", id, err)
-	}
-	return requireAffected(res, id)
 }
 
 // DeleteTask удаляет задачу; дочерние узлы удаляются каскадно (FK ON DELETE CASCADE).
@@ -314,10 +329,10 @@ type rowScanner interface {
 
 func scanTask(row rowScanner) (*TaskMeta, error) {
 	var (
-		t                                    TaskMeta
-		typ, status                          string
-		parentID, branch, prURL              sql.NullString
-		createdAt, updatedAt                 string
+		t                          TaskMeta
+		typ, status                string
+		parentID, branch, prURL    sql.NullString
+		createdAt, updatedAt       string
 	)
 	err := row.Scan(
 		&t.ID, &typ, &parentID, &t.Title, &status, &t.Priority,
