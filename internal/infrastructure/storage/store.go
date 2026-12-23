@@ -29,3 +29,11 @@ type ArtifactStore interface {
 	// отсортированные по ID.
 	ListByStage(stage domain.Stage) ([]*domain.Artifact, error)
 }
+
+// BatchStatusUpdater — необязательный интерфейс: хранилище, умеющее
+// обновлять статусы нескольких артефактов за один проход. Вызывающий код
+// проверяет его через type assertion и при отсутствии идёт циклом
+// по UpdateStatus (FileStore реализует).
+type BatchStatusUpdater interface {
+	UpdateStatuses(updates map[string]domain.Status) error
+}

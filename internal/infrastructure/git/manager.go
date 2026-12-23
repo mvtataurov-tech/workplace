@@ -2,13 +2,17 @@ package git
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mvtataurov-tech/workplace/internal/domain"
+	"github.com/mvtataurov-tech/workplace/internal/pkg/metrics"
+	"github.com/mvtataurov-tech/workplace/internal/pkg/ttlcache"
 )
 
 // Классифицированные ошибки менеджера.
@@ -33,11 +37,20 @@ var (
 	ErrGitMergeConflict = errors.New("git: идёт слияние (MERGING) — разрешите конфликт перед коммитом")
 )
 
+// prStateTTL — время жизни кэша состояний PR. Состояния меняются редко
+// (создание/merge PR), а TUI может запрашивать их на каждой перерисовке;
+// 30 секунд убирают дублирующие вызовы gh без заметного устаревания.
+const prStateTTL = 30 * time.Second
+
 // GitManager — реализация GitProvider через git CLI (os/exec).
 type GitManager struct {
 	path   string           // директория репозитория
 	bin    string           // имя/путь бинарника git (поле открыто для тестов)
 	logger func(cmd string) // хук логирования команд (опционально)
+
+	// prCache — TTL-кэш состояний PR по имени ветки (nil — без кэша,
+	// например, если GitManager собран литералом в тестах).
+	prCache *ttlcache.Cache[string]
 }
 
 // Проверка реализации интерфейса на этапе компиляции.
@@ -46,8 +59,9 @@ var _ GitProvider = (*GitManager)(nil)
 // NewGitManager создаёт менеджер репозитория в указанной директории.
 func NewGitManager(path string) *GitManager {
 	return &GitManager{
-		path: path,
-		bin:  "git",
+		path:    path,
+		bin:     "git",
+		prCache: ttlcache.New[string](prStateTTL),
 	}
 }
 
@@ -129,13 +143,13 @@ func (g *GitManager) Commit(message string, files []string) error {
 
 	// --no-verify: пропускаем pre-commit/post-commit хуки.
 	//
-	// Безопасность: автоматические коммиты создаёт ИИ (CodeGenerator,
-	// StageManager) от лица репозитория. Хуки — это исполняемый код из
-	// .git/hooks, который мог быть положен или изменён кем угодно с правом
-	// записи в репозиторий (клонированный чужой проект, скомпрометированный
-	// remote). Запускать его при каждой автогенерации — поверхность атаки
-	// для выполнения непроверенного кода без ведома пользователя.
-	// Хуки по-прежнему выполняются, когда человек коммитит вручную.
+	// Безопасность: автоматические коммиты создаёт ИИ (CodeGenerator, StageManager)
+	// от лица репозитория. Хуки — это исполняемый код из .git/hooks, который
+	// мог быть положен или изменён кем угодно с правом записи в репозиторий
+	// (клонированный чужой проект, скомпрометированный remote). Запускать его
+	// при каждой автогенерации — поверхность атаки для выполнения непроверенного
+	// кода без ведома пользователя. Хуки по-прежнему выполняются, когда человек
+	// коммитит вручную.
 	_, err := g.run("commit", "--no-verify", "-m", message)
 	return err
 }
@@ -189,13 +203,23 @@ func (g *GitManager) CreatePullRequest(title, body, source, target string) (*Pul
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	start := time.Now()
+	err := cmd.Run()
+	metrics.ObserveOp("git.pr_create", time.Since(start))
+	if err != nil {
 		// gh не установлен.
 		var execErr *exec.Error
 		if errors.As(err, &execErr) && errors.Is(execErr.Err, exec.ErrNotFound) {
+			metrics.IncErrors("git.pr_create", "not_found")
 			return nil, ErrGHNotFound
 		}
+		metrics.IncErrors("git.pr_create", "exec")
 		return nil, classifyError("pr create", err, stderr.String())
+	}
+
+	// Состояние ветки изменилось — сбрасываем кэшированный статус PR.
+	if g.prCache != nil {
+		g.prCache.Delete(source)
 	}
 
 	// gh печатает URL созданного pull request'а.
@@ -239,6 +263,7 @@ func (g *GitManager) ensureIdentity() error {
 
 // run выполняет git-команду в директории репозитория и возвращает
 // trimmed stdout. Ошибки классифицируются через classifyError.
+// Длительность каждой команды пишется в метрики (op = git.<подкоманда>).
 func (g *GitManager) run(args ...string) (string, error) {
 	g.logCommand("git " + strings.Join(args, " "))
 
@@ -249,8 +274,12 @@ func (g *GitManager) run(args ...string) (string, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
+	op := "git." + gitOpName(args)
+	start := time.Now()
 	err := cmd.Run()
+	metrics.ObserveOp(op, time.Since(start))
 	if err != nil {
+		metrics.IncErrors(op, "exec")
 		// В классификацию передаём и stdout, и stderr: часть диагностических
 		// сообщений git печатает в stdout (например, «nothing to commit,
 		// working tree clean» у git commit).
@@ -258,6 +287,20 @@ func (g *GitManager) run(args ...string) (string, error) {
 		return stdout.String(), classifyError(strings.Join(args, " "), err, diagnostic)
 	}
 	return strings.TrimSpace(stdout.String()), nil
+}
+
+// gitOpName — имя операции для метрик: первый аргумент без дефиса
+// (подкоманда git), при отсутствии — «unknown».
+func gitOpName(args []string) string {
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			return a
+		}
+	}
+	if len(args) > 0 {
+		return args[0]
+	}
+	return "unknown"
 }
 
 // logCommand отправляет описание команды в хук логирования.
@@ -301,10 +344,20 @@ func classifyError(op string, err error, diagnostic string) error {
 // PullRequestState возвращает состояние pull request ветки через gh:
 // «OPEN», «MERGED» или «CLOSED». Если PR для ветки ещё нет — пустая
 // строка без ошибки. Нужен таск-трекеру для синхронизации статусов.
+//
+// Результаты кэшируются на prStateTTL: TUI может запрашивать состояния
+// на каждой перерисовке, а gh pr view — внешний процесс (~100–300 мс).
 func (g *GitManager) PullRequestState(branch string) (string, error) {
 	if strings.TrimSpace(branch) == "" {
 		return "", fmt.Errorf("git: пустое имя ветки")
 	}
+
+	if g.prCache != nil {
+		if state, ok := g.prCache.Get(branch); ok {
+			return state, nil // в кэше и «», если PR для ветки нет
+		}
+	}
+
 	g.logCommand(fmt.Sprintf("gh pr view %s --json state", branch))
 
 	cmd := exec.Command("gh", "pr", "view", branch, "--json", "state", "-q", ".state")
@@ -314,16 +367,118 @@ func (g *GitManager) PullRequestState(branch string) (string, error) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	start := time.Now()
+	err := cmd.Run()
+	metrics.ObserveOp("git.pr_view", time.Since(start))
+
+	if err != nil {
 		var execErr *exec.Error
 		if errors.As(err, &execErr) && errors.Is(execErr.Err, exec.ErrNotFound) {
+			metrics.IncErrors("git.pr_view", "not_found")
 			return "", ErrGHNotFound
 		}
 		// «no pull requests found for branch …» — PR ещё не создан.
 		if strings.Contains(strings.ToLower(stderr.String()), "no pull requests found") {
+			g.cachePRState(branch, "")
 			return "", nil
 		}
+		metrics.IncErrors("git.pr_view", "exec")
 		return "", classifyError("pr view", err, stderr.String())
 	}
-	return strings.ToUpper(strings.TrimSpace(stdout.String())), nil
+
+	state := strings.ToUpper(strings.TrimSpace(stdout.String()))
+	g.cachePRState(branch, state)
+	return state, nil
+}
+
+func (g *GitManager) cachePRState(branch, state string) {
+	if g.prCache != nil {
+		g.prCache.Set(branch, state)
+	}
+}
+
+// PullRequestStates возвращает состояния PR для всех веток ОДНИМ вызовом
+// gh pr list (batch-режим вместо N процессов gh pr view). В ответе — только
+// запрошенные ветки; у ветки без PR значение «».
+//
+// Реализует необязательный интерфейс batchPRStater, который проверяет
+// TaskService.SyncStatuses через type assertion: синхронизация 50 веток
+// превращается из 50 внешних процессов в один (~1–2 с вместо ~10–15 с).
+func (g *GitManager) PullRequestStates(branches []string) (map[string]string, error) {
+	out := make(map[string]string, len(branches))
+
+	var misses []string
+	for _, branch := range branches {
+		if strings.TrimSpace(branch) == "" {
+			continue
+		}
+		if g.prCache != nil {
+			if state, ok := g.prCache.Get(branch); ok {
+				out[branch] = state
+				continue
+			}
+		}
+		misses = append(misses, branch)
+	}
+
+	if len(misses) == 0 {
+		return out, nil
+	}
+
+	g.logCommand("gh pr list --state all --json headRefName,state")
+
+	cmd := exec.Command("gh", "pr", "list",
+		"--state", "all",
+		"--json", "headRefName,state",
+		"--limit", "1000",
+	)
+	cmd.Dir = g.path
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	start := time.Now()
+	err := cmd.Run()
+	metrics.ObserveOp("git.pr_list", time.Since(start))
+	if err != nil {
+		var execErr *exec.Error
+		if errors.As(err, &execErr) && errors.Is(execErr.Err, exec.ErrNotFound) {
+			metrics.IncErrors("git.pr_list", "not_found")
+			return nil, ErrGHNotFound
+		}
+		metrics.IncErrors("git.pr_list", "exec")
+		return nil, classifyError("pr list", err, stderr.String())
+	}
+
+	states, perr := parsePRListJSON(stdout.Bytes())
+	if perr != nil {
+		return nil, fmt.Errorf("git: разбор вывода gh pr list: %w", perr)
+	}
+
+	for _, branch := range misses {
+		state := states[branch] // «» — PR для ветки не найден
+		out[branch] = state
+		g.cachePRState(branch, state)
+	}
+	return out, nil
+}
+
+// parsePRListJSON разбирает вывод `gh pr list --json headRefName,state`
+// в карту branch → STATE (верхний регистр, как у gh pr view).
+func parsePRListJSON(data []byte) (map[string]string, error) {
+	var items []struct {
+		HeadRefName string `json:"headRefName"`
+		State       string `json:"state"`
+	}
+	if err := json.Unmarshal(data, &items); err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(items))
+	for _, it := range items {
+		if it.HeadRefName != "" {
+			out[it.HeadRefName] = strings.ToUpper(it.State)
+		}
+	}
+	return out, nil
 }

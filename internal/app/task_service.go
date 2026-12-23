@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/mvtataurov-tech/workplace/internal/domain"
+	"github.com/mvtataurov-tech/workplace/internal/pkg/metrics"
 )
 
 // taskStorer — узкий интерфейс хранилища задач (реализация —
@@ -32,13 +34,21 @@ type taskGit interface {
 	PullRequestState(branch string) (string, error)
 }
 
+// batchPRStater — необязательный интерфейс git: состояния PR для набора
+// веток одним запросом (git.GitManager.PullRequestStates через gh pr list).
+// SyncStatuses использует его при наличии и откатывается на поштучные
+// PullRequestState, если реализатора нет или batch-запрос упал.
+type batchPRStater interface {
+	PullRequestStates(branches []string) (map[string]string, error)
+}
+
 // DefaultEpicID — ID корня дерева, пока эпик не задан явно.
 const DefaultEpicID = "epic_001"
 
 // syncParallelism — потолок одновременных запросов состояния PR при
-// синхронизации статусов. PullRequestState — внешний процесс `gh pr view`
-// на каждую ветку; лимит (5–10) удерживает разумную нагрузку на gh/GitHub
-// и не блокирует TUI на десятках веток.
+// синхронизации статусов (fallback-путь без batchPRStater).
+// PullRequestState — внешний процесс `gh pr view` на каждую ветку;
+// лимит (5–10) удерживает разумную нагрузку на gh/GitHub.
 const syncParallelism = 8
 
 // TaskService — бизнес-логика таск-трекера: дерево Epic → Feature →
@@ -196,6 +206,29 @@ type prQuery struct {
 	err   error
 }
 
+// SyncResult — итог асинхронной синхронизации (SyncStatusesAsync).
+type SyncResult struct {
+	Changed []string // ID изменённых историй
+	Err     error    // объединённые ошибки отдельных историй
+}
+
+// SyncStatusesAsync запускает SyncStatuses в горутине и сразу возвращает
+// канал результата (буфер 1 — горутина не зависнет, если результат никто
+// не читает). TUI вызывает её при открытии экрана задач: состояния PR
+// подтягиваются фоном, интерфейс не блокируется; результат приходит
+// отдельным tea.Msg. Число активных синхронизаций видно в метрике
+// workplace_task_sync_inflight.
+func (s *TaskService) SyncStatusesAsync() <-chan SyncResult {
+	out := make(chan SyncResult, 1)
+	metrics.Default.AddGauge("workplace_task_sync_inflight", nil, 1)
+	go func() {
+		defer metrics.Default.AddGauge("workplace_task_sync_inflight", nil, -1)
+		changed, err := s.SyncStatuses()
+		out <- SyncResult{Changed: changed, Err: err}
+	}()
+	return out
+}
+
 // SyncStatuses синхронизирует статусы историй с pull request'ами их
 // веток: MERGED → done, OPEN → in_progress (только из draft).
 // Закрытый без слияния PR статус не меняет. Возвращает ID изменённых
@@ -204,14 +237,18 @@ type prQuery struct {
 //
 // Выполняется в две фазы:
 //
-//  1. Состояния PR запрашиваются КОНКУРЕНТНО (errgroup с лимитом
-//     syncParallelism): `gh pr view` — независимый внешний процесс на
-//     каждую ветку, последовательный цикл из 20+ веток давал бы заметную
-//     задержку TUI. Результаты пишутся в разные ячейки среза по индексам.
+//  1. Состояния PR запрашиваются одним из двух путей:
+//     • batch — git реализует batchPRStater (gh pr list: ОДИН внешний
+//       процесс на все ветки); при ошибке batch-запроса — откат;
+//     • fallback — конкурентные gh pr view (errgroup с лимитом
+//       syncParallelism), результаты пишутся в разные ячейки среза.
 //  2. Статусы применяются ПОСЛЕДОВАТЕЛЬНО в порядке историй: порядок
 //     changed и объединённых ошибок, вызовы SaveStory и хука статуса —
 //     детерминированные, как при полностью последовательной реализации.
 func (s *TaskService) SyncStatuses() ([]string, error) {
+	start := time.Now()
+	defer func() { metrics.ObserveOp("tasks.sync_statuses", time.Since(start)) }()
+
 	if s.git == nil {
 		return nil, fmt.Errorf("app: tasks: git не настроен")
 	}
@@ -220,24 +257,33 @@ func (s *TaskService) SyncStatuses() ([]string, error) {
 		return nil, err
 	}
 
-	// Фаза 1: конкурентные запросы состояний PR (с ограничением).
-	results := make([]prQuery, len(stories))
-	g, _ := errgroup.WithContext(context.Background())
-	g.SetLimit(syncParallelism)
+	// Кандидаты на запрос: есть ветка и история ещё не done.
+	var candidates []int
 	for i, st := range stories {
-		if st.Branch == "" || st.Status == domain.TaskDone {
-			continue // не кандидаты: без ветки или уже done
+		if st.Branch != "" && st.Status != domain.TaskDone {
+			candidates = append(candidates, i)
 		}
-		i, branch := i, st.Branch // захват для горутины (go 1.21)
-		g.Go(func() error {
-			state, err := s.git.PullRequestState(branch)
-			results[i] = prQuery{state: state, err: err}
-			// Ошибка отдельной истории не прерывает проход — она
-			// сохраняется в results и обрабатывается в фазе 2.
-			return nil
-		})
 	}
-	_ = g.Wait()
+
+	results := make([]prQuery, len(stories))
+
+	// Фаза 1: batch-путь (один gh pr list), иначе конкурентный fallback.
+	if bs, ok := s.git.(batchPRStater); ok && len(candidates) > 0 {
+		branches := make([]string, len(candidates))
+		for j, i := range candidates {
+			branches[j] = stories[i].Branch
+		}
+		states, berr := bs.PullRequestStates(branches)
+		if berr == nil {
+			for j, i := range candidates {
+				results[i] = prQuery{state: states[stories[i].Branch]}
+			}
+		} else {
+			queryPRStatesPerBranch(s.git, stories, candidates, results)
+		}
+	} else {
+		queryPRStatesPerBranch(s.git, stories, candidates, results)
+	}
 
 	// Фаза 2: применение статусов в исходном порядке историй.
 	var changed []string
@@ -273,6 +319,24 @@ func (s *TaskService) SyncStatuses() ([]string, error) {
 		changed = append(changed, st.ID)
 	}
 	return changed, errors.Join(errs...)
+}
+
+// queryPRStatesPerBranch — fallback-путь фазы 1: конкурентные запросы
+// состояния PR поштучно (errgroup с лимитом syncParallelism).
+func queryPRStatesPerBranch(git taskGit, stories []*domain.Story, candidates []int, results []prQuery) {
+	g, _ := errgroup.WithContext(context.Background())
+	g.SetLimit(syncParallelism)
+	for _, i := range candidates {
+		i, branch := i, stories[i].Branch // захват для горутины (go 1.21)
+		g.Go(func() error {
+			state, err := git.PullRequestState(branch)
+			results[i] = prQuery{state: state, err: err}
+			// Ошибка отдельной истории не прерывает проход — она
+			// сохраняется в results и обрабатывается в фазе 2.
+			return nil
+		})
+	}
+	_ = g.Wait()
 }
 
 // Tree собирает дерево задач из хранилища.

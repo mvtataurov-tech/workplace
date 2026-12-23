@@ -7,9 +7,13 @@
 //
 //	# LM Studio / Ollama (конфиг из JSON-файла)
 //	go run ./cmd/workplace -config configs/llm-studio.example.json
+//
+//	# Отладка: pprof + метрики Prometheus на 127.0.0.1:6060
+//	go run ./cmd/workplace -debug-addr 127.0.0.1:6060
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -17,11 +21,14 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
+	"github.com/mvtataurov-tech/workplace/internal/observability"
 	"github.com/mvtataurov-tech/workplace/internal/ui"
 )
 
 func main() {
 	configPath := flag.String("config", "", "путь к JSON-конфигурации LLM (endpoint, apiKey, model)")
+	debugAddr := flag.String("debug-addr", os.Getenv(observability.EnvDebugAddr),
+		"адрес debug-сервера: /debug/pprof/* и /metrics (пусто — выключен; env WORKPLACE_DEBUG_ADDR)")
 	flag.Parse()
 
 	// Загружаем конфигурацию LLM: JSON-файл + переменные окружения.
@@ -42,6 +49,22 @@ func main() {
 	client, cfgErr := project.NewClient(cfg)
 	if cfgErr != nil {
 		warns = append(warns, cfgErr)
+	}
+
+	// Debug-сервер: pprof-профили и метрики Prometheus (опционально).
+	if *debugAddr != "" {
+		srv, dErr := observability.Start(*debugAddr)
+		if dErr != nil {
+			warns = append(warns, fmt.Errorf("observability: debug-сервер %s: %w", *debugAddr, dErr))
+		} else {
+			defer func() { _ = srv.Shutdown(context.Background()) }()
+			fmt.Fprintf(os.Stderr, "workplace: pprof — http://%s/debug/pprof/ , метрики — http://%s/metrics\n", *debugAddr, *debugAddr)
+		}
+	}
+
+	// Статистика LLM-кэша (hit ratio, размер) → Prometheus.
+	if c := llm.CacheOf(client); c != nil {
+		observability.RegisterCacheStats(c)
 	}
 
 	// Создаём LLM-клиент и передаём его в TUI.
