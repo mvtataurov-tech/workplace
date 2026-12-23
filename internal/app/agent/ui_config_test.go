@@ -1,9 +1,12 @@
+//go:build !skip_uiconfig_dup
+
 package agent
 
 import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,7 +42,9 @@ agent:
 	assert.False(t, cfg.TUI.ShowToolCalls)
 	assert.True(t, cfg.TUI.SoundNotification)
 	assert.Equal(t, []string{"http://localhost:3000"}, cfg.Web.CORSCOrigins)
-	assert.Equal(t, DefaultStreamKeepalive, cfg.Web.StreamKeepalive) // 45s не кратен... см. ниже
+	assert.Equal(t, 45*time.Second, cfg.Web.StreamKeepalive)
+	require.NotNil(t, cfg.Notifications.WebhookURL)
+	assert.Equal(t, "https://hooks.example.com/abc", cfg.Notifications.WebhookURL)
 }
 
 func TestLoadAgentUIConfigDefaults(t *testing.T) {
