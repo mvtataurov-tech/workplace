@@ -44,8 +44,8 @@ type ShellExecTool struct {
 	RootDir string // корень проекта (каталог по умолчанию и база для workdir)
 	Runner  StreamShellRunner
 
-	// AllowedCommands — whitelist базовых команд (первое слово командной
-	// строки; из AgentConfig.AllowedCommands). Пустой список — разрешены все.
+	// AllowedCommands — whitelist базовых команд (первое слово каждого сегмента
+	// командной строки; из AgentConfig.AllowedCommands). Пустой список — разрешены все.
 	AllowedCommands []string
 }
 
@@ -78,10 +78,9 @@ func (t *ShellExecTool) Parameters() agent.Schema {
 	}
 }
 
-// baseCommand — первое слово командной строки (до пробела, pipe или разделителя):
-// используется для проверки whitelist'а.
-func baseCommand(command string) string {
-	parts := strings.FieldsFunc(command, func(r rune) bool {
+// firstWord — первое слово строки (для сообщений об ошибке).
+func firstWord(s string) string {
+	parts := strings.FieldsFunc(s, func(r rune) bool {
 		return strings.ContainsRune(" \t\r\n|;&()<>", r)
 	})
 	if len(parts) == 0 {
@@ -90,20 +89,34 @@ func baseCommand(command string) string {
 	return parts[0]
 }
 
-// commandAllowed проверяет команду по whitelist: совпадение базового слова
-// или всей командной строки.
+// commandAllowed проверяет команду по whitelist (AGENT-SEC-01). Команда
+// разбивается на сегменты по разделителям shell (|, &, ;, перевод строки)
+// и подстановкам (`$, () <>): КАЖДЫЙ сегмент обязан начинать с разрешённой
+// команды — иначе инъекция вида «ls; rm -rf /» обходила бы проверку по первому слову.
 func (t *ShellExecTool) commandAllowed(command string) bool {
 	if len(t.AllowedCommands) == 0 {
 		return true
 	}
-	base := baseCommand(command)
-	for _, allowed := range t.AllowedCommands {
-		a := strings.TrimSpace(allowed)
-		if a != "" && (a == base || a == command) {
-			return true
+	for _, seg := range strings.FieldsFunc(command, func(r rune) bool {
+		return strings.ContainsRune("|;&\n\r`$()<>", r)
+	}) {
+		base := firstWord(seg)
+		if base == "" {
+			continue // пустой сегмент (например, между «&&») — проверять нечего
+		}
+		ok := false
+		for _, allowed := range t.AllowedCommands {
+			a := strings.TrimSpace(allowed)
+			if a != "" && (a == base || a == command) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // streamData — результат вычитывания одного потока.
@@ -143,7 +156,7 @@ func (t *ShellExecTool) Execute(ctx context.Context, args map[string]any) (*agen
 	if !t.commandAllowed(command) {
 		return &agent.ToolResult{
 			Output: fmt.Sprintf("shell_exec: команда %q не разрешена — базовая команда %q отсутствует "+
-				"в whitelist (разрешены: %s)", command, baseCommand(command),
+				"в whitelist (разрешены: %s)", command, firstWord(command),
 				strings.Join(t.AllowedCommands, ", ")),
 			IsError: true,
 		}, nil
@@ -177,7 +190,7 @@ func (t *ShellExecTool) Execute(ctx context.Context, args map[string]any) (*agen
 	if startErr != nil {
 		// Процесс не запустился вовсе: команда/интерпретатор не найдены,
 		// блокировка guard'а и т.п.
-		return shellFailureResult(command, startErr, timeout, time.Since(start), false), nil
+		return shellFailureResult(command, startErr, timeout, time.Since(start)), nil
 	}
 
 	// Оба потока вычитываются КОНКУРЕНТНО: последовательное чтение могло бы
@@ -203,14 +216,14 @@ func (t *ShellExecTool) Execute(ctx context.Context, args map[string]any) (*agen
 
 // shellFailureResult — результат для ошибки запуска процесса (StreamEx вернул
 // ошибку до старта): команда не найдена и т.п.
-func shellFailureResult(command string, startErr error, timeout time.Duration, duration time.Duration, truncated bool) *agent.ToolResult {
+func shellFailureResult(command string, startErr error, timeout time.Duration, duration time.Duration) *agent.ToolResult {
 	return &agent.ToolResult{
 		Output:  shellErrorNote(command, startErr, timeout),
 		IsError: true,
 		Metadata: map[string]any{
 			"exit_code":   -1,
 			"duration_ms": duration.Milliseconds(),
-			"truncated":   truncated,
+			"truncated":   false,
 		},
 	}
 }
