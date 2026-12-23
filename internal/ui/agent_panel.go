@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -104,6 +103,7 @@ type AgentPanel struct {
 	durationMS    int64
 	showThoughts  bool
 	showToolCalls bool
+	pump          <-chan tea.Msg // насос сообщений раннера (SetPump)
 }
 
 // NewAgentPanel создаёт панель агента (мысли и вызовы инструментов видны).
@@ -120,6 +120,10 @@ func (p *AgentPanel) SetShowThoughts(on bool) { p.showThoughts = on }
 
 // SetShowToolCalls включает/выключает отображение вызовов инструментов.
 func (p *AgentPanel) SetShowToolCalls(on bool) { p.showToolCalls = on }
+
+// SetPump подключает канал сообщений раннера: после каждого сообщения Update
+// запрашивает следующее командой nextMsgCmd (паттерн BuildModel).
+func (p *AgentPanel) SetPump(ch <-chan tea.Msg) { p.pump = ch }
 
 // Begin сбрасывает панель и начинает новый запуск агента.
 func (p *AgentPanel) Begin(task string, maxIterations int) {
@@ -236,12 +240,12 @@ func (p *AgentPanel) Update(msg tea.Msg) (AgentPanel, tea.Cmd) {
 		switch {
 		case msg.err == nil && msg.result != nil:
 			p.appendLine(lineSystem, fmt.Sprintf("✓ завершено за %s · итераций: %d · токенов: %d",
-				(p.durationMS * time.Millisecond).Round(100*time.Millisecond),
+				(time.Duration(p.durationMS) * time.Millisecond).Round(100*time.Millisecond),
 				p.iteration, p.tokensUsed))
 		case msg.err != nil:
 			p.appendLine(lineError, "✗ "+msg.err.Error())
 		}
-		return *p, nil
+		return *p, nil // завершение — последнее сообщение
 
 	default:
 		return *p, nil
@@ -258,8 +262,19 @@ func (p *AgentPanel) appendLine(kind int, text string) {
 }
 
 // nextMsgCmd — команда чтения следующего сообщения из насоса раннера.
+// Закрытый канал трактуется как завершение (запасной agentDoneMsg).
 func (p *AgentPanel) nextMsgCmd() tea.Cmd {
-	return nil // насос подключает App через AgentRun.Pump()
+	if p.pump == nil {
+		return nil
+	}
+	pump := p.pump
+	return func() tea.Msg {
+		msg, ok := <-pump
+		if !ok {
+			return agentDoneMsg{}
+		}
+		return msg
+	}
 }
 
 // agentLineStyle возвращает стиль строки по её виду (палитра текущей темы).
@@ -301,7 +316,7 @@ func (p AgentPanel) View(width, height int, focused bool) string {
 		if p.lastErr != nil {
 			sb.WriteString("  " + failLineStyle.Render("✗ остановлен"))
 		} else {
-			sb.WriteString("  " + okLineStyle.Render(fmt.Sprintf("✓ готово за %s", (p.durationMS*time.Millisecond).Round(100*time.Millisecond))))
+			sb.WriteString("  " + okLineStyle.Render(fmt.Sprintf("✓ готово за %s", (time.Duration(p.durationMS) * time.Millisecond).Round(100*time.Millisecond))))
 		}
 	}
 	sb.WriteString("\n")
@@ -349,7 +364,7 @@ func (p AgentPanel) View(width, height int, focused bool) string {
 	if !p.running && !p.finishedAt.IsZero() {
 		if p.lastErr != nil {
 			sb.WriteString(failLineStyle.Render(truncRunes("  ✗ "+p.lastErr.Error(), width-4)))
-		} else if p.approval == nil {
+		} else {
 			sb.WriteString(okLineStyle.Render("  ✓ задача выполнена") + "\n")
 		}
 		sb.WriteString(hintStyle.Render("  c — вернуться в чат · agent history — история сессий"))
@@ -421,6 +436,3 @@ func truncRunes(s string, n int) string {
 	}
 	return string(r[:n-1]) + "…"
 }
-
-// utf8SafeWidth — ширина строки в рунах (для заголовков).
-var _ = utf8.RuneCountInString

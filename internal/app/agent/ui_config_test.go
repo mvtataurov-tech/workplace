@@ -1,5 +1,3 @@
-//go:build !skip_uiconfig_dup
-
 package agent
 
 import (
@@ -12,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// writeFileForTest — хелпер записи файла с созданием каталога.
 func writeFileForTest(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -43,7 +42,6 @@ agent:
 	assert.True(t, cfg.TUI.SoundNotification)
 	assert.Equal(t, []string{"http://localhost:3000"}, cfg.Web.CORSCOrigins)
 	assert.Equal(t, 45*time.Second, cfg.Web.StreamKeepalive)
-	require.NotNil(t, cfg.Notifications.WebhookURL)
 	assert.Equal(t, "https://hooks.example.com/abc", cfg.Notifications.WebhookURL)
 }
 

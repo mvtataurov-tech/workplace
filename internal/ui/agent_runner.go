@@ -252,13 +252,11 @@ func (r *AgentRunner) Start(task string) (*AgentRun, error) {
 // в хранилище и webhook-уведомление.
 func (r *AgentRunner) finish(run *AgentRun, res *agent.AgentResult, err error) {
 	status := agent.SessionStatusCompleted
-	errMsg := ""
 	switch {
 	case errors.Is(err, agent.ErrUserCancelled):
 		status = agent.SessionStatusCancelled
 	case err != nil:
 		status = agent.SessionStatusFailed
-		errMsg = err.Error()
 	}
 
 	// Сначала сообщение в UI (пользователь видит итог сразу), затем диск.
@@ -288,15 +286,12 @@ func (r *AgentRunner) finish(run *AgentRun, res *agent.AgentResult, err error) {
 	}
 
 	if r.store != nil {
-		if err := r.store.Save(sess); err != nil {
-			// Не фатально: сессия уже показана в UI.
-			_ = err
-		}
+		// Ошибка записи не фатальна: сессия уже показана в UI.
+		_ = r.store.Save(sess)
 	}
 	if r.notifier.Enabled() {
 		_ = r.notifier.Notify(sess)
 	}
-	_ = errMsg // используется аудит-логом агента; здесь — для читаемости
 }
 
 // newAgentRunID генерирует идентификатор сессии: 16 hex-символов.
