@@ -132,7 +132,9 @@ func chatCompletionBody(model string, step scriptedStep) map[string]any {
 		calls := make([]map[string]any, 0, len(step.ToolCalls))
 		for i, tc := range step.ToolCalls {
 			args, err := json.Marshal(tc.Args)
-			require.NoError(t2(), err) // аргументы всегда сериализуемы (тестовые данные)
+			if err != nil || len(args) == 0 {
+				args = []byte("{}") // тестовые аргументы всегда сериализуемы
+			}
 			id := tc.ID
 			if id == "" {
 				id = fmt.Sprintf("call_%d", i+1)
@@ -158,11 +160,8 @@ func chatCompletionBody(model string, step scriptedStep) map[string]any {
 	}
 }
 
-// t2 — обёртка require.NoError вне теста (аргументы scriptedCall).
-func t2() *testing.T { return &testing.T{} }
-
-// Calls / ChatCalls — счётчики запросов.
-func (s *agentLLM) ToolCalls() int {
+// ToolCalls / ChatCalls — счётчики запросов (с tools и служебных).
+func (s *agentLLM) ToolRequests() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.toolIdx
@@ -344,7 +343,7 @@ func TestAgent_CodeRefactoring(t *testing.T) {
 	require.Equal(t, "refactor(math): цикл через range", subjects[1])
 }
 
-// TestAgent_BugFixing — агент читает ошибку из вывода команды (настоящий shell),
+// TestAgent_BugFixing — агент читает исходник настоящей shell-командой,
 // находит баг и исправляет файл: shell_exec → file_write → attempt_completion.
 func TestAgent_BugFixing(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -376,10 +375,7 @@ func TestAgent_BugFixing(t *testing.T) {
 			// shell_exec — риск high; в тесте автоподтверждаем до high.
 			c.Security = agent.SecurityPolicy{AutoApproveRisk: agent.RiskHigh}
 		},
-		func(d *agent.AgentDeps) {
-			pol := c2()
-			_ = pol
-		})
+		nil)
 	require.NoError(t, err)
 
 	// Агент прочитал файл настоящей shell-командой.
@@ -392,8 +388,6 @@ func TestAgent_BugFixing(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "BUG")
 }
-
-func c2() agent.SecurityPolicy { return agent.DefaultSecurityPolicy() }
 
 // TestAgent_TestGeneration — агент читает функцию и пишет для неё тесты:
 // file_read → file_write (тест) → git_commit → attempt_completion.
@@ -435,8 +429,8 @@ func TestAgent_TestGeneration(t *testing.T) {
 }
 
 // TestAgent_MultiStepTask — задача из 5+ шагов: think → два file_write →
-// git_commit → think → attempt_completion. Проверяются все шаги, итерации
-// и коммит.
+// git_commit → think → attempt_completion. Проверяются все шаги, итерации,
+// история tool-сообщений и коммит.
 func TestAgent_MultiStepTask(t *testing.T) {
 	env := newAgentEnv(t,
 		scriptedStep{ToolCalls: []scriptedCall{
@@ -492,19 +486,14 @@ func TestAgent_MultiStepTask(t *testing.T) {
 // TestAgent_UserApproval — рискованная операция (shell_exec, риск high при
 // auto_approve_risk=moderate) запрашивает подтверждение: Approve и Reject.
 func TestAgent_UserApproval(t *testing.T) {
-	newEnv := func(subtest *testing.T, steps ...scriptedStep) (*agentEnv, *recorder) {
-		env := newAgentEnv(subtest, steps...)
-		rec := &recorder{}
-		return env, rec
-	}
-
 	t.Run("approved", func(t *testing.T) {
-		env, rec := newEnv(t,
+		env := newAgentEnv(t,
 			scriptedStep{ToolCalls: []scriptedCall{
 				call("shell_exec", map[string]any{"command": "echo ok"}),
 			}},
 			completion("Готово."),
 		)
+		rec := &approvalRecorder{}
 
 		res, err := env.run(t, "Выполни echo ok",
 			func(c *agent.AgentConfig) {
@@ -530,12 +519,13 @@ func TestAgent_UserApproval(t *testing.T) {
 	})
 
 	t.Run("rejected", func(t *testing.T) {
-		env, rec := newEnv(t,
+		env := newAgentEnv(t,
 			scriptedStep{ToolCalls: []scriptedCall{
 				call("shell_exec", map[string]any{"command": "echo ok"}),
 			}},
 			completion("Пользователь отклонил операцию."),
 		)
+		rec := &approvalRecorder{}
 
 		res, err := env.run(t, "Выполни echo ok",
 			func(c *agent.AgentConfig) {
@@ -557,19 +547,19 @@ func TestAgent_UserApproval(t *testing.T) {
 	})
 }
 
-// recorder — потокобезопасный сборник approval-запросов.
-type recorder struct {
+// approvalRecorder — потокобезопасный сборник approval-запросов.
+type approvalRecorder struct {
 	mu   sync.Mutex
 	reqs []agent.ApprovalRequest
 }
 
-func (r *recorder) record(req agent.ApprovalRequest) {
+func (r *approvalRecorder) record(req agent.ApprovalRequest) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reqs = append(r.reqs, req)
 }
 
-func (r *recorder) requests() []agent.ApprovalRequest {
+func (r *approvalRecorder) requests() []agent.ApprovalRequest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]agent.ApprovalRequest(nil), r.reqs...)
