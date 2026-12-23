@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -14,7 +15,7 @@ import (
 )
 
 // AttemptCompletionTool — имя встроенного инструмента завершения задачи.
-// Агент обрабатывает его specially: реестр не содержит этот инструмент,
+// Агент обрабатывает его отдельно: реестр не содержит этот инструмент,
 // но описание добавляется в список tools при каждом запросе к LLM, а вызов
 // интерпретируется как финальный ответ.
 const AttemptCompletionTool = "attempt_completion"
@@ -32,9 +33,9 @@ type Property struct {
 // Schema — минимальное JSON Schema описание параметров инструмента.
 // Конвертируется в map[string]any (Schema.ToMap) для передачи в LLM.
 type Schema struct {
-	Type       string              `json:"type"`
+	Type       string               `json:"type"`
 	Properties map[string]*Property `json:"properties,omitempty"`
-	Required   []string            `json:"required,omitempty"`
+	Required   []string             `json:"required,omitempty"`
 }
 
 // ToMap конвертирует схему в representation, понятную OpenAI-совместимому API.

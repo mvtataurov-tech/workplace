@@ -17,15 +17,10 @@ const (
 )
 
 // ShellExecutor — узкий интерфейс выполнения shell-команд для инструментов.
-// Удовлетворяется shell.ShellRunner (Run).
+// Удовлетворяется shell.ShellRunner (метод Run).
 type ShellExecutor interface {
 	Run(ctx context.Context, command, workDir string) (*shell.ShellResult, error)
 }
-
-// Проверка совместимости на этапе компиляции: *shell.Runner реализует интерфейс.
-var _ interface {
-	Run(ctx context.Context, command, workDir string) (*shell.ShellResult, error)
-} = (ShellExecutor(nil)).Run
 
 // ShellExecTool — выполнение shell-команд через существующий ShellRunner (AGENT-07).
 type ShellExecTool struct {

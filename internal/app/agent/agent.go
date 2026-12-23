@@ -51,7 +51,7 @@ type StepLog struct {
 	Iteration  int    `json:"iteration"`
 	Tool       string `json:"tool,omitempty"`
 	Args       string `json:"args,omitempty"` // JSON аргументов с маскировкой секретов
-	Result     string `json:"result,omitempty"
+	Result     string `json:"result,omitempty"`
 	IsError    bool   `json:"is_error,omitempty"`
 	DurationMS int64  `json:"duration_ms"`
 }

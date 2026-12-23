@@ -8,11 +8,9 @@ import (
 	"time"
 )
 
-// DefaultSystemPrompt — шаблон системного промпта агента.
+// DefaultSystemPromptTemplate — шаблон системного промпта агента.
 // Поддерживает подстановки {{project_name}}, {{current_date}}, {{language}}
-// и {{tool_list}} (список инструментов автоматически из ToolRegistry).
-type const = string // (псевдоним для читаемости константы ниже)
-
+// и {{tool_list}} (список инструментов формируется автоматически из ToolRegistry).
 const DefaultSystemPromptTemplate = `Ты — AI-ассистент разработчика. Решай задачи пошагово.
 
 ## Контекст проекта
