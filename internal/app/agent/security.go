@@ -54,7 +54,8 @@ func (r OperationRisk) MarshalJSON() ([]byte, error) {
 	b := make([]byte, 0, len(r.String())+2)
 	b = append(b, '"')
 	b = append(b, r.String()...)
-	return append(b, '"'), nil
+	b = append(b, '"')
+	return b, nil
 }
 
 // UnmarshalJSON разбирает риск из JSON (чтение аудит-лога) — симметрично
@@ -121,12 +122,19 @@ var defaultToolRisks = map[string]OperationRisk{
 	"task_tree":           RiskSafe,
 	"ask_user":            RiskSafe,
 	AttemptCompletionTool: RiskSafe,
+	// Память агента (AGENT-MEM-03): чтение — safe.
+	"memory_search": RiskSafe,
+	"memory_list":   RiskSafe,
+	"memory_recall": RiskSafe,
 	// Обратимая запись.
 	"file_write":        RiskModerate,
 	"artifact_write":    RiskModerate,
 	"git_commit":        RiskModerate,
 	"task_create_story": RiskModerate,
 	"task_sync":         RiskModerate,
+	// Память агента (AGENT-MEM-03): запись/удаление — обратимая.
+	"memory_store":  RiskModerate,
+	"memory_delete": RiskModerate,
 	// Выполнение команд и необратимые операции.
 	"shell_exec":  RiskHigh,
 	"git_push":    RiskHigh,
@@ -202,7 +210,7 @@ type SecurityPolicy struct {
 
 	// MaxFileSize — лимит размера записываемого файла, байт (0 → DefaultMaxFileSize).
 	MaxFileSize int64 `yaml:"max_file_size"`
-	// MaxShellOutput — лимит вывода shell-команды, байт.
+	// MaxShellOutput — лимит вывода shell-команды, байт (0 → DefaultMaxShellOutput).
 	MaxShellOutput int `yaml:"max_shell_output"`
 	// MaxIterations — лимит итераций ReAct-цикла (перекрывает AgentConfig).
 	MaxIterations int `yaml:"max_iterations"`
@@ -281,10 +289,10 @@ func splitShellSegments(command string) []string {
 }
 
 // CheckCommand проверяет shell-команду по политике (AGENT-SEC-04):
-  1. BlockedCommands — blacklist, приоритет выше whitelist: совпадение с полной
-     командой → *BlockedCommandError.
-  2. AllowedCommands — если список непустой, каждый непустой сегмент команды
-     обязан совпасть хотя бы с одним паттерном → иначе *CommandNotAllowedError.
+//  1. BlockedCommands — blacklist, приоритет выше whitelist: совпадение с полной
+//     командой → *BlockedCommandError.
+//  2. AllowedCommands — если список непустой, каждый непустой сегмент команды
+//     обязан совпасть хотя бы с одним паттерном → иначе *CommandNotAllowedError.
 func (p *SecurityPolicy) CheckCommand(command string) error {
 	for _, pat := range p.BlockedCommands {
 		re, err := regexp.Compile(pat)
@@ -378,7 +386,7 @@ func LoadSecurityPolicy(path string) (*SecurityPolicy, error) {
 	}
 	var f securityFileYAML
 	if err := yaml.Unmarshal(data, &f); err != nil {
-		return nil, fmt.Errorf("agent: разбор политики безопасности %s: %w", path, err)
+		return nil, fmt.Errorf("agent: разбор конфигурации %s: %w", path, err)
 	}
 	pol := f.Agent.Security.withDefaults()
 	if err := pol.Compile(); err != nil {

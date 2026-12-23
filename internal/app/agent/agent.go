@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/mvtataurov-tech/workplace/internal/app/agent/memory"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 )
 
@@ -40,7 +41,7 @@ type AgentCallbacks struct {
 
 // AgentDeps — зависимости агента (все через интерфейсы).
 type AgentDeps struct {
-	LLM       LLMProvider
+	LLM       LLMProvider // если также удовлетворяет memory.ChatModel — используется для служебных вызовов Chat (суммаризация, извлечение знаний)
 	Registry  *ToolRegistry
 	Logger    *slog.Logger // nil → io.Discard
 	Callbacks AgentCallbacks
@@ -61,6 +62,18 @@ type AgentDeps struct {
 	Usage *UsageGuard
 	// SessionID — идентификатор сессии для записей аудит-лога.
 	SessionID string
+
+	// ShortTerm — краткосрочная память текущей сессии (AGENT-MEM-01):
+	// история сообщений с суммаризацией при переполнении контекста.
+	// nil → компакция истории байтовым compactHistory как раньше.
+	ShortTerm *memory.ShortTermMemory
+	// LongTerm — долгосрочная память между сессиями (AGENT-MEM-02):
+	// блок «Вспомни из прошлых сессий» в контексте и автоизвлечение знаний
+	// после attempt_completion. nil → выключена.
+	LongTerm memory.LongTermMemory
+	// ProjectContext — опциональный поставщик контекста проекта для
+	// buildMessages (AGENT-MEM-07); nil → блок не добавляется.
+	ProjectContext func(ctx context.Context, task string) (string, error)
 }
 
 // StepLog — запись об одном шаге агента (для журнала и сессии).
@@ -108,10 +121,12 @@ type SessionRecord struct {
 
 // Agent — AI-агент с ReAct-циклом.
 type Agent struct {
-	cfg      AgentConfig
-	deps     AgentDeps
-	security SecurityPolicy // нормализованная политика (withDefaults применены)
-	approver *Approver       // подтверждение рискованных операций (AGENT-SEC-03)
+	cfg        AgentConfig
+	deps       AgentDeps
+	security   SecurityPolicy      // нормализованная политика (withDefaults применены)
+	approver   *Approver           // подтверждение рискованных операций (AGENT-SEC-03)
+	summarizer *memory.Summarizer  // служебные суммаризации через LLM с кэшем (AGENT-MEM-06)
+	chatModel  memory.ChatModel    // deps.LLM, если удовлетворяет ChatModel; nil — служебный Chat недоступен
 }
 
 // NewAgent создаёт агента; пустые поля конфигурации заполняются значениями
@@ -129,11 +144,23 @@ func NewAgent(cfg AgentConfig, deps AgentDeps) *Agent {
 		deps.Security = &pol
 	}
 	security := deps.Security.withDefaults()
+
+	// Служебные вызовы Chat (суммаризация, извлечение знаний) доступны,
+	// если провайдер удовлетворяет memory.ChatModel (удовлетворяет llm.LLMProvider).
+	var summarizer *memory.Summarizer
+	var chatModel memory.ChatModel
+	if cm, ok := deps.LLM.(memory.ChatModel); ok {
+		chatModel = cm
+		summarizer = memory.NewSummarizer(cm)
+	}
+
 	return &Agent{
-		cfg:      cfg,
-		deps:     deps,
-		security: security,
-		approver: NewApprover(security, deps.Approval),
+		cfg:        cfg,
+		deps:       deps,
+		security:   security,
+		approver:   NewApprover(security, deps.Approval),
+		summarizer: summarizer,
+		chatModel:  chatModel,
 	}
 }
 
@@ -149,12 +176,14 @@ func (a *Agent) maxIterations() int {
 // Run выполняет ReAct-цикл до attempt_completion, текстового финального
 // ответа или лимита итераций.
 //
-// Цикл: системный промпт + задача → ChatWithTools с инструментами реестра
-// (+ встроенный attempt_completion) → выполнение tool_call'ов → результаты
-// как сообщения role "tool" → повтор. Ошибки инструментов не прерывают цикл:
-// они возвращаются модели как негативные observations. Каждый вызов инструмента
-// проходит через безопасность (AGENT-SEC-01..07): классификация риска,
-// подтверждение пользователя, аудит и лимиты сессии.
+// Цикл: buildMessages (системный промпт + долгосрочная память + задача)
+// → ChatWithTools с инструментами реестра (+ встроенный attempt_completion)
+// → выполнение tool_call'ов → результаты как сообщения role "tool" → повтор.
+// Ошибки инструментов не прерывают цикл: они возвращаются модели как негативные
+// observations. Каждый вызов инструмента проходит через безопасность
+// (AGENT-SEC-01..07). История зеркалится в краткосрочную память и суммаризируется
+// при переполнении контекста (AGENT-MEM-01); после успешного завершения —
+// автоизвлечение знаний в долгосрочную память (AGENT-MEM-04).
 func (a *Agent) Run(ctx context.Context, task string) (*AgentResult, error) {
 	start := time.Now()
 	result := &AgentResult{Task: task}
@@ -164,18 +193,21 @@ func (a *Agent) Run(ctx context.Context, task string) (*AgentResult, error) {
 		return result, &UserCancelledError{}
 	}
 
-	systemPrompt, err := RenderSystemPrompt(a.cfg.SystemPrompt, PromptVars{
-		ProjectName: a.cfg.ProjectName,
-		Language:    a.cfg.Language,
-	}, a.deps.Registry)
+	// Стартовый контекст: системный промпт + память + задача (AGENT-MEM-07).
+	base, err := a.buildMessages(ctx, task)
 	if err != nil {
-		return result, fmt.Errorf("agent: рендеринг системного промпта: %w", err)
+		return result, fmt.Errorf("agent: сборка контекста: %w", err)
+	}
+	messages := append([]llm.Message(nil), base...)
+
+	// push добавляет сообщение в историю и зеркалит его в краткосрочную память.
+	push := func(m llm.Message) {
+		messages = append(messages, m)
+		if a.deps.ShortTerm != nil {
+			a.deps.ShortTerm.Add(m)
+		}
 	}
 
-	messages := []llm.Message{
-		{Role: "system", Content: systemPrompt},
-		{Role: "user", Content: task},
-	}
 	toolsList := append(a.deps.Registry.ToOpenAITools(), attemptCompletionTool())
 
 	maxIter := a.maxIterations()
@@ -191,7 +223,21 @@ func (a *Agent) Run(ctx context.Context, task string) (*AgentResult, error) {
 			break
 		}
 
-		messages = a.compactHistory(messages)
+		// Управление контекстом (AGENT-MEM-01): суммаризация краткосрочной
+		// памяти; если память не подключена — байтовая компакция истории.
+		if stm := a.deps.ShortTerm; stm != nil {
+			if serr := stm.SummarizeIfNeeded(ctx, a.cfg.Memory.ShortTerm.MaxTokens); serr != nil {
+				a.deps.Logger.Warn("agent: суммаризация краткосрочной памяти",
+					"iteration", iteration, "error", serr.Error())
+			} else if stm.Summarized() {
+				messages = append(append([]llm.Message(nil), base...), stm.Get()...)
+				stm.ConsumeSummarized()
+				a.deps.Logger.Info("agent: история сессии суммаризирована",
+					"iteration", iteration, "messages", len(stm.Get()))
+			}
+		} else {
+			messages = a.compactHistory(messages)
+		}
 
 		opts := llm.ChatOptions{
 			Model:     a.cfg.Model,
@@ -238,13 +284,13 @@ func (a *Agent) Run(ctx context.Context, task string) (*AgentResult, error) {
 		// Текстовый ответ без tool_call'ов — финальный ответ модели.
 		if len(resp.ToolCalls) == 0 {
 			a.emitThought(iteration, resp.Content)
-			messages = append(messages, llm.Message{Role: "assistant", Content: resp.Content})
+			push(llm.Message{Role: "assistant", Content: resp.Content})
 			result.FinalAnswer = resp.Content
 			finished = true
 			break
 		}
 
-		messages = append(messages, llm.Message{
+		push(llm.Message{
 			Role:      "assistant",
 			Content:   resp.Content,
 			ToolCalls: resp.ToolCalls,
@@ -260,7 +306,7 @@ func (a *Agent) Run(ctx context.Context, task string) (*AgentResult, error) {
 				if files := completionFiles(tc.Arguments); len(files) > 0 {
 					result.FilesChanged = files
 				}
-				messages = append(messages, llm.Message{
+				push(llm.Message{
 					Role: "tool", ToolCallID: tc.ID, Content: "Задача завершена.",
 				})
 				completed = true
@@ -277,7 +323,7 @@ func (a *Agent) Run(ctx context.Context, task string) (*AgentResult, error) {
 				IsError:    tr.IsError,
 				DurationMS: time.Since(stepStart).Milliseconds(),
 			})
-			messages = append(messages, llm.Message{
+			push(llm.Message{
 				Role:       "tool",
 				ToolCallID: tc.ID,
 				Content:    tr.Output,
@@ -291,6 +337,12 @@ func (a *Agent) Run(ctx context.Context, task string) (*AgentResult, error) {
 
 	if runErr == nil && !finished {
 		runErr = &MaxIterationsError{Iterations: maxIter}
+	}
+
+	// Автоматическое извлечение знаний (AGENT-MEM-04): после успешного
+	// завершения задачи агент анализирует сессию и сохраняет ключевые факты.
+	if runErr == nil && finished && a.cfg.Memory.AutoExtract && a.deps.LongTerm != nil {
+		a.extractKnowledge(ctx, messages)
 	}
 
 	result.Duration = time.Since(start)
@@ -312,8 +364,9 @@ func (a *Agent) Run(ctx context.Context, task string) (*AgentResult, error) {
 }
 
 // executeTool выполняет один tool_call: поиск в реестре, подтверждение риска
-// (AGENT-SEC-01/03), Execute и запись в аудит-лог (AGENT-SEC-06). Ошибки не
-// паникуют — превращаются в ToolResult с IsError для передачи модели.
+// (AGENT-SEC-01/03), Execute, суммаризация длинного вывода (AGENT-MEM-06)
+// и запись в аудит-лог (AGENT-SEC-06). Ошибки не паникуют — превращаются
+// в ToolResult с IsError для передачи модели.
 func (a *Agent) executeTool(ctx context.Context, iteration int, tc llm.ToolCall) *ToolResult {
 	if a.deps.Callbacks.OnStepStart != nil {
 		a.deps.Callbacks.OnStepStart(iteration, tc.Name, tc.Arguments)
@@ -396,6 +449,9 @@ func (a *Agent) executeTool(ctx context.Context, iteration int, tc llm.ToolCall)
 	}
 	tr.Risk = risk
 
+	// Суммаризация длинного вывода инструмента (AGENT-MEM-06).
+	tr = a.maybeSummarizeToolOutput(ctx, tc.Name, tr)
+
 	a.deps.Logger.Info("agent tool result",
 		"iteration", iteration, "tool", tc.Name,
 		"result", truncate(llm.RedactSecrets(tr.Output), 2000))
@@ -477,6 +533,7 @@ const compactKeepRecent = 8
 // compactHistory автоматически суммаризирует историю при превышении
 // MaxContextBytes: сохраняются system + задача пользователя и последние
 // compactKeepRecent сообщений, между ними — сообщение-саммари.
+// Используется как fallback, когда краткосрочная память (AGENT-MEM-01) не подключена.
 func (a *Agent) compactHistory(messages []llm.Message) []llm.Message {
 	total := 0
 	for _, m := range messages {

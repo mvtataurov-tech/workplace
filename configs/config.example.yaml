@@ -73,16 +73,16 @@ mcp:
     username: "user@company.com"
     token_env: "JIRA_TOKEN"     # export JIRA_TOKEN=<API-токен>
     project_key: "WP"
-    issue_type: "Task"          # необязательно
-    # Статусы трекера (источник истины) → статусы Jira; необязательно
+    issue_type: "Task"          # необязательно: задача/подзадача/баг
+    # Статусы трекера (источник истины) → статусы Jira; необязательно:
     status_map:
       draft: "To Do"
       in_progress: "In Progress"
       done: "Done"
   confluence:
     enabled: false
-    url: "https://company.atlassian.net/wiki/rest/api"
-    auth_type: basic
+    url: "https://company.atlassian.net/wiki/spaces/ENG"
+    auth_type: basic            # basic | bearer
     username: "user@company.com"
     token_env: "CONFLUENCE_TOKEN"
     space_key: "ENG"
@@ -98,3 +98,29 @@ mcp:
     max_attempts: 3
     initial_delay: 1s
     max_delay: 8s
+
+# --- Память AI-агента (AGENT-MEM) ---
+#
+# Краткосрочная память суммаризирует историю сессии при переполнении контекста;
+# долгосрочная хранит знания между сессиями и подмешивается в системный промпт
+# блоком «Вспомни из прошлых сессий». Подробности — doc/agent-memory.md.
+agent:
+  memory:
+    short_term:
+      max_tokens: 8000          # бюджет истории сессии в токенах
+      keep_last_messages: 10    # сколько последних сообщений не суммаризировать
+      summarize_threshold: 0.8  # суммаризация при 80% заполнения бюджета
+    long_term:
+      enabled: true
+      type: file                # file | vector
+      path: .workplace/agent-memory/
+      max_entries: 1000         # вытеснение самых старых записей
+      # --- параметры только для type: vector (Qdrant + эмбеддинги) ---
+      # url: http://localhost:6333
+      # collection: workplace-agent-memory
+      # embed_url: http://localhost:1234/v1/embeddings
+      # embed_model: text-embedding-qwen
+    auto_extract: true          # извлечение ключевых фактов после attempt_completion
+    tool_output_summarize:
+      enabled: true             # суммаризация вывода инструментов > порога
+      threshold_tokens: 2000    # file_read/artifact_read не суммаризируются, только режутся
