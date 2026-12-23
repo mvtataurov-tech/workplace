@@ -48,7 +48,8 @@ func (a *App) runAgentCommand(c agentCommand) tea.Cmd {
 const agentUsageHint = "Использование: agent <задача> · agent history · agent resume <id>"
 
 // startAgent запускает агента в горутине, открывает панель и возвращает
-// команду доставки первого сообщения потока.
+// команду доставки первого сообщения потока. Последующие сообщения доставляет
+// панель через SetPump (nextMsgCmd после каждого Update).
 func (a *App) startAgent(task string) tea.Cmd {
 	if a.agentPanel.Running() {
 		a.chat.AddSystemMessage("⚠ Агент уже работает: " + a.agentPanel.Task())
@@ -62,11 +63,12 @@ func (a *App) startAgent(task string) tea.Cmd {
 	a.agentRun = run
 	a.showAgent = true
 	a.focus = FocusChat
+	a.agentPanel.SetPump(run.Pump())
 	a.agentPanel.Begin(task, run.MaxIterations())
 	return a.nextAgentMsg()
 }
 
-// nextAgentMsg — команда чтения следующего сообщения из насоса раннера.
+// nextAgentMsg — команда чтения первого сообщения из насоса раннера.
 func (a *App) nextAgentMsg() tea.Cmd {
 	run := a.agentRun
 	if run == nil {

@@ -162,11 +162,11 @@ func (s *webAgentSession) snapshot() map[string]any {
 	}
 	if s.result != nil {
 		out["result"] = map[string]any{
-			"final_answer":   s.result.FinalAnswer,
-			"files_changed":  s.result.FilesChanged,
-			"iterations":     s.result.Iterations,
-			"tokens_used":    s.result.TotalTokens,
-			"duration_ms":    s.result.Duration.Milliseconds(),
+			"final_answer":  s.result.FinalAnswer,
+			"files_changed": s.result.FilesChanged,
+			"iterations":    s.result.Iterations,
+			"tokens_used":   s.result.TotalTokens,
+			"duration_ms":   s.result.Duration.Milliseconds(),
 		}
 	}
 	// События — для восстановления UI после перезагрузки страницы.
@@ -192,6 +192,8 @@ func (s *webAgentSession) finish(res *agent.AgentResult, err error, store *agent
 		errMsg = err.Error()
 	}
 
+	// Итоговое состояние под блокировкой; счётчики копируются в локальные,
+	// чтобы терминальные события не читали поля без мьютекса.
 	s.mu.Lock()
 	s.status = status
 	s.finishedAt = &now
@@ -199,6 +201,7 @@ func (s *webAgentSession) finish(res *agent.AgentResult, err error, store *agent
 	s.result = res
 	s.approval = nil
 	s.cancel = nil
+	iteration, tokens := s.iteration, s.tokensUsed
 	s.mu.Unlock()
 
 	// Терминальное SSE-событие.
@@ -220,8 +223,8 @@ func (s *webAgentSession) finish(res *agent.AgentResult, err error, store *agent
 		s.emit(AgentStreamEvent{Type: AgentEventCompleted, Data: map[string]any{
 			"summary":       summary,
 			"files_changed": files,
-			"tokens_used":   s.tokensUsed,
-			"iterations":    s.iteration,
+			"tokens_used":   tokens,
+			"iterations":    iteration,
 		}})
 	}
 
@@ -232,8 +235,8 @@ func (s *webAgentSession) finish(res *agent.AgentResult, err error, store *agent
 		StartedAt:   s.startedAt,
 		CompletedAt: &now,
 		Status:      status,
-		Iterations:  s.iteration,
-		TokensUsed:  s.tokensUsed,
+		Iterations:  iteration,
+		TokensUsed:  tokens,
 	}
 	if res != nil {
 		sess.Messages = res.Messages
@@ -276,10 +279,10 @@ type AgentService struct {
 // инструментов (nil — только attempt_completion), cfg — конфигурация агента.
 func NewAgentService(llm agent.LLMProvider, registry *agent.ToolRegistry, cfg agent.AgentConfig) *AgentService {
 	return &AgentService{
-		sessions:       make(map[string]*webAgentSession),
-		llm:            llm,
-		registry:       registry,
-		cfg:            cfg,
+		sessions:        make(map[string]*webAgentSession),
+		llm:             llm,
+		registry:        registry,
+		cfg:             cfg,
 		streamKeepalive: agent.DefaultStreamKeepalive,
 	}
 }
@@ -340,9 +343,9 @@ func (s *AgentService) Run(req AgentRunRequest) (*webAgentSession, error) {
 	emitProgress := func(iteration int) {
 		snap := usage.Snapshot()
 		sess.emit(AgentStreamEvent{Type: "progress", Data: map[string]any{
-			"iteration":     iteration,
-			"tokens_used":   snap.TotalTokens,
-			"max_tokens":    usage.MaxTokens(),
+			"iteration":      iteration,
+			"tokens_used":    snap.TotalTokens,
+			"max_tokens":     usage.MaxTokens(),
 			"max_iterations": sec.MaxIterations,
 		}})
 	}
@@ -425,7 +428,7 @@ func (s *AgentService) Run(req AgentRunRequest) (*webAgentSession, error) {
 				return false, actx.Err()
 			}
 		},
-	}
+	},
 
 	a := agent.NewAgent(cfg, deps)
 
@@ -531,12 +534,12 @@ func (s *AgentService) List() []AgentSessionSummary {
 					continue
 				}
 				res := AgentSessionSummary{
-					ID: st.ID, Task: st.Task, Status: st.Status,
-					Iterations: st.Iterations, TokensUsed: st.TokensUsed,
-					StartedAt: st.StartedAt, CompletedAt: st.CompletedAt,
-				}
-				out = append(out, res)
-				seen[st.ID] = true
+				ID: st.ID, Task: st.Task, Status: st.Status,
+				Iterations: st.Iterations, TokensUsed: st.TokensUsed,
+				StartedAt: st.StartedAt, CompletedAt: st.CompletedAt,
+			}
+			out = append(out, res)
+			seen[st.ID] = true
 			}
 		}
 	}
