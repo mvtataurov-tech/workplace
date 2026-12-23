@@ -165,10 +165,9 @@ func TestGetTaskTree(t *testing.T) {
 	// Сортировка детей по ID (вставка была zxc → login → logout).
 	require.Equal(t, "story_login", auth.Stories[0].ID)
 	require.Equal(t, "story_logout", auth.Stories[1].ID)
-	require.Equal(t, "feature/story_zxc", ui.Stories[0].Branch+"") // branch пустой — просто проверка вхождения
 	require.Equal(t, "story_zxc", ui.Stories[0].ID)
 
-	// Пустое дерево: стор без данных (отдельная БД теста не нужна — чистим).
+	// Пустое дерево: отдельная (чистая) БД теста.
 	empty := newTestStore(t)
 	emptyTree, err := empty.GetTaskTree(ctx)
 	require.NoError(t, err)
@@ -239,17 +238,16 @@ func TestUpdateStatusCascading(t *testing.T) {
 	require.Equal(t, domain.TaskInProgress, statusOf("feature_ui"))
 	require.Equal(t, domain.TaskInProgress, statusOf(DefaultEpicID))
 
-	// 6. Ошибки: неизвестный статус и отсутствующая задача.
-	require.NoError(t, s.UpdateStatus(ctx, "story_s3", domain.TaskDone)) // восстановили
+	// 6. Ошибки: восстановим done и проверем валидацию/отсутствие.
+	require.NoError(t, s.UpdateStatus(ctx, "story_s3", domain.TaskDone))
+
 	err = s.UpdateStatus(ctx, "story_s3", domain.TaskStatus("weird"))
 	require.Error(t, err) // валидация статуса до обращения к БД
-	require.ErrorIs(t, err, ErrNotFound)
-	// require.ErrorIs(ErrNotFound) сработает только для неизвестного id —
-	// проверяем отдельно:
-	err = s.UpdateStatus(ctx, "story_ghost", domain.TaskDone)
-	require.ErrorIs(t, err, ErrNotFound)
 
-	// updated_at предка обновился вместе со статусом.
+	err = s.UpdateStatus(ctx, "story_ghost", domain.TaskDone)
+	require.ErrorIs(t, err, ErrNotFound) // отсутствующая задача
+
+	// updated_at предка заполнен (проставляется при смене статуса).
 	meta, err := s.Get("feature_ui")
 	require.NoError(t, err)
 	require.False(t, meta.UpdatedAt.IsZero())
