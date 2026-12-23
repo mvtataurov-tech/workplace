@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -194,6 +193,4 @@ func TestTasksWSScopedFilter(t *testing.T) {
 	if ed["id"] != "story_scoped" {
 		t.Fatalf("событие: %+v", ed)
 	}
-
-	fmt.Fprint(io.Discard, "") // no-op: подсказка компилятору о симметрии импортов
 }
