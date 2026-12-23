@@ -12,6 +12,9 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
+
+	"github.com/mvtataurov-tech/workplace/internal/app/agent"
 )
 
 // registerAgentRoutes регистрирует маршруты агента (вызывается из New,
@@ -26,7 +29,7 @@ func (s *Server) registerAgentRoutes() {
 // agentRunRequestDTO — тело POST /api/agent/run.
 type agentRunRequestDTO struct {
 	Task   string             `json:"task"`
-	Config *agentConfigDTO    `json:"config,omitempty"`
+	Config *agent.AgentConfig `json:"config,omitempty"` // переопределение конфигурации
 }
 
 // handleAgentRun — POST /api/agent/run: запуск агента в горутине.
@@ -45,7 +48,7 @@ func (s *Server) handleAgentRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sess, err := s.agents.Run(AgentRunRequest{Task: task})
+	sess, err := s.agents.Run(AgentRunRequest{Task: task, Config: req.Config})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -150,7 +153,7 @@ func (s *Server) handleAgentStream(w http.ResponseWriter, r *http.Request, sess 
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
-	h.Set("X-Accel-Buffering: no"[:len("X-Accel-Buffering")], "no")
+	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
 	// Реплей накопленных событий (включая терминальное, если сессия завершена).

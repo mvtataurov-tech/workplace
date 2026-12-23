@@ -71,14 +71,21 @@ func (riskyAgentTool) Execute(_ context.Context, _ map[string]any) (*agent.ToolR
 
 // --- Хелперы -----------------------------------------------------------------
 
-func newTestAgentServer(t *testing.T, llmClient agent.LLMProvider, withTool bool) *httptest.Server {
+// newTestAgentServer создаёт сервер с агентом. autoApproveCritical поднимает
+// порог автоподтверждения до critical — рискованные инструменты выполняются
+// без запроса подтверждения (нужно SSE-тесту, гдеapprove'ить некому).
+func newTestAgentServer(t *testing.T, llmClient agent.LLMProvider, withTool bool, autoApproveCritical bool) *httptest.Server {
 	t.Helper()
 	var reg *agent.ToolRegistry
 	if withTool {
 		reg = agent.NewToolRegistry()
 		require.NoError(t, reg.Register(riskyAgentTool{}))
 	}
-	svc := NewAgentService(llmClient, reg, agent.AgentConfig{})
+	cfg := agent.AgentConfig{}
+	if autoApproveCritical {
+		cfg.Security.AutoApproveRisk = agent.RiskCritical
+	}
+	svc := NewAgentService(llmClient, reg, cfg)
 	srv, err := New(Options{Agent: svc})
 	require.NoError(t, err)
 	ts := httptest.NewServer(srv)
@@ -122,6 +129,18 @@ func waitForSessionStatus(t *testing.T, ts *httptest.Server, id, status string) 
 	return nil
 }
 
+func startAgentSession(t *testing.T, ts *httptest.Server, task string) string {
+	t.Helper()
+	resp, code := postJSONRaw(t, ts.URL+"/api/agent/run", `{"task":"`+task+`"}`)
+	require.Equal(t, http.StatusOK, code)
+	var body struct {
+		SessionID string `json:"session_id"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	require.NotEmpty(t, body.SessionID)
+	return body.SessionID
+}
+
 // --- Тесты -------------------------------------------------------------------
 
 // TestAgentAPI_Run — AGENT-UI-08: запуск и состояние сессии.
@@ -129,23 +148,17 @@ func TestAgentAPI_Run(t *testing.T) {
 	llmClient := &scriptAgentLLM{responses: []*llm.Response{
 		{Content: "готово", PromptTokens: 7, CompletionTokens: 3},
 	}}
-	ts := newTestAgentServer(t, llmClient, false)
+	ts := newTestAgentServer(t, llmClient, false, false)
 
 	// Пустая задача — 400.
 	_, code := postJSONRaw(t, ts.URL+"/api/agent/run", `{"task":"  "}`)
 	assert.Equal(t, http.StatusBadRequest, code)
 
 	// Запуск.
-	resp, code := postJSONRaw(t, ts.URL+"/api/agent/run", `{"task":"проверка"}`)
-	require.Equal(t, http.StatusOK, code)
-	var body struct {
-		SessionID string `json:"session_id"`
-	}
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
-	require.NotEmpty(t, body.SessionID)
+	id := startAgentSession(t, ts, "проверка")
 
 	// Сессия завершается.
-	snap := waitForSessionStatus(t, ts, body.SessionID, "completed")
+	snap := waitForSessionStatus(t, ts, id, "completed")
 	assert.Equal(t, float64(10), snap["tokens_used"])
 	result, ok := snap["result"].(map[string]any)
 	require.True(t, ok)
@@ -158,7 +171,7 @@ func TestAgentAPI_Run(t *testing.T) {
 	var list []AgentSessionSummary
 	require.NoError(t, json.NewDecoder(resp2.Body).Decode(&list))
 	require.Len(t, list, 1)
-	assert.Equal(t, body.SessionID, list[0].ID)
+	assert.Equal(t, id, list[0].ID)
 }
 
 // TestAgentAPI_Stream — AGENT-UI-08: SSE-стрим событий.
@@ -167,20 +180,16 @@ func TestAgentAPI_Stream(t *testing.T) {
 		{ToolCalls: []llm.ToolCall{{ID: "1", Name: "risky_write", Arguments: map[string]any{"path": "a.txt"}}}},
 		{Content: "готово"},
 	}}
-	ts := newTestAgentServer(t, llmClient, true)
+	// Риск high автоподтверждается порогом critical — стрим не блокируется.
+	ts := newTestAgentServer(t, llmClient, true, true)
 
-	resp, code := postJSONRaw(t, ts.URL+"/api/agent/run", `{"task":"задача"}`)
-	require.Equal(t, http.StatusOK, code)
-	var body struct {
-		SessionID string `json:"session_id"`
-	}
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	id := startAgentSession(t, ts, "задача")
 
 	// Подключаемся к стриму и читаем до терминального события.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		ts.URL+"/api/agent/session/"+body.SessionID+"/stream", nil)
+		ts.URL+"/api/agent/session/"+id+"/stream", nil)
 	require.NoError(t, err)
 	streamResp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
@@ -192,8 +201,7 @@ func TestAgentAPI_Stream(t *testing.T) {
 	for scanner.Scan() {
 		line := scanner.Text()
 		if strings.HasPrefix(line, "event: ") {
-			ev := strings.TrimPrefix(line, "event: ")
-			events = append(events, ev)
+			events = append(events, strings.TrimPrefix(line, "event: "))
 		}
 		if strings.HasPrefix(line, "event: completed") ||
 			strings.HasPrefix(line, "event: error") ||
@@ -204,7 +212,6 @@ func TestAgentAPI_Stream(t *testing.T) {
 	require.NoError(t, scanner.Err())
 
 	assert.Contains(t, events, "tool_call")
-	assert.Contains(t, events, "approval_required")
 	assert.Contains(t, events, "tool_result")
 	assert.Contains(t, events, "completed")
 }
@@ -212,14 +219,9 @@ func TestAgentAPI_Stream(t *testing.T) {
 // TestAgentAPI_Cancel — AGENT-UI-08: отмена выполнения.
 func TestAgentAPI_Cancel(t *testing.T) {
 	blocker := newBlockingAgentLLM()
-	ts := newTestAgentServer(t, blocker, false)
+	ts := newTestAgentServer(t, blocker, false, false)
 
-	resp, code := postJSONRaw(t, ts.URL+"/api/agent/run", `{"task":"долгая задача"}`)
-	require.Equal(t, http.StatusOK, code)
-	var body struct {
-		SessionID string `json:"session_id"`
-	}
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	id := startAgentSession(t, ts, "долгая задача")
 
 	// Ждём, пока агент дойдёт до LLM.
 	select {
@@ -228,13 +230,13 @@ func TestAgentAPI_Cancel(t *testing.T) {
 		t.Fatal("агент не дошёл до вызова LLM")
 	}
 
-	_, code = postJSONRaw(t, ts.URL+"/api/agent/session/"+body.SessionID+"/cancel", "{}")
+	_, code := postJSONRaw(t, ts.URL+"/api/agent/session/"+id+"/cancel", "{}")
 	require.Equal(t, http.StatusOK, code)
 
-	waitForSessionStatus(t, ts, body.SessionID, "cancelled")
+	waitForSessionStatus(t, ts, id, "cancelled")
 
 	// Повторная отмена — 409.
-	_, code = postJSONRaw(t, ts.URL+"/api/agent/session/"+body.SessionID+"/cancel", "{}")
+	_, code = postJSONRaw(t, ts.URL+"/api/agent/session/"+id+"/cancel", "{}")
 	assert.Equal(t, http.StatusConflict, code)
 }
 
@@ -244,20 +246,15 @@ func TestAgentAPI_Approve(t *testing.T) {
 		{ToolCalls: []llm.ToolCall{{ID: "1", Name: "risky_write", Arguments: map[string]any{"path": "a.txt"}}}},
 		{Content: "готово"},
 	}}
-	ts := newTestAgentServer(t, llmClient, true)
+	ts := newTestAgentServer(t, llmClient, true, false)
 
-	resp, code := postJSONRaw(t, ts.URL+"/api/agent/run", `{"task":"задача с риском"}`)
-	require.Equal(t, http.StatusOK, code)
-	var body struct {
-		SessionID string `json:"session_id"`
-	}
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	id := startAgentSession(t, ts, "задача с риском")
 
 	// Ждём ожидающего подтверждения в снапшоте.
 	deadline := time.Now().Add(5 * time.Second)
 	var approval map[string]any
 	for time.Now().Before(deadline) && approval == nil {
-		snap := getJSONMap(t, ts.URL+"/api/agent/session/"+body.SessionID)
+		snap := getJSONMap(t, ts.URL+"/api/agent/session/"+id)
 		if a, ok := snap["approval"].(map[string]any); ok {
 			approval = a
 		}
@@ -268,28 +265,28 @@ func TestAgentAPI_Approve(t *testing.T) {
 	assert.Equal(t, "high", approval["risk"])
 
 	// Approve.
-	_, code = postJSONRaw(t, ts.URL+"/api/agent/session/"+body.SessionID+"/approve",
+	_, code := postJSONRaw(t, ts.URL+"/api/agent/session/"+id+"/approve",
 		`{"approved":true}`)
 	require.Equal(t, http.StatusOK, code)
 
-	waitForSessionStatus(t, ts, body.SessionID, "completed")
+	waitForSessionStatus(t, ts, id, "completed")
 
 	// Подтверждения больше нет — 409.
-	_, code = postJSONRaw(t, ts.URL+"/api/agent/session/"+body.SessionID+"/approve",
+	_, code = postJSONRaw(t, ts.URL+"/api/agent/session/"+id+"/approve",
 		`{"approved":true}`)
 	assert.Equal(t, http.StatusConflict, code)
 }
 
 // TestAgentAPI_SessionNotFound — 404 для неизвестной сессии.
 func TestAgentAPI_SessionNotFound(t *testing.T) {
-	ts := newTestAgentServer(t, &scriptAgentLLM{responses: []*llm.Response{{Content: "x"}}}, false)
+	ts := newTestAgentServer(t, &scriptAgentLLM{responses: []*llm.Response{{Content: "x"}}}, false, false)
 
 	resp, err := http.Get(ts.URL + "/api/agent/session/aaaaaaaaaaaaaaaa/snapshot")
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 
-	// Чтение тела стрима несуществующей сессии — тоже 404.
+	// Стрим несуществующей сессии — тоже 404.
 	resp2, err := http.Get(ts.URL + "/api/agent/session/aaaaaaaaaaaaaaaa/stream")
 	require.NoError(t, err)
 	defer resp2.Body.Close()
