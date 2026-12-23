@@ -223,12 +223,19 @@ func NewAppWithConfig(client llm.LLMProvider, cfg Config) *App {
 	})
 	a.ciGenerator = workapp.NewCICDGenerator(gitMgr)
 
-	// Таск-трекер: features/ и stories/ в .workplace/, ветки — через git.
+	// Таск-трекер: SQLite (.workplace/tasks.db) с fallback на файловое
+	// хранилище — выбор и предупреждения (пустая БД + legacy .md, битый
+	// файл БД) инкапсулированы в app.InitTaskStore. Ветки — через git.
 	// Корень дерева — первый эпик из хранилища артефактов.
 	a.tasks = NewTaskTracker()
-	taskStore := storage.NewTaskStore(storage.DefaultDir)
+	taskStore, storeWarns := workapp.InitTaskStore(storage.DefaultDir)
+	for _, w := range storeWarns {
+		a.ShowWarning(w.Error())
+	}
 	taskSvc := workapp.NewTaskService(taskStore, gitMgr)
 	// Статус истории в трекере — источник истины: каждая смена уходит в Jira.
+	// NewStatusSync принимает интерфейс statusStories{LoadStory, SaveStory},
+	// который удовлетворяют и SQLiteTaskStore, и файловый TaskStore.
 	if mcpReg != nil {
 		if jira, ok := mcpReg.Jira(); ok {
 			taskSvc.SetStatusHook(workapp.NewStatusSync(taskStore, fileStore, jira, mcpLog).OnStatusChanged)
@@ -300,14 +307,14 @@ func (a *App) startBuild(command string) tea.Cmd {
 }
 
 // runCIGenerate генерирует GitHub Actions workflow из ввода диалога:
-// пустой ввод — стандартная Go-конфигурация, иначе шаги разбираются
+// пустой ввод — стандартный Go-конфигурация, иначе шаги разбираются
 // ParseCISteps. Результат (путь к файлу или ошибка) показывается в чате.
 func (a *App) runCIGenerate(input string) tea.Cmd {
 	cfg := workapp.DefaultCIConfig()
 
 	if input = strings.TrimSpace(input); input != "" {
-		steps := workapp.ParseCISteps(input)
-		if len(steps) == 0 {
+		steps, err := workapp.ParseCISteps(input)
+		if err != nil || len(steps) == 0 {
 			a.chat.AddSystemMessage("⚠ CI: не удалось разобрать шаги")
 			return nil
 		}
@@ -333,8 +340,8 @@ func (a *App) runCIGenerate(input string) tea.Cmd {
 //
 // «Ведение за руку»: если этап не прошёл ИИ-валидацию (canApprove == false),
 // утверждение блокируется с подсказкой; если Stage Manager вернул
-// ValidationFailedError, вердикт сохраняется (блок валидации + кнопки-
-// действия) и утверждение блокируется до выполнения рекомендаций.
+// ValidationFailedError, вердикт сохраняется (блок валидации + кнопки-действия)
+// и утверждение блокируется до выполнения рекомендаций.
 func (a *App) approveCurrentStage() {
 	// Блокировка «ведения за руку»: ИИ-валидация не пройдена.
 	if !a.canApprove {
@@ -343,13 +350,13 @@ func (a *App) approveCurrentStage() {
 		return
 	}
 
-	// Название этапа из UI («Epic») → доменный Stage («epic»).
-	stage, err := domain.ParseStage(a.CurrentStage())
+	// Название этапа из UI («Epic») → доменный Stage («epic»).\n\tstage, err := domain.ParseStage(a.CurrentStage())
 	if err != nil {
 		a.chat.AddSystemMessage("⚠ Ошибка утверждения: " + err.Error())
 		return
 	}
 
+	// Переход этапа.
 	if err := a.stageManager.Transition(stage, domain.Approved); err != nil {
 		// ИИ-валидатор завернул этап: показываем вердикт и кнопки-действия.
 		var vfe *workapp.ValidationFailedError
@@ -361,8 +368,7 @@ func (a *App) approveCurrentStage() {
 		return
 	}
 
-	// Успех: блокировка и кнопки прошлого вердикта сбрасываются для
-	// следующего этапа; зелёный вердикт — в блок валидации чата.
+	// Успех: блокировка и кнопки прошлого вердикта сбрасываются для\n\t// следующего этапа; зелёный вердикт — в блок валидации чата.
 	a.canApprove = true
 	a.suggestedActions = nil
 	a.selectedAction = 0
@@ -375,341 +381,4 @@ func (a *App) approveCurrentStage() {
 		message += fmt.Sprintf(" → %s", a.stages[a.currentStageIndex+1])
 	}
 	a.chat.AddSystemMessage(message)
-}
-
-// Update — обработка сообщений bubbletea (клавиши, размеры окна,
-// фрагменты потокового ответа LLM, строки вывода сборки).
-func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := msg.(type) {
-	case tea.WindowSizeMsg:
-		// Запомнили размеры терминала для корректной отрисовки.
-		a.width, a.height = msg.Width, msg.Height
-		return a, nil
-
-	case buildLineMsg, buildDoneMsg:
-		// Сообщения панели сборки обрабатываем независимо от фокуса,
-		// чтобы стриминг продолжался при переключении на сайдбар.
-		if !a.showBuild {
-			return a, nil
-		}
-		var cmd tea.Cmd
-		a.build, cmd = a.build.Update(msg)
-
-		// Перезапуск (Ctrl+R) во время сборки: старая завершилась — стартуем новую.
-		if _, done := msg.(buildDoneMsg); done && a.rebuildPending {
-			a.rebuildPending = false
-			return a, a.startBuild(a.lastBuildCommand())
-		}
-		return a, cmd
-
-	case llmChunkMsg:
-		// Фрагмент ответа LLM обрабатываем независимо от фокуса,
-		// чтобы стриминг продолжался, даже если пользователь
-		// переключился на сайдбар.
-		var cmd tea.Cmd
-		a.chat, cmd = a.chat.Update(msg)
-
-		// Завершённый ответ — несохранённое изменение до Ctrl+S.
-		if a.chat.replies != a.replies {
-			a.replies = a.chat.replies
-			a.dirty = true
-		}
-		return a, a.withStreamTick(cmd)
-
-	case streamTickMsg:
-		// Перерисовка индикатора: таймер живёт, пока идёт запрос.
-		if a.chat.IsStreaming() {
-			return a, streamTick()
-		}
-		a.streamTicking = false
-		return a, nil
-
-	case branchMsg:
-		a.branch = msg.branch
-		return a, nil
-
-	case branchTickMsg:
-		return a, tea.Batch(a.refreshBranchCmd(), branchTick())
-
-	case gatewayMsg:
-		a.handleGateway(msg)
-		return a, nil
-
-	case taskSyncMsg:
-		a.handleTaskSync(msg)
-		return a, a.refreshBranchCmd()
-
-	case validationMsg:
-		// Результат асинхронной ИИ-валидации (/validate): вердикт
-		// становится блоком валидации и управляет canApprove.
-		if msg.err != nil {
-			a.chat.AddSystemMessage("⚠ Ошибка ИИ-валидации: " + msg.err.Error())
-			return a, nil
-		}
-		a.applyValidationResult(msg.stage, msg.result)
-		if msg.result != nil && msg.result.StagePassed {
-			a.notice = "валидация пройдена ✓"
-		}
-		return a, nil
-
-	case tea.KeyMsg:
-		a.notice = "" // сообщение в статус-баре живёт до следующей клавиши
-
-		// Ctrl+C во время ответа LLM отменяет стриминг (соединение
-		// закрывается), а не выходит из приложения; повторный Ctrl+C — выход.
-		if msg.String() == "ctrl+c" && a.chat.IsStreaming() {
-			a.chat.CancelStreaming()
-			a.notice = "стриминг отменён"
-			return a, nil
-		}
-
-		// Модальная справка поглощает все клавиши.
-		if a.showHelp {
-			return a.handleHelpKey(msg.String())
-		}
-
-		// Настраиваемые горячие клавиши работают в любом фокусе.
-		if handled, cmd := a.handleHotkey(msg.String()); handled {
-			return a, cmd
-		}
-		// Фокус на дереве задач: навигация, Enter, синхронизация.
-		if a.focus == FocusTasks {
-			if handled, cmd := a.handleTaskKey(msg.String()); handled {
-				return a, cmd
-			}
-		}
-
-		switch msg.String() {
-		case "ctrl+c", "q":
-			// «q» — выход только вне чата, иначе букву нельзя набрать.
-			if msg.String() == "q" && a.focus == FocusChat && !a.showBuild {
-				break
-			}
-			// Выход из приложения (сборку при необходимости отменяем).
-			if a.build.Running() {
-				a.build.Cancel()
-			}
-			return a, tea.Quit
-
-		case a.keymap.Close:
-			// Esc (клавиша close): во время сборки — отмена команды; в диалоге CI —
-			// отмена диалога; иначе выход из приложения.
-			if a.build.Running() {
-				a.build.Cancel()
-				return a, nil
-			}
-			if a.ciDialog {
-				a.ciDialog = false
-				a.chat.AddSystemMessage("ci: диалог отменён")
-				return a, nil
-			}
-			return a, tea.Quit
-
-		case "tab":
-			// Tab — переключение фокуса между сайдбаром и правой панелью
-			// (из дерева задач — в правую панель).
-			if a.focus == FocusChat {
-				a.focus = FocusSidebar
-			} else {
-				a.focus = FocusChat
-			}
-			return a, nil
-
-		case "up", "k":
-			// Стрелка вверх — предыдущий этап.
-			a.PrevStage()
-			return a, nil
-
-		case "down", "j":
-			// Стрелка вниз — следующий этап.
-			a.NextStage()
-			return a, nil
-
-		case "left":
-			// ←/→ — выбор кнопки-действия из вердикта ИИ (по кругу).
-			a.moveActionSelection(-1)
-			return a, nil
-
-		case "right":
-			a.moveActionSelection(1)
-			return a, nil
-		}
-
-		// Клавиша «c»: закрыть панель сборки и вернуться в чат.
-		if msg.String() == "c" && a.showBuild && !a.build.Running() {
-			a.showBuild = false
-			return a, nil
-		}
-
-		// Клавиша «b»: запуск сборки. Срабатывает на сайдбаре и при
-		// открытой панели сборки (в чате буквы уходят в поле ввода).
-		if msg.String() == "b" && (a.focus == FocusSidebar || a.showBuild) {
-			return a, a.startBuild(defaultBuildCommand())
-		}
-
-		// Клавиша «t» на сайдбаре: фокус на дерево задач.
-		if msg.String() == "t" && a.focus == FocusSidebar {
-			a.focus = FocusTasks
-			return a, nil
-		}
-
-		// Клавиша «h» на сайдбаре: справка в чате.
-		if msg.String() == "h" && a.focus == FocusSidebar {
-			a.chat.ClearInput()
-			a.chat.AddSystemMessage(helpTextFor(a.keymap))
-			return a, nil
-		}
-
-		// Команды чата на Enter: диалог CI, «утверждаю», справка,
-		// «build [команда]» и «ci [шаги]».
-		if a.focus == FocusChat && msg.String() == "enter" {
-			input := strings.TrimSpace(a.chat.InputText())
-
-			// Диалог CI/CD: любой следующий ввод — шаги workflow.
-			if a.ciDialog {
-				a.ciDialog = false
-				return a, a.runCIGenerate(input)
-			}
-
-			// Пустой ввод при активных рекомендациях ИИ: Enter нажимает
-			// выбранную стрелками кнопку-действие.
-			if input == "" && len(a.suggestedActions) > 0 {
-				return a, a.runSuggestedAction(a.selectedAction)
-			}
-
-			// Команды со слэшем: /approve, /build, /deploy, /theme, /clear, /help.
-			if handled, cmd := a.runSlashCommand(input); handled {
-				a.chat.ClearInput()
-				return a, cmd
-			}
-
-			if handled, cmd := a.runGatewayCommand(input); handled {
-				a.chat.ClearInput()
-				return a, cmd
-			}
-
-			if handled, cmd := a.runTaskCommand(input); handled {
-				a.chat.ClearInput()
-				return a, cmd
-			}
-
-			switch {
-			case strings.EqualFold(input, approvalCommand):
-				a.approveCurrentStage()
-				a.chat.ClearInput()
-				return a, nil
-
-			case isRetryCommand(input):
-				a.chat.ClearInput()
-				return a, a.retryLast()
-
-			case isHelpCommand(input):
-				a.chat.ClearInput()
-				a.chat.AddSystemMessage(helpTextFor(a.keymap))
-				return a, nil
-			}
-
-			if command, ok := parseBuildCommand(input); ok {
-				a.chat.ClearInput()
-				return a, a.startBuild(command)
-			}
-
-			if steps, ok := parseCICommand(input); ok {
-				a.chat.ClearInput()
-				if steps == "" {
-					// «ci» без аргументов — диалог выбора команд.
-					a.ciDialog = true
-					a.chat.AddSystemMessage(ciDialogPrompt)
-					return a, nil
-				}
-				return a, a.runCIGenerate(steps)
-			}
-		}
-	}
-
-	// Остальные клавиши передаём чат-панели, если она в фокусе
-	// (ввод текста сообщений). При открытой панели сборки ввод
-	// не нужен — клавиши игнорируются.
-	if a.focus == FocusChat && !a.showBuild {
-		var cmd tea.Cmd
-		a.chat, cmd = a.chat.Update(msg)
-		return a, a.withStreamTick(cmd)
-	}
-
-	return a, nil
-}
-
-// withStreamTick добавляет к команде таймер перерисовки индикатора,
-// если запрос к LLM идёт, а таймер ещё не запущен.
-func (a *App) withStreamTick(cmd tea.Cmd) tea.Cmd {
-	if a.chat.IsStreaming() && !a.streamTicking {
-		a.streamTicking = true
-		return tea.Batch(cmd, streamTick())
-	}
-	return cmd
-}
-
-// retryLast повторяет последний прерванный запрос к LLM.
-func (a *App) retryLast() tea.Cmd {
-	cmd := a.chat.Retry()
-	if cmd == nil {
-		a.chat.AddSystemMessage("⚠ Нечего повторять: нет прерванного запроса")
-		return nil
-	}
-	return a.withStreamTick(cmd)
-}
-
-// View — отрисовка интерфейса: сайдбар слева, справа чат или
-// code_view панель сборки (если открыта), внизу статус-бар; поверх —
-// модальная справка, если она открыта.
-func (a *App) View() string {
-	// Нижняя строка занята статус-баром.
-	bodyHeight := a.height - 1
-	if bodyHeight < 0 {
-		bodyHeight = 0
-	}
-
-	// Сайдбар занимает фиксированную ширину, остальное место — правой панели.
-	// Статусы этапов берутся из Stage Manager и показываются иконками.
-	sidebarView := a.sidebar.WithExtra(a.tasksSection()).View(
-		a.currentStageIndex,
-		a.focus == FocusSidebar,
-		a.stageManager.Statuses(),
-	)
-
-	rightWidth := a.width - SidebarWidth - 2 // сайдбар + рамка/разделитель
-	if rightWidth < 10 {
-		rightWidth = 10
-	}
-
-	// Правая панель: build при открытой сборке, иначе чат.
-	var rightView string
-	if a.showBuild {
-		rightView = a.build.View(rightWidth, bodyHeight, a.focus == FocusChat)
-	} else {
-		rightView = a.chat.View(a.CurrentStage(), rightWidth, bodyHeight, a.focus == FocusChat)
-	}
-
-	// Соединяем панели горизонтально.
-	body := lipgloss.JoinHorizontal(lipgloss.Top, sidebarView, rightView)
-	if a.showHelp {
-		body = lipgloss.Place(a.width, bodyHeight, lipgloss.Center, lipgloss.Center,
-			a.help.View(a.width, bodyHeight),
-			lipgloss.WithWhitespaceBackground(bgColor))
-	}
-	main := appStyle.Width(a.width).Height(bodyHeight).Render(body)
-
-	return lipgloss.JoinVertical(lipgloss.Left, main, a.statusBar())
-}
-
-// statusBar отрисовывает статус-бар: ветка, модель, тема, индикатор сохранения.
-func (a *App) statusBar() string {
-	return RenderStatusBar(StatusInfo{
-		Branch: a.branch,
-		Model:  a.model,
-		Theme:  CurrentTheme().Name,
-		Dirty:  a.dirty,
-		Notice: a.notice,
-		Help:   a.keymap.Help,
-	}, a.width)
 }

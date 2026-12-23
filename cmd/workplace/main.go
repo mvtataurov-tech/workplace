@@ -10,6 +10,15 @@
 //
 //	# Отладка: pprof + метрики Prometheus на 127.0.0.1:6060
 //	go run ./cmd/workplace -debug-addr 127.0.0.1:6060
+//
+// Таск-трекер: метаданные задач хранятся в SQLite (.workplace/tasks.db);
+// стор выбирается при создании App (ui.NewAppWithConfig → app.InitTaskStore):
+// SQLite-first, при недоступной БД — fallback на файловое хранилище.
+// Если БД пуста, а legacy-задачи .workplace/features/*.md и
+// .workplace/stories/*.md уже есть, приложение предупреждает в чате и
+// советует выполнить миграцию метаданных:
+//
+//	go run ./cmd/migrate-tasks [-dry-run]
 package main
 
 import (
@@ -67,7 +76,11 @@ func main() {
 		observability.RegisterCacheStats(c)
 	}
 
-	// Создаём LLM-клиент и передаём его в TUI.
+	// Создаём LLM-клиент и передаём его в TUI. Внутри NewAppWithConfig
+	// также инициализируется таск-трекер: app.InitTaskStore открывает
+	// .workplace/tasks.db (SQLite-first, fallback на FileStore) и строит
+	// workapp.TaskService; предупреждения о пустой БД и legacy .md-задачах
+	// показываются в чате через App.ShowWarning.
 	app := ui.NewAppWithClient(client)
 	for _, w := range warns {
 		app.ShowWarning(w.Error())

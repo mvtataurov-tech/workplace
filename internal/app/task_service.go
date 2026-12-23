@@ -4,17 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/mvtataurov-tech/workplace/internal/domain"
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/storage"
+	sqlitestore "github.com/mvtataurov-tech/workplace/internal/infrastructure/storage/sqlite"
 	"github.com/mvtataurov-tech/workplace/internal/pkg/metrics"
 )
 
 // taskStorer — узкий интерфейс хранилища задач (реализация —
-// storage.TaskStore).
+// storage.TaskStore или sqlite.SQLiteTaskStore).
 type taskStorer interface {
 	SaveFeature(f *domain.Feature) error
 	SaveStory(s *domain.Story) error
@@ -59,6 +63,77 @@ const DefaultEpicID = "epic_001"
 // PullRequestState — внешний процесс `gh pr view` на каждую ветку;
 // лимит (5–10) удерживает разумную нагрузку на gh/GitHub.
 const syncParallelism = 8
+
+// --- выбор хранилища задач ------------------------------------------------------
+
+// InitTaskStore выбирает хранилище задач таск-трекера: SQLite-first с
+// плавным откатом на файловое. Пустой dir → storage.DefaultDir (.workplace).
+//
+// Алгоритм:
+//  1. sqlite.New открывает (или создаёт вместе со схемой) .workplace/tasks.db;
+//  2. БД пуста, но в features/ и stories/ есть legacy .md-задачи —
+//     дружественное предупреждение с рекомендацией запустить миграцию
+//     `go run ./cmd/migrate-tasks` (свежий проект без задач молчит);
+//  3. SQLite не открылся (битый файл, права) — fallback на storage.TaskStore
+//     с предупреждением: трекер продолжает работать как раньше.
+//
+// Возвращённый стор годится и в NewTaskService, и в NewStatusSync (тот
+// принимает интерфейс statusStories{LoadStory, SaveStory}).
+func InitTaskStore(dir string) (taskStorer, []error) {
+	if dir == "" {
+		dir = storage.DefaultDir
+	}
+	dbPath := filepath.Join(dir, sqlitestore.DBFileName)
+	_, dbExisted := os.Stat(dbPath)
+
+	s, err := sqlitestore.New(dir) // создаёт файл и схему, если их нет
+	if err != nil {
+		return storage.NewTaskStore(dir), []error{fmt.Errorf(
+			"tasks: SQLite %s недоступен (%v) — fallback на файловое хранилище; "+
+				"проверьте файл и при необходимости удалите его и запустите миграцию заново",
+			dbPath, err)}
+	}
+
+	var warns []error
+	tasks, qerr := s.All()
+	if qerr != nil {
+		warns = append(warns, fmt.Errorf("tasks: чтение %s: %v (продолжаем с SQLite)", dbPath, qerr))
+		return s, warns
+	}
+
+	// Пустая БД + legacy .md-задачи → подсказать миграцию.
+	if len(tasks) == 0 {
+		if n := countLegacyTaskFiles(dir); n > 0 {
+			hint := ""
+			if !dbExisted {
+				hint = " (файл создан при старте — данных в нём ещё нет)"
+			}
+			warns = append(warns, fmt.Errorf(
+				"tasks: БД %s пуста%s, а legacy-задач в %s/ и %s/ найдено: %d "+
+					"— выполните миграцию метаданных: go run ./cmd/migrate-tasks",
+				dbPath, hint, storage.FeaturesDir, storage.StoriesDir, n))
+		}
+	}
+	return s, warns
+}
+
+// countLegacyTaskFiles считает *.md-задачи в подпапках features/ и stories/
+// (несуществующие папки пропускаются).
+func countLegacyTaskFiles(dir string) int {
+	n := 0
+	for _, sub := range []string{storage.FeaturesDir, storage.StoriesDir} {
+		entries, err := os.ReadDir(filepath.Join(dir, sub))
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), ".md") {
+				n++
+			}
+		}
+	}
+	return n
+}
 
 // TaskService — бизнес-логика таск-трекера: дерево Epic → Feature →
 // Story, создание историй с feature-веткой и синхронизация статусов
