@@ -105,6 +105,20 @@ func (s *TaskService) CreateFeature(f *domain.Feature) error {
 	return s.store.SaveFeature(f)
 }
 
+// SetFeatureStatus меняет статус фичи (используется веб-API
+// PATCH /api/tasks/{id}/status; валидация переходов — на уровне вызывающего).
+func (s *TaskService) SetFeatureStatus(id string, status domain.TaskStatus) error {
+	if !domain.IsValidTaskStatus(status) {
+		return fmt.Errorf("app: tasks: неизвестный статус %q", status)
+	}
+	f, err := s.store.LoadFeature(id)
+	if err != nil {
+		return err
+	}
+	f.Status = status
+	return s.store.SaveFeature(f)
+}
+
 // CreateStory создаёт историю: проверяет, что родительская фича есть,
 // создаёт feature-ветку (feature/<id>), возвращает репозиторий на
 // исходную ветку и сохраняет историю с именем ветки.
