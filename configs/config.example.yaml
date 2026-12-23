@@ -87,7 +87,7 @@ mcp:
     token_env: "CONFLUENCE_TOKEN"
     space_key: "ENG"
   # MCP-шлюз (https://github.com/mvtataurov-tech/mcp-gateway): инструменты
-  # внутренних сервисов. Команды в чате: «mcp tools», «mcp call <имя> {json}".
+  # внутренних сервисов. Команды в чате: «mcp tools», «mcp call <имя> {json}».
   gateway:
     enabled: false
     url: "https://mcp-gateway.company.internal/mcp"
