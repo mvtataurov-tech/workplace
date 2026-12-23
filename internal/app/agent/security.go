@@ -7,6 +7,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -54,6 +55,21 @@ func (r OperationRisk) MarshalJSON() ([]byte, error) {
 	b = append(b, '"')
 	b = append(b, r.String()...)
 	return append(b, '"'), nil
+}
+
+// UnmarshalJSON разбирает риск из JSON (чтение аудит-лога) — симметрично
+// MarshalJSON.
+func (r *OperationRisk) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return fmt.Errorf("agent: неизвестный уровень риска операции: %w", err)
+	}
+	parsed, err := ParseOperationRisk(s)
+	if err != nil {
+		return err
+	}
+	*r = parsed
+	return nil
 }
 
 // ParseOperationRisk разбирает строковое имя уровня риска (регистронезависимо).
@@ -111,9 +127,9 @@ var defaultToolRisks = map[string]OperationRisk{
 	"git_commit":        RiskModerate,
 	"task_create_story": RiskModerate,
 	"task_sync":         RiskModerate,
-	// Выполнение команд и внешние эффекты.
-	"shell_exec": RiskHigh,
-	"git_push":   RiskHigh,
+	// Выполнение команд и необратимые операции.
+	"shell_exec":  RiskHigh,
+	"git_push":    RiskHigh,
 	"file_delete": RiskHigh,
 	// Внешние вызовы через MCP — произвольный код на стороне сервера.
 	"mcp_call": RiskCritical,
@@ -158,9 +174,9 @@ func ClassifyOperation(toolName string, args map[string]any) OperationRisk {
 
 // Значения SecurityPolicy по умолчанию.
 const (
-	DefaultMaxFileSize         int64 = 1 << 20      // 1 МБ — лимит записываемого файла
-	DefaultMaxShellOutput      int   = 100 * 1024   // 100 КБ — лимит вывода shell
-	DefaultMaxTokensPerSession int   = 100_000      // лимит токенов на сессию
+	DefaultMaxFileSize         int64 = 1 << 20    // 1 МБ — лимит записываемого файла
+	DefaultMaxShellOutput      int   = 100 * 1024 // 100 КБ — лимит вывода shell
+	DefaultMaxTokensPerSession int   = 100_000    // лимит токенов на сессию
 	DefaultAuditLogPath              = ".workplace/logs/agent-audit.log"
 )
 
@@ -208,12 +224,12 @@ type SecurityPolicy struct {
 // 100k токенов на сессию.
 func DefaultSecurityPolicy() SecurityPolicy {
 	return SecurityPolicy{
-		AutoApproveRisk:      RiskModerate,
-		MaxFileSize:          DefaultMaxFileSize,
-		MaxShellOutput:       DefaultMaxShellOutput,
-		MaxIterations:        DefaultMaxIterations,
-		MaxTokensPerSession:  DefaultMaxTokensPerSession,
-		AuditLog:             DefaultAuditLogPath,
+		AutoApproveRisk:     RiskModerate,
+		MaxFileSize:         DefaultMaxFileSize,
+		MaxShellOutput:      DefaultMaxShellOutput,
+		MaxIterations:       DefaultMaxIterations,
+		MaxTokensPerSession: DefaultMaxTokensPerSession,
+		AuditLog:            DefaultAuditLogPath,
 	}
 }
 
@@ -260,18 +276,17 @@ func (p *SecurityPolicy) Compile() error {
 // whitelist по первому слову.
 func splitShellSegments(command string) []string {
 	return strings.FieldsFunc(command, func(r rune) bool {
-		return strings.ContainsRune("|;&\n`$()<>", r)
+		return strings.ContainsRune("|;&\n\r`$()<>", r)
 	})
 }
 
 // CheckCommand проверяет shell-команду по политике (AGENT-SEC-04):
-//  1. BlockedCommands — blacklist, приоритет выше whitelist: совпадение с полной
-//     командой → *BlockedCommandError.
-	//  2. AllowedCommands — если список непустой, каждый непустой сегмент команды
-//     обязан совпасть хотя бы с одним паттерном → иначе *CommandNotAllowedError.
+  1. BlockedCommands — blacklist, приоритет выше whitelist: совпадение с полной
+     командой → *BlockedCommandError.
+  2. AllowedCommands — если список непустой, каждый непустой сегмент команды
+     обязан совпасть хотя бы с одним паттерном → иначе *CommandNotAllowedError.
 func (p *SecurityPolicy) CheckCommand(command string) error {
-	blocked := p.BlockedCommands
-	for _, pat := range blocked {
+	for _, pat := range p.BlockedCommands {
 		re, err := regexp.Compile(pat)
 		if err != nil {
 			return fmt.Errorf("agent: blocked_commands %q: %w", pat, err)
@@ -281,8 +296,7 @@ func (p *SecurityPolicy) CheckCommand(command string) error {
 		}
 	}
 
-	allowed := p.AllowedCommands
-	if len(allowed) == 0 {
+	if len(p.AllowedCommands) == 0 {
 		return nil // whitelist не задан — разрешены все (кроме blacklist)
 	}
 	for _, seg := range splitShellSegments(command) {
@@ -291,7 +305,7 @@ func (p *SecurityPolicy) CheckCommand(command string) error {
 			continue // пустой сегмент (например, между «&&») — проверять нечего
 		}
 		ok := false
-		for _, pat := range allowed {
+		for _, pat := range p.AllowedCommands {
 			re, err := regexp.Compile(pat)
 			if err != nil {
 				return fmt.Errorf("agent: allowed_commands %q: %w", pat, err)
