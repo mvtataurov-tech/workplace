@@ -9,7 +9,7 @@ import (
 // Типизированные ошибки подсистемы безопасности (AGENT-SEC-01..07) в том же
 // стиле, что и ошибки ядра агента: sentinel для errors.Is + структура с
 // контекстом для errors.As; цепочка сохраняется через Unwrap.
-type (
+var (
 	// ErrApprovalTimeout — пользователь не подтвердил операцию за отведённое время.
 	ErrApprovalTimeout = errors.New("agent: approval timeout")
 	// ErrApprovalRejected — операция не подтверждена пользователем (или

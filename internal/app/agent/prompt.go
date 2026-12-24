@@ -69,7 +69,13 @@ func RenderSystemPrompt(promptTmpl string, vars PromptVars, registry *ToolRegist
 		"tool_list":    sb.String(),
 	}
 
-	tmpl, err := template.New("agent-system").Option("missingkey=zero").Parse(promptTmpl)
+	// Голые идентификаторы {{project_name}} text/template разбирает как вызовы
+	// функций — регистрируем каждую переменную как функцию-константу.
+	funcs := make(template.FuncMap, len(data))
+	for k, v := range data {
+		funcs[k] = func() string { return v }
+	}
+	tmpl, err := template.New("agent-system").Option("missingkey=zero").Funcs(funcs).Parse(promptTmpl)
 	if err != nil {
 		return "", fmt.Errorf("agent: разбор шаблона промпта: %w", err)
 	}

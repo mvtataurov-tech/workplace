@@ -1,7 +1,6 @@
 package memory_test
 
 import (
-	"errors"
 	"path/filepath"
 	"testing"
 	"time"

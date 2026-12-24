@@ -1,12 +1,10 @@
 package llm
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
-	"sort"
 	"strings"
 	"time"
 )
@@ -162,24 +160,3 @@ func SplitReasoning(text string) (content, reasoning string) {
 	return c1 + c2, strings.TrimSpace(r1 + r2)
 }
 
-// ModelLister — провайдер, умеющий перечислять доступные модели
-// (GET /v1/models: LM Studio, Ollama, OpenAI).
-type ModelLister interface {
-	ListModels(ctx context.Context) ([]string, error)
-}
-
-// ListModels возвращает отсортированные идентификаторы моделей сервера.
-func (c *LLMClient) ListModels(ctx context.Context) ([]string, error) {
-	list, err := c.client.ListModels(ctx)
-	if err != nil {
-		return nil, wrapError("models", err)
-	}
-	ids := make([]string, 0, len(list.Models))
-	for _, m := range list.Models {
-		if m.ID != "" {
-			ids = append(ids, m.ID)
-		}
-	}
-	sort.Strings(ids)
-	return ids, nil
-}

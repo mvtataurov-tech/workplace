@@ -13,10 +13,10 @@ import (
 // AttemptCompletionTool записывает в него summary и список изменённых файлов;
 // вызывающий код (агент, UI) читает через Get после окончания ReAct-цикла.
 type CompletionState struct {
-	mu     sync.Mutex
-	done   bool
+	mu      sync.Mutex
+	done    bool
 	summary string
-	files  []string
+	files   []string
 }
 
 // NewCompletionState создаёт пустое состояние завершения.
@@ -84,6 +84,11 @@ func (t *AttemptCompletionTool) Execute(ctx context.Context, args map[string]any
 	}
 
 	// summary (или совместимость с ключом result ядра).
+	_, hasSummary := args["summary"]
+	_, hasResult := args["result"]
+	if !hasSummary && !hasResult {
+		return nil, fmt.Errorf("tools: аргумент %q обязателен", "summary")
+	}
 	summary := ""
 	for _, key := range []string{"summary", "result"} {
 		if s, e := argString(args, key); e == nil && strings.TrimSpace(s) != "" {

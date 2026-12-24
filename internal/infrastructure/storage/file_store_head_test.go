@@ -82,7 +82,7 @@ func TestFileStore_HeadStage_FrontMatterBeyondLimit(t *testing.T) {
 	store := NewFileStore(dir)
 
 	var b strings.Builder
-	b.WriteString("---\nid: x1\n")
+	b.WriteString("---\nid: x1\ntitle: X1\nstatus: draft\n")
 	for i := 0; b.Len() < frontMatterScanLimit+64; i++ {
 		fmt.Fprintf(&b, "meta_%d: %s\n", i, strings.Repeat("v", 50))
 	}

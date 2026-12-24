@@ -340,13 +340,23 @@ func (s *AgentService) Run(req AgentRunRequest) (*webAgentSession, error) {
 	var lastTool string
 	var stepStart time.Time
 
+	// Эффективный лимит итераций — как в Agent.maxIterations: явный лимит
+	// политики перекрывает конфигурацию, иначе действует конфигурация.
+	maxIter := sec.MaxIterations
+	if maxIter <= 0 {
+		maxIter = cfg.MaxIterations
+	}
+	if maxIter <= 0 {
+		maxIter = agent.DefaultMaxIterations
+	}
+
 	emitProgress := func(iteration int) {
 		snap := usage.Snapshot()
 		sess.emit(AgentStreamEvent{Type: "progress", Data: map[string]any{
 			"iteration":      iteration,
 			"tokens_used":    snap.TotalTokens,
 			"max_tokens":     usage.MaxTokens(),
-			"max_iterations": sec.MaxIterations,
+			"max_iterations": maxIter,
 		}})
 	}
 
@@ -356,6 +366,38 @@ func (s *AgentService) Run(req AgentRunRequest) (*webAgentSession, error) {
 		WorkDir:   s.workDir,
 		SessionID: id,
 		Usage:     usage,
+		Security:  &sec,
+
+		// Подтверждение рискованных операций (AGENT-UI-03/04): SSE-событие
+		// approval_required и блокировка до POST .../approve или таймаута.
+		Approval: func(actx context.Context, req agent.ApprovalRequest) (bool, error) {
+			pa := &pendingApproval{ID: newSessionID(), Req: req, Resp: make(chan bool, 1)}
+			sess.mu.Lock()
+			sess.approval = pa
+			sess.mu.Unlock()
+			defer func() {
+				sess.mu.Lock()
+				if sess.approval == pa {
+					sess.approval = nil
+				}
+				sess.mu.Unlock()
+			}()
+
+			sess.emit(AgentStreamEvent{Type: AgentEventApprovalRequired, Data: map[string]any{
+				"request_id": pa.ID,
+				"tool":       req.ToolName,
+				"args":       req.Args,
+				"risk":       req.Risk.String(),
+				"reason":     req.Reason,
+			}})
+			select {
+			case ok := <-pa.Resp:
+				return ok, nil
+			case <-actx.Done():
+				return false, actx.Err()
+			}
+		},
+
 		Callbacks: agent.AgentCallbacks{
 			OnThought: func(iteration int, text string) {
 				sess.mu.Lock()
@@ -399,36 +441,7 @@ func (s *AgentService) Run(req AgentRunRequest) (*webAgentSession, error) {
 				emitProgress(iteration)
 			},
 		},
-		// Подтверждение рискованных операций (AGENT-UI-03/04): SSE-событие
-		// approval_required и блокировка до POST .../approve или таймаута.
-		Approval: func(actx context.Context, req agent.ApprovalRequest) (bool, error) {
-			pa := &pendingApproval{ID: newSessionID(), Req: req, Resp: make(chan bool, 1)}
-			sess.mu.Lock()
-			sess.approval = pa
-			sess.mu.Unlock()
-			defer func() {
-				sess.mu.Lock()
-				if sess.approval == pa {
-					sess.approval = nil
-				}
-				sess.mu.Unlock()
-			}()
-
-			sess.emit(AgentStreamEvent{Type: AgentEventApprovalRequired, Data: map[string]any{
-				"request_id": pa.ID,
-				"tool":       req.ToolName,
-				"args":       req.Args,
-				"risk":       req.Risk.String(),
-				"reason":     req.Reason,
-			}})
-			select {
-			case ok := <-pa.Resp:
-				return ok, nil
-			case <-actx.Done():
-				return false, actx.Err()
-			}
-		},
-	},
+	}
 
 	a := agent.NewAgent(cfg, deps)
 
@@ -534,12 +547,12 @@ func (s *AgentService) List() []AgentSessionSummary {
 					continue
 				}
 				res := AgentSessionSummary{
-				ID: st.ID, Task: st.Task, Status: st.Status,
-				Iterations: st.Iterations, TokensUsed: st.TokensUsed,
-				StartedAt: st.StartedAt, CompletedAt: st.CompletedAt,
-			}
-			out = append(out, res)
-			seen[st.ID] = true
+					ID: st.ID, Task: st.Task, Status: st.Status,
+					Iterations: st.Iterations, TokensUsed: st.TokensUsed,
+					StartedAt: st.StartedAt, CompletedAt: st.CompletedAt,
+				}
+				out = append(out, res)
+				seen[st.ID] = true
 			}
 		}
 	}

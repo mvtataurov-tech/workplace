@@ -25,7 +25,7 @@ type StoryContextBuilderAPI interface {
 }
 
 var (
-	_ ContextBuilderAPI     = (*app.ContextBuilder)(nil)
+	_ ContextBuilderAPI      = (*app.ContextBuilder)(nil)
 	_ StoryContextBuilderAPI = (*app.ContextBuilder)(nil)
 )
 
@@ -51,7 +51,7 @@ func (t *ContextGetTool) Name() string { return "context_get" }
 
 // Description — описание для LLM.
 func (t *ContextGetTool) Description() string {
-	return "Возвращает собранный контекст проекта с артефактами (требования, "+
+	return "Возвращает собранный контекст проекта с артефактами (требования, " +
 		"архитектура и т.п.) в пределах 8000 токенов. Нужен один параметр: " +
 		"stage — этап жизненного цикла (epic, requirements, architecture, features, stories) " +
 		"или story_id — идентификатор пользовательской истории."
@@ -70,8 +70,10 @@ func (t *ContextGetTool) Parameters() agent.Schema {
 
 // Execute собирает контекст по stage или story_id.
 func (t *ContextGetTool) Execute(ctx context.Context, args map[string]any) (*agent.ToolResult, error) {
-	stageStr, hasStage := argString(args, "stage")
-	storyID, hasStory := argString(args, "story_id")
+	stageStr, stageErr := argString(args, "stage")
+	storyID, storyErr := argString(args, "story_id")
+	hasStage := stageErr == nil && strings.TrimSpace(stageStr) != ""
+	hasStory := storyErr == nil && strings.TrimSpace(storyID) != ""
 	if !hasStage && !hasStory {
 		return nil, fmt.Errorf("tools: context_get: нужен аргумент \"stage\" или \"story_id\"")
 	}
@@ -80,7 +82,7 @@ func (t *ContextGetTool) Execute(ctx context.Context, args map[string]any) (*age
 		messages []llm.Message
 		err      error
 	)
-	if hasStory && strings.TrimSpace(storyID) != "" {
+	if hasStory {
 		if t.Stories == nil {
 			return &agent.ToolResult{
 				Output:  "context_get: сборка контекста историй не настроена — используй stage",

@@ -84,7 +84,8 @@ func InitTaskStore(dir string) (taskStorer, []error) {
 		dir = storage.DefaultDir
 	}
 	dbPath := filepath.Join(dir, sqlitestore.DBFileName)
-	_, dbExisted := os.Stat(dbPath)
+	_, dbErr := os.Stat(dbPath)
+	dbExisted := dbErr == nil
 
 	s, err := sqlitestore.New(dir) // создаёт файл и схему, если их нет
 	if err != nil {
@@ -341,9 +342,9 @@ func (s *TaskService) SyncStatusesAsync() <-chan SyncResult {
 //
 //  1. Состояния PR запрашиваются одним из двух путей:
 //     • batch — git реализует batchPRStater (gh pr list: ОДИН внешний
-//       процесс на все ветки); при ошибке batch-запроса — откат;
+//     процесс на все ветки); при ошибке batch-запроса — откат;
 //     • fallback — конкурентные gh pr view (errgroup с лимитом
-//       syncParallelism), результаты пишутся в разные ячейки среза.
+//     syncParallelism), результаты пишутся в разные ячейки среза.
 //  2. Статусы применяются ПОСЛЕДОВАТЕЛЬНО в порядке историй: порядок
 //     changed и объединённых ошибок, вызовы SaveStory и хука статуса —
 //     детерминированные, как при полностью последовательной реализации.
@@ -369,6 +370,11 @@ func (s *TaskService) SyncStatuses() ([]string, error) {
 
 	results := make([]prQuery, len(stories))
 
+	// Явная синхронизация не должна читать закэшированные для TUI состояния.
+	if inv, ok := s.git.(interface{ InvalidatePRCache() }); ok {
+		inv.InvalidatePRCache()
+	}
+
 	// Фаза 1: batch-путь (один gh pr list), иначе конкурентный fallback.
 	if bs, ok := s.git.(batchPRStater); ok && len(candidates) > 0 {
 		branches := make([]string, len(candidates))
@@ -377,7 +383,7 @@ func (s *TaskService) SyncStatuses() ([]string, error) {
 		}
 		states, berr := bs.PullRequestStates(branches)
 		if berr == nil {
-			for j, i := range candidates {
+			for _, i := range candidates {
 				results[i] = prQuery{state: states[stories[i].Branch]}
 			}
 		} else {

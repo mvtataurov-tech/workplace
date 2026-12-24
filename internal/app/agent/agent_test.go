@@ -68,9 +68,13 @@ func newTestAgent(t *testing.T, provider agent.LLMProvider, maxIterations int, t
 	for _, tool := range tools {
 		require.NoError(t, reg.Register(tool))
 	}
+	// Стабы не входят в defaultToolRisks и считаются RiskHigh — автоподтверждение
+	// до critical, чтобы тесты цикла не упирались в fail-closed отклонение.
+	pol := agent.DefaultSecurityPolicy()
+	pol.AutoApproveRisk = agent.RiskCritical
 	a := agent.NewAgent(
 		agent.AgentConfig{Model: "test-model", MaxIterations: maxIterations},
-		agent.AgentDeps{LLM: provider, Registry: reg},
+		agent.AgentDeps{LLM: provider, Registry: reg, Security: &pol},
 	)
 	return a, reg
 }
@@ -128,7 +132,7 @@ func TestToolRegistry_DuplicateName(t *testing.T) {
 func TestToolRegistry_ToOpenAITools(t *testing.T) {
 	reg := agent.NewToolRegistry()
 	require.NoError(t, reg.Register(stubTool{
-		name:   "file_read",
+		name: "file_read",
 		schema: agent.Schema{
 			Type: "object",
 			Properties: map[string]*agent.Property{

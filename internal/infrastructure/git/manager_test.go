@@ -200,13 +200,15 @@ func TestPullRequestState(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "MERGED", state)
 
-	fakeGH(t, "", `no pull requests found for branch "feature/s1"`, 1)
-	state, err = g.PullRequestState("feature/s1")
+	// Разные ветки на сценарий: PullRequestState кэширует результат по ветке,
+	// повторный вызов для той же ветки вернул бы закэшированное состояние.
+	fakeGH(t, "", `no pull requests found for branch "feature/s2"`, 1)
+	state, err = g.PullRequestState("feature/s2")
 	require.NoError(t, err)
 	assert.Equal(t, "", state)
 
 	fakeGH(t, "", "HTTP 500", 1)
-	_, err = g.PullRequestState("feature/s1")
+	_, err = g.PullRequestState("feature/s3")
 	assert.Error(t, err)
 
 	_, err = g.PullRequestState(" ")

@@ -68,10 +68,8 @@ func (t *TaskCreateStoryTool) Parameters() agent.Schema {
 
 // Execute создаёт историю.
 func (t *TaskCreateStoryTool) Execute(ctx context.Context, args map[string]any) (*agent.ToolResult, error) {
-	featureID, err := argString(args, "feature_id")
-	if err != nil {
-		return nil, err
-	}
+	// Отсутствующий/пустой feature_id — предметная ошибка (ниже), а не Go-ошибка.
+	featureID, _ := argString(args, "feature_id")
 	title, err := argString(args, "title")
 	if err != nil {
 		return nil, err

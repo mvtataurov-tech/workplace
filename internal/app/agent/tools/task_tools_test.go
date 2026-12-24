@@ -58,7 +58,7 @@ func TestTaskTree_Tool(t *testing.T) {
 	require.Equal(t, "epic_001", out.EpicID)
 	require.Len(t, out.Features, 1)
 	require.Equal(t, "feature_auth", out.Features[0].ID)
-	require.Equal(t, domain.TaskDraft, out.Features[0].Status) // эффективный: история в работе
+	require.Equal(t, domain.TaskInProgress, out.Features[0].Status) // эффективный: история в работе
 	require.Len(t, out.Features[0].Stories, 1)
 	require.Equal(t, "story_login", out.Features[0].Stories[0].ID)
 	require.Equal(t, 1, res.Metadata["stories"])

@@ -66,12 +66,12 @@ func main() {
 		listenAddr = webCfg.Addr()
 	}
 
-	if !web.IsLoopbackAddr(listenAddr) && !*allowRemote && !(webCfg.Auth.Enabled && webCfg.Auth.configured()) {
+	if !web.IsLoopbackAddr(listenAddr) && !*allowRemote && !(webCfg.Auth.Enabled && webCfg.Auth.Configured()) {
 		fmt.Fprintf(os.Stderr, "адрес %q доступен не только с этого компьютера, а авторизации нет.\n"+
 			"Используйте 127.0.0.1:порт, включите auth в %s или добавьте -allow-remote.\n", listenAddr, *webConfigPath)
 		os.Exit(2)
 	}
-	if webCfg.Auth.Enabled && !webCfg.Auth.configured() {
+	if webCfg.Auth.Enabled && !webCfg.Auth.Configured() {
 		fmt.Fprintf(os.Stderr, "предупреждение: auth включён, но ключ/пароль не задан — проверка пропускается\n")
 	}
 
@@ -118,16 +118,16 @@ func main() {
 	})
 
 	srv, err := web.New(web.Options{
-		ConfigPath:  *configPath,
-		HistoryPath: *historyPath,
+		ConfigPath:   *configPath,
+		HistoryPath:  *historyPath,
 		AllowAnyHost: *allowRemote,
-		Project:     project,
-		WebConfig:   &webCfg,
-		Sessions:    sessionMgr,
-		Stages:      stageMgr,
-		Tasks:       taskSvc,
-		Shell:       shellRunner,
-		CI:          ciGen,
+		Project:      project,
+		WebConfig:    &webCfg,
+		Sessions:     sessionMgr,
+		Stages:       stageMgr,
+		Tasks:        taskSvc,
+		Shell:        shellRunner,
+		CI:           ciGen,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ошибка настройки: %v\n", err)
@@ -158,7 +158,7 @@ func main() {
 	}()
 
 	authLabel := "выкл"
-	if webCfg.Auth.Enabled && webCfg.Auth.configured() {
+	if webCfg.Auth.Enabled && webCfg.Auth.Configured() {
 		authLabel = string(webCfg.Auth.Type) + " " + MaskSecretForLog(&webCfg)
 	}
 	fmt.Printf("workplace-web: http://%s  (настройки: %s, история: %s, сессии: %s, auth: %s, остановка: Ctrl+C)\n",

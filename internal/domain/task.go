@@ -103,6 +103,7 @@ type Story struct {
 	Status   TaskStatus // draft / in_progress / done
 	Priority Priority   // приоритет
 	Branch   string     // git-ветка истории (feature/story_login)
+	PRURL    string     // ссылка на pull request, пусто — нет
 	PRNumber int        // номер pull request (0 — нет)
 	Content  string     // описание в Markdown
 

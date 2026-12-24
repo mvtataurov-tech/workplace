@@ -123,10 +123,10 @@ type SessionRecord struct {
 type Agent struct {
 	cfg        AgentConfig
 	deps       AgentDeps
-	security   SecurityPolicy      // нормализованная политика (withDefaults применены)
-	approver   *Approver           // подтверждение рискованных операций (AGENT-SEC-03)
-	summarizer *memory.Summarizer  // служебные суммаризации через LLM с кэшем (AGENT-MEM-06)
-	chatModel  memory.ChatModel    // deps.LLM, если удовлетворяет ChatModel; nil — служебный Chat недоступен
+	security   SecurityPolicy     // нормализованная политика (withDefaults применены)
+	approver   *Approver          // подтверждение рискованных операций (AGENT-SEC-03)
+	summarizer *memory.Summarizer // служебные суммаризации через LLM с кэшем (AGENT-MEM-06)
+	chatModel  memory.ChatModel   // deps.LLM, если удовлетворяет ChatModel; nil — служебный Chat недоступен
 }
 
 // NewAgent создаёт агента; пустые поля конфигурации заполняются значениями
@@ -140,7 +140,9 @@ func NewAgent(cfg AgentConfig, deps AgentDeps) *Agent {
 		deps.Registry = NewToolRegistry()
 	}
 	if deps.Security == nil {
-		pol := DefaultSecurityPolicy()
+		// Политика из конфигурации агента (секция agent.security);
+		// незаполненные поля получают значения по умолчанию.
+		pol := cfg.Security.withDefaults()
 		deps.Security = &pol
 	}
 	security := deps.Security.withDefaults()
@@ -226,7 +228,9 @@ func (a *Agent) Run(ctx context.Context, task string) (*AgentResult, error) {
 		// Управление контекстом (AGENT-MEM-01): суммаризация краткосрочной
 		// памяти; если память не подключена — байтовая компакция истории.
 		if stm := a.deps.ShortTerm; stm != nil {
-			if serr := stm.SummarizeIfNeeded(ctx, a.cfg.Memory.ShortTerm.MaxTokens); serr != nil {
+			// 0 — бюджет самой памяти (cfg, с которым она создана):
+			// переданный лимит не должен перекрывать её настройку.
+			if serr := stm.SummarizeIfNeeded(ctx, 0); serr != nil {
 				a.deps.Logger.Warn("agent: суммаризация краткосрочной памяти",
 					"iteration", iteration, "error", serr.Error())
 			} else if stm.Summarized() {
@@ -398,14 +402,14 @@ func (a *Agent) executeTool(ctx context.Context, iteration int, tc llm.ToolCall)
 		a.deps.Logger.Error("agent: подтверждение операции не получено",
 			"iteration", iteration, "tool", tc.Name, "error", llm.RedactSecrets(apErr.Error()))
 		a.auditToolCall(AuditEntry{
-			SessionID:  a.deps.SessionID,
-			Iteration:  iteration,
-			ToolName:   tc.Name,
-			Args:       tc.Arguments,
-			Risk:       risk,
-			Approved:   false,
-			DurationMS: time.Since(stepStart).Milliseconds(),
-			Result:     apErr.Error(),
+			SessionID: a.deps.SessionID,
+			Iteration: iteration,
+			ToolName:  tc.Name,
+			Args:      tc.Arguments,
+			Risk:      risk,
+			Approved:  false,
+			Duration:  time.Since(stepStart),
+			Result:    apErr.Error(),
 		})
 		return &ToolResult{
 			Output:  fmt.Sprintf("%s. Сообщи пользователю и выбери другой способ.", apErr.Error()),
@@ -418,14 +422,14 @@ func (a *Agent) executeTool(ctx context.Context, iteration int, tc llm.ToolCall)
 		a.deps.Logger.Info("agent: операция отклонена пользователем",
 			"iteration", iteration, "tool", tc.Name)
 		a.auditToolCall(AuditEntry{
-			SessionID:  a.deps.SessionID,
-			Iteration:  iteration,
-			ToolName:   tc.Name,
-			Args:       tc.Arguments,
-			Risk:       risk,
-			Approved:   false,
-			DurationMS: time.Since(stepStart).Milliseconds(),
-			Result:     rejected.Error(),
+			SessionID: a.deps.SessionID,
+			Iteration: iteration,
+			ToolName:  tc.Name,
+			Args:      tc.Arguments,
+			Risk:      risk,
+			Approved:  false,
+			Duration:  time.Since(stepStart),
+			Result:    rejected.Error(),
 		})
 		return &ToolResult{
 			Output:  fmt.Sprintf("%s. Пользователь не подтвердил операцию — сообщи об этом и выбери другой способ.", rejected.Error()),
@@ -469,7 +473,7 @@ func (a *Agent) executeTool(ctx context.Context, iteration int, tc llm.ToolCall)
 		Risk:       risk,
 		Approved:   true,
 		ApprovedBy: approvedBy,
-		DurationMS: time.Since(stepStart).Milliseconds(),
+		Duration:   time.Since(stepStart),
 		Result:     resultText,
 	})
 

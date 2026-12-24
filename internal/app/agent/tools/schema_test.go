@@ -99,23 +99,23 @@ func TestToolConversion_ToOpenAIFormat(t *testing.T) {
 	// Required-поля доходят до схемы.
 	shellTool := byName["shell_exec"]
 	require.NotNil(t, shellTool)
-	require.ElementsMatch(t, []string{"command"}, shellTool.Parameters()["required"])
+	require.ElementsMatch(t, []string{"command"}, shellTool.Parameters().Required)
 
 	commitTool := byName["git_commit"]
 	require.NotNil(t, commitTool)
-	require.ElementsMatch(t, []string{"message"}, commitTool.Parameters()["required"])
+	require.ElementsMatch(t, []string{"message"}, commitTool.Parameters().Required)
 
 	writeTool := byName["artifact_write"]
 	require.NotNil(t, writeTool)
-	require.ElementsMatch(t, []string{"type", "title", "content"}, writeTool.Parameters()["required"])
+	require.ElementsMatch(t, []string{"type", "title", "content"}, writeTool.Parameters().Required)
 
 	createStoryTool := byName["task_create_story"]
 	require.NotNil(t, createStoryTool)
-	require.ElementsMatch(t, []string{"feature_id", "title"}, createStoryTool.Parameters()["required"])
+	require.ElementsMatch(t, []string{"feature_id", "title"}, createStoryTool.Parameters().Required)
 
 	mcpTool := byName["mcp_call"]
 	require.NotNil(t, mcpTool)
-	require.ElementsMatch(t, []string{"server", "tool"}, mcpTool.Parameters()["required"])
+	require.ElementsMatch(t, []string{"server", "tool"}, mcpTool.Parameters().Required)
 }
 
 // --- compile-time проверки интерфейсов ---------------------------------------------------------------

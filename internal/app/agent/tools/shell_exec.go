@@ -37,6 +37,14 @@ type StreamShellRunner interface {
 
 var _ StreamShellRunner = (*shell.Runner)(nil)
 
+// ShellExecutor — интерфейс «сырого» выполнения команды (git_status/diff/log,
+// file_search). Удовлетворяется *shell.Runner (Run).
+type ShellExecutor interface {
+	Run(ctx context.Context, command, workDir string) (*shell.ShellResult, error)
+}
+
+var _ ShellExecutor = (*shell.Runner)(nil)
+
 // ShellExecTool — выполнение shell-команд через существующий ShellRunner:
 // построчный стриминг stdout/stderr, лимит вывода 100 КБ на поток, таймаут
 // и отмена через context, whitelist базовых команд (AGENT-SHELL-01).
@@ -170,7 +178,7 @@ func (t *ShellExecTool) Execute(ctx context.Context, args map[string]any) (*agen
 		}
 	}
 
-	workDir := ""
+	workDir := t.RootDir // каталог проекта по умолчанию
 	if s, e := argString(args, "workdir"); e == nil && strings.TrimSpace(s) != "" {
 		resolved, jerr := SafeJoin(t.RootDir, s)
 		if jerr != nil {

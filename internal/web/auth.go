@@ -32,10 +32,10 @@ func (c WebAuthConfig) check(r *http.Request) bool {
 	return false
 }
 
-// configured сообщает, заданы ли учётные данные. Если аутентификация
+// Configured сообщает, заданы ли учётные данные. Если аутентификация
 // включена, но секрет пуст — middleware пропускает запросы (иначе сервер
 // с незаполненным конфигом стал бы неоткрываемым); main логирует предупреждение.
-func (c WebAuthConfig) configured() bool {
+func (c WebAuthConfig) Configured() bool {
 	switch c.Type {
 	case AuthBasic:
 		return c.Username != "" || c.Password != ""

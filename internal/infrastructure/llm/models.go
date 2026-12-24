@@ -41,8 +41,8 @@ func (c *LLMClient) ListModels(ctx context.Context) ([]string, error) {
 		return nil, wrapError("models", err)
 	}
 
-	ids := make([]string, 0, len(list.Data))
-	for _, m := range list.Data {
+	ids := make([]string, 0, len(list.Models))
+	for _, m := range list.Models {
 		ids = append(ids, m.ID)
 	}
 	sort.Strings(ids)

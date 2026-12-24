@@ -40,7 +40,7 @@ func (a *Agent) buildMessages(ctx context.Context, task string) ([]llm.Message, 
 
 	// Долгосрочная память (AGENT-MEM-02/05): релевантные знания из прошлых сессий.
 	if a.deps.LongTerm != nil {
-		entries, serr := a.deps.LongTerm.Search(ctx, task, 10)
+		entries, serr := a.deps.LongTerm.Search(task, 10)
 		switch {
 		case serr != nil:
 			a.deps.Logger.Warn("agent: поиск по долгосрочной памяти",

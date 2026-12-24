@@ -94,7 +94,7 @@ func TestAgentPanel_LimitLines(t *testing.T) {
 }
 
 func TestTruncRunes(t *testing.T) {
-	assert.Equal(t, "абв", truncRunes("абвгд", 3)) // 2 руны + «…»
+	assert.Equal(t, "аб…", truncRunes("абвгд", 3)) // 2 руны + «…»
 	assert.Equal(t, "abc", truncRunes("abc", 10))
 	assert.Equal(t, "", truncRunes("abc", 0))
 }

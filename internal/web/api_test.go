@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,10 @@ import (
 )
 
 // --- Фейки -------------------------------------------------------------------
+
+// errNotFound — ошибка «не найдено» для in-memory фейков. В domain такой
+// переменной нет (хранилища возвращают её сами), поэтому заведена локально.
+var errNotFound = errors.New("web: сущность не найдена")
 
 // apiFakeArtifactStore — хранилище артефактов для StageManager.
 type apiFakeArtifactStore struct {
@@ -44,7 +49,7 @@ func (f *apiFakeArtifactStore) UpdateStatus(id string, status domain.Status) err
 	defer f.mu.Unlock()
 	a, ok := f.artifacts[id]
 	if !ok {
-		return domain.ErrNotFound
+		return errNotFound
 	}
 	a.Status = status
 	return nil
@@ -99,7 +104,7 @@ func (f *apiFakeTaskStore) LoadFeature(id string) (*domain.Feature, error) {
 	defer f.mu.Unlock()
 	ft, ok := f.features[id]
 	if !ok {
-		return nil, domain.ErrNotFound
+		return nil, errNotFound
 	}
 	cp := *ft
 	return &cp, nil
@@ -132,7 +137,7 @@ func (f *apiFakeTaskStore) LoadStory(id string) (*domain.Story, error) {
 	defer f.mu.Unlock()
 	st, ok := f.stories[id]
 	if !ok {
-		return nil, domain.ErrNotFound
+		return nil, errNotFound
 	}
 	cp := *st
 	return &cp, nil
@@ -559,7 +564,7 @@ func TestMaskSecret(t *testing.T) {
 		{"", ""},
 		{"abc", "****"},
 		{"abcd", "****"},
-		{"sk-1234567890", "******7890"},
+		{"sk-1234567890", "********7890"},
 	}
 	for _, c := range cases {
 		if got := MaskSecret(c.in); got != c.want {

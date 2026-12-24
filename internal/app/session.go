@@ -66,14 +66,14 @@ type BuildState struct {
 
 // Session — состояние одной сессии (браузерной вкладки, TUI-клиента).
 type Session struct {
-	ID            string                        `json:"id"`
-	CurrentStage  domain.Stage                  `json:"current_stage"`
+	ID            string                         `json:"id"`
+	CurrentStage  domain.Stage                   `json:"current_stage"`
 	StageStatuses map[domain.Stage]domain.Status `json:"stage_statuses"`
-	Chat          []Message                     `json:"chat,omitempty"`
-	ActiveTaskID  string                        `json:"active_task_id,omitempty"`
-	Build         BuildState                    `json:"build"`
-	CreatedAt     time.Time                     `json:"created_at"`
-	LastActivity  time.Time                     `json:"last_activity"`
+	Chat          []Message                      `json:"chat,omitempty"`
+	ActiveTaskID  string                         `json:"active_task_id,omitempty"`
+	Build         BuildState                     `json:"build"`
+	CreatedAt     time.Time                      `json:"created_at"`
+	LastActivity  time.Time                      `json:"last_activity"`
 }
 
 // clone возвращает копию сессии (срез чата и карта статусов копируются):
@@ -202,6 +202,7 @@ func (m *SessionManager) Touch(id string) {
 	defer m.mu.Unlock()
 	if s, ok := m.sessions[id]; ok {
 		s.LastActivity = m.now()
+		_ = m.save(s)
 	}
 }
 
@@ -212,6 +213,7 @@ func (m *SessionManager) SetCurrentStage(id string, stage domain.Stage) {
 	if s, ok := m.sessions[id]; ok && stageIndex(stage) >= 0 {
 		s.CurrentStage = stage
 		s.LastActivity = m.now()
+		_ = m.save(s)
 	}
 }
 
@@ -222,6 +224,7 @@ func (m *SessionManager) SetStageStatus(id string, stage domain.Stage, status do
 	if s, ok := m.sessions[id]; ok && stageIndex(stage) >= 0 && domain.IsValidStatus(status) {
 		s.StageStatuses[stage] = status
 		s.LastActivity = m.now()
+		_ = m.save(s)
 	}
 }
 
@@ -232,6 +235,7 @@ func (m *SessionManager) AppendChat(id string, msg Message) {
 	if s, ok := m.sessions[id]; ok {
 		s.Chat = trimMessages(append(s.Chat, msg))
 		s.LastActivity = m.now()
+		_ = m.save(s)
 	}
 }
 
@@ -244,6 +248,7 @@ func (m *SessionManager) SetChatAll(msgs []Message) {
 	defer m.mu.Unlock()
 	for _, s := range m.sessions {
 		s.Chat = append([]Message(nil), cp...)
+		_ = m.save(s)
 	}
 }
 
@@ -254,6 +259,7 @@ func (m *SessionManager) SetActiveTask(id, taskID string) {
 	if s, ok := m.sessions[id]; ok {
 		s.ActiveTaskID = taskID
 		s.LastActivity = m.now()
+		_ = m.save(s)
 	}
 }
 
@@ -264,6 +270,7 @@ func (m *SessionManager) SetBuildState(id string, st BuildState) {
 	if s, ok := m.sessions[id]; ok {
 		s.Build = st
 		s.LastActivity = m.now()
+		_ = m.save(s)
 	}
 }
 

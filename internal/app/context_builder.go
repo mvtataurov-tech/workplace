@@ -226,15 +226,16 @@ func truncateParts(parts []contextPart, maxTokens int) []contextPart {
 //     кэшированная секция обнулилась. Результат выбора побитово совпадает
 //     с полным сканом на каждой итерации (см. TestTruncatePartsEquivalence).
 func truncatePartsWith(count func(string) int, parts []contextPart, maxTokens int) []contextPart {
-	if maxTokens <= 0 {
-		return parts
-	}
-
 	// Единичная инициализация длин: O(N) вместо пересчёта на каждой итерации.
+	// Кэш заполняется и при maxTokens <= 0 (no-op), чтобы tokenCount всегда
+	// был согласован с содержимым секции.
 	sum := 0
 	for i := range parts {
 		parts[i].tokenCount = count(parts[i].title) + count(parts[i].content)
 		sum += parts[i].tokenCount
+	}
+	if maxTokens <= 0 {
+		return parts
 	}
 
 	// setContent заменяет содержимое секции и инкрементально обновляет сумму.

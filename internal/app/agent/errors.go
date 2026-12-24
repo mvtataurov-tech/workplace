@@ -8,7 +8,7 @@ import (
 // Типизированные ошибки агента. Каждая — пара «sentinel + структура»:
 // sentinel используется для errors.Is, структура несёт контекст и
 // доступна через errors.As; цепочка сохраняется через Unwrap.
-type (
+var (
 	// ErrMaxIterationsReached — исчерпан лимит итераций ReAct-цикла.
 	ErrMaxIterationsReached = errors.New("agent: max iterations reached")
 	// ErrToolNotFound — модель вызвала инструмент, отсутствующий в реестре.

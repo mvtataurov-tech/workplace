@@ -2,7 +2,6 @@ package tools
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/mvtataurov-tech/workplace/internal/app/agent"
 )

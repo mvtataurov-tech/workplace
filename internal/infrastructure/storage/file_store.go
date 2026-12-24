@@ -45,12 +45,7 @@ type FileStore struct {
 // Проверка реализации интерфейса на этапе компиляции.
 var _ ArtifactStore = (*FileStore)(nil)
 
-// BatchStatusUpdater — необязательный интерфейс хранилища, умеющего
-// обновлять статусы нескольких артефактов за один проход (реализует FileStore).
-type BatchStatusUpdater interface {
-	UpdateStatuses(updates map[string]domain.Status) error
-}
-
+// Интерфейс BatchStatusUpdater объявлен в store.go.
 var _ BatchStatusUpdater = (*FileStore)(nil)
 
 // NewFileStore создаёт файловое хранилище в указанной папке.

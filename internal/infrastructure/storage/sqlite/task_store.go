@@ -196,10 +196,10 @@ func (s *SQLiteTaskStore) GetTaskTree(ctx context.Context) (*domain.TaskTree, er
 	)
 	for rows.Next() {
 		var (
-			id, typ, title, status string
-			parentID, branch       sql.NullString
+			id, typ, title, status, prio string
+			parentID, branch             sql.NullString
 		)
-		if err := rows.Scan(&id, &typ, &parentID, &title, &status, new(string), &branch); err != nil {
+		if err := rows.Scan(&id, &typ, &parentID, &title, &status, &prio, &branch); err != nil {
 			return nil, fmt.Errorf("sqlite storage: task tree scan: %w", err)
 		}
 		switch TaskType(typ) {
@@ -213,6 +213,7 @@ func (s *SQLiteTaskStore) GetTaskTree(ctx context.Context) (*domain.TaskTree, er
 				ParentID: parentID.String,
 				Title:    title,
 				Status:   domain.TaskStatus(status),
+				Priority: domain.Priority(prio),
 			})
 		case TaskStory:
 			stories = append(stories, &domain.Story{
@@ -220,6 +221,7 @@ func (s *SQLiteTaskStore) GetTaskTree(ctx context.Context) (*domain.TaskTree, er
 				ParentID: parentID.String,
 				Title:    title,
 				Status:   domain.TaskStatus(status),
+				Priority: domain.Priority(prio),
 				Branch:   branch.String,
 			})
 		}
@@ -457,13 +459,13 @@ func (s *SQLiteTaskStore) loadFeature(ctx context.Context, id string) (*domain.F
 		return nil, err
 	}
 	var (
-		f                      domain.Feature
-		parentID               sql.NullString
-		status                 string
+		f            domain.Feature
+		parentID     sql.NullString
+		status, prio string
 	)
 	err := s.db.QueryRowContext(ctx,
 		`SELECT `+featureCols+` FROM tasks WHERE id = ? AND type = 'feature'`, id,
-	).Scan(&f.ID, &parentID, &f.Title, &status, new(string))
+	).Scan(&f.ID, &parentID, &f.Title, &status, &prio)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
@@ -472,6 +474,7 @@ func (s *SQLiteTaskStore) loadFeature(ctx context.Context, id string) (*domain.F
 	}
 	f.ParentID = parentID.String
 	f.Status = domain.TaskStatus(status)
+	f.Priority = domain.Priority(prio)
 	if err := f.Validate(); err != nil {
 		return nil, err
 	}
@@ -486,11 +489,11 @@ func (s *SQLiteTaskStore) loadStory(ctx context.Context, id string) (*domain.Sto
 		st                   domain.Story
 		parentID, branch     sql.NullString
 		prURL, extID, extURL sql.NullString
-		status               string
+		status, prio         string
 	)
 	err := s.db.QueryRowContext(ctx,
 		`SELECT `+storyCols+` FROM tasks WHERE id = ? AND type = 'story'`, id,
-	).Scan(&st.ID, &parentID, &st.Title, &status, new(string),
+	).Scan(&st.ID, &parentID, &st.Title, &status, &prio,
 		&branch, &prURL, &extID, &st.PRNumber, &extURL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
@@ -500,7 +503,9 @@ func (s *SQLiteTaskStore) loadStory(ctx context.Context, id string) (*domain.Sto
 	}
 	st.ParentID = parentID.String
 	st.Status = domain.TaskStatus(status)
+	st.Priority = domain.Priority(prio)
 	st.Branch = branch.String
+	st.PRURL = prURL.String
 	st.ExternalID = extID.String
 	st.ExternalURL = extURL.String
 	if err := st.Validate(); err != nil {
@@ -524,15 +529,16 @@ func (s *SQLiteTaskStore) listFeatures(ctx context.Context) ([]*domain.Feature, 
 	var out []*domain.Feature
 	for rows.Next() {
 		var (
-			f                      domain.Feature
-			parentID               sql.NullString
-			status                 string
+			f            domain.Feature
+			parentID     sql.NullString
+			status, prio string
 		)
-		if err := rows.Scan(&f.ID, &parentID, &f.Title, &status, new(string)); err != nil {
+		if err := rows.Scan(&f.ID, &parentID, &f.Title, &status, &prio); err != nil {
 			return nil, fmt.Errorf("sqlite storage: list features scan: %w", err)
 		}
 		f.ParentID = parentID.String
 		f.Status = domain.TaskStatus(status)
+		f.Priority = domain.Priority(prio)
 		out = append(out, &f)
 	}
 	return out, rows.Err()
@@ -556,15 +562,17 @@ func (s *SQLiteTaskStore) listStories(ctx context.Context) ([]*domain.Story, err
 			st                   domain.Story
 			parentID, branch     sql.NullString
 			prURL, extID, extURL sql.NullString
-			status               string
+			status, prio         string
 		)
-		if err := rows.Scan(&st.ID, &parentID, &st.Title, &status, new(string),
+		if err := rows.Scan(&st.ID, &parentID, &st.Title, &status, &prio,
 			&branch, &prURL, &extID, &st.PRNumber, &extURL); err != nil {
 			return nil, fmt.Errorf("sqlite storage: list stories scan: %w", err)
 		}
 		st.ParentID = parentID.String
 		st.Status = domain.TaskStatus(status)
+		st.Priority = domain.Priority(prio)
 		st.Branch = branch.String
+		st.PRURL = prURL.String
 		st.ExternalID = extID.String
 		st.ExternalURL = extURL.String
 		out = append(out, &st)

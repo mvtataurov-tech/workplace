@@ -397,6 +397,15 @@ func (g *GitManager) cachePRState(branch, state string) {
 	}
 }
 
+// InvalidatePRCache сбрасывает кэш состояний PR: явная синхронизация
+// статусов должна видеть актуальные состояния, а не закэшированные для
+// частых перерисовок TUI.
+func (g *GitManager) InvalidatePRCache() {
+	if g.prCache != nil {
+		g.prCache.Clear()
+	}
+}
+
 // PullRequestStates возвращает состояния PR для всех веток ОДНИМ вызовом
 // gh pr list (batch-режим вместо N процессов gh pr view). В ответе — только
 // запрошенные ветки; у ветки без PR значение «».

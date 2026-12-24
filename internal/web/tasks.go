@@ -105,17 +105,17 @@ func (s *Server) handleTasksStory(w http.ResponseWriter, r *http.Request) {
 		Content:  req.Content,
 	}
 	if st.Status != "" {
-		parsed, err := domain.ParseTaskStatus(st.Status)
+		parsed, err := domain.ParseTaskStatus(string(st.Status))
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "неизвестный статус: "+st.Status)
+			writeError(w, http.StatusBadRequest, "неизвестный статус: "+string(st.Status))
 			return
 		}
 		st.Status = parsed
 	}
 	if st.Priority != "" {
-		p := domain.Priority(strings.ToLower(st.Priority))
+		p := domain.Priority(strings.ToLower(string(st.Priority)))
 		if !domain.IsValidPriority(p) {
-			writeError(w, http.StatusBadRequest, "неизвестный приоритет: "+st.Priority)
+			writeError(w, http.StatusBadRequest, "неизвестный приоритет: "+string(st.Priority))
 			return
 		}
 		st.Priority = p
@@ -152,17 +152,17 @@ func (s *Server) handleTasksFeature(w http.ResponseWriter, r *http.Request) {
 		Content:  req.Content,
 	}
 	if f.Status != "" {
-		parsed, err := domain.ParseTaskStatus(f.Status)
+		parsed, err := domain.ParseTaskStatus(string(f.Status))
 		if err != nil {
-			writeError(w, http.StatusBadRequest, "неизвестный статус: "+f.Status)
+			writeError(w, http.StatusBadRequest, "неизвестный статус: "+string(f.Status))
 			return
 		}
 		f.Status = parsed
 	}
 	if f.Priority != "" {
-		p := domain.Priority(strings.ToLower(f.Priority))
+		p := domain.Priority(strings.ToLower(string(f.Priority)))
 		if !domain.IsValidPriority(p) {
-			writeError(w, http.StatusBadRequest, "неизвестный приоритет: "+f.Priority)
+			writeError(w, http.StatusBadRequest, "неизвестный приоритет: "+string(f.Priority))
 			return
 		}
 		f.Priority = p
@@ -245,9 +245,9 @@ func taskStatusTransitionOK(from, to domain.TaskStatus) bool {
 		return true
 	}
 	rank := map[domain.TaskStatus]int{
-		domain.TaskDraft: 0,
+		domain.TaskDraft:      0,
 		domain.TaskInProgress: 1,
-		domain.TaskDone: 2,
+		domain.TaskDone:       2,
 	}
 	return rank[to] == rank[from]+1
 }
@@ -280,8 +280,8 @@ func (s *Server) handleTaskStatus(w http.ResponseWriter, r *http.Request, id str
 	}
 	if !taskStatusTransitionOK(ref.status, next) {
 		writeJSON(w, http.StatusConflict, map[string]any{
-			"error": fmt.Sprintf("переход %s → %s не допустим (draft → in_progress → done)", ref.status, next),
-			"current": string(ref.status),
+			"error":     fmt.Sprintf("переход %s → %s не допустим (draft → in_progress → done)", ref.status, next),
+			"current":   string(ref.status),
 			"requested": string(next),
 		})
 		return

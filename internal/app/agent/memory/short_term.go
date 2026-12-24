@@ -22,9 +22,9 @@ import (
 // Потокобезопасна (RWMutex-семантика через Mutex): Add вызывается из цикла
 // агента, Get — из инструментов memory_recall и сборки контекста.
 type ShortTermMemory struct {
-	mu  sync.Mutex
-	cfg ShortTermConfig
-	sum *Summarizer
+	mu   sync.Mutex
+	cfg  ShortTermConfig
+	sum  *Summarizer
 	msgs []llm.Message
 
 	summary    string // текущее саммари старой части истории
@@ -58,6 +58,12 @@ func (m *ShortTermMemory) Add(msg llm.Message) {
 func (m *ShortTermMemory) Get() []llm.Message {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.getLocked()
+}
+
+// getLocked — снимок истории без захвата блокировки; вызывается только
+// при уже удерживаемом m.mu (sync.Mutex не реентерабельный).
+func (m *ShortTermMemory) getLocked() []llm.Message {
 	out := make([]llm.Message, 0, len(m.msgs)+1)
 	if m.summary != "" {
 		out = append(out, llm.Message{
@@ -121,7 +127,7 @@ func (m *ShortTermMemory) SummarizeIfNeeded(ctx context.Context, maxTokens int) 
 		limit = m.cfg.MaxTokens
 	}
 	threshold := int(float64(limit) * m.cfg.SummarizeThreshold)
-	if CountTokens(m.Get()) <= threshold {
+	if CountTokens(m.getLocked()) <= threshold {
 		return nil
 	}
 

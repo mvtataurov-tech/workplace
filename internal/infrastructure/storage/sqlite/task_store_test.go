@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -20,14 +21,18 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// testDBSeq делает имя БД уникальным на каждый вызов newTestStore: два
+// стора в одном тесте (например, «пустое дерево») не должны делить базу.
+var testDBSeq atomic.Int64
+
 // newTestStore создаёт стор на in-memory SQLite (modernc.org/sqlite):
 // режим memory + cache=shared держит БД в памяти и позволяет нескольким
-// соединениям пула видеть одни и те же данные. Имя базы уникально на тест —
-// иначе все тесты делили бы одну БД и текли бы друг друга.
+// соединениям пула видеть одни и те же данные. Имя базы уникально на вызов —
+// иначе тесты (и сторы внутри одного теста) делили бы одну БД и текли бы друг друга.
 func newTestStore(t *testing.T) *SQLiteTaskStore {
 	t.Helper()
 	dsn := fmt.Sprintf(
-		"file:%s?mode=memory&cache=shared&_pragma=foreign_keys(1)", t.Name(),
+		"file:%s_%d?mode=memory&cache=shared&_pragma=foreign_keys(1)", t.Name(), testDBSeq.Add(1),
 	)
 	db, err := sql.Open("sqlite", dsn)
 	require.NoError(t, err, "открытие in-memory БД")

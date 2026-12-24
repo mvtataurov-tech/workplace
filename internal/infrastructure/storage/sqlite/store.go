@@ -19,7 +19,7 @@ package sqlite
 
 import (
 	"database/sql"
-	"embed"
+	_ "embed"
 	"errors"
 	"fmt"
 	"os"
@@ -285,7 +285,7 @@ func (s *SQLiteTaskStore) ListChildren(parentID string) ([]*TaskMeta, error) {
 // All возвращает все задачи одним запросом — этого достаточно для сборки
 // дерева domain.BuildTaskTree без обхода .md-файлов.
 func (s *SQLiteTaskStore) All() ([]*TaskMeta, error) {
-	rows, err := s.db.Query(`SELECT `+selectCols+` FROM tasks ORDER BY id`)
+	rows, err := s.db.Query(`SELECT ` + selectCols + ` FROM tasks ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite storage: list all: %w", err)
 	}
@@ -329,10 +329,10 @@ type rowScanner interface {
 
 func scanTask(row rowScanner) (*TaskMeta, error) {
 	var (
-		t                          TaskMeta
-		typ, status                string
-		parentID, branch, prURL    sql.NullString
-		createdAt, updatedAt       string
+		t                       TaskMeta
+		typ, status             string
+		parentID, branch, prURL sql.NullString
+		createdAt, updatedAt    string
 	)
 	err := row.Scan(
 		&t.ID, &typ, &parentID, &t.Title, &status, &t.Priority,
@@ -364,11 +364,15 @@ func scanTasks(rows *sql.Rows) ([]*TaskMeta, error) {
 }
 
 func parseTime(v string) time.Time {
-	ts, err := time.ParseInLocation(timeFormat, v, time.UTC)
-	if err != nil {
-		return time.Time{}
+	if ts, err := time.ParseInLocation(timeFormat, v, time.UTC); err == nil {
+		return ts
 	}
-	return ts
+	// Драйвер modernc.org/sqlite нормализует DATETIME-колонки к RFC3339
+	// при записи — принимаем оба формата.
+	if ts, err := time.Parse(time.RFC3339, v); err == nil {
+		return ts
+	}
+	return time.Time{}
 }
 
 func requireAffected(res sql.Result, id string) error {

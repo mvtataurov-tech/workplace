@@ -79,11 +79,11 @@ type Server struct {
 
 	routes map[string]map[string]http.HandlerFunc // путь → метод → обработчик
 
-	mu       sync.Mutex // защищает поля ниже
-	cfg      llm.Config // действующие настройки (файл + окружение)
-	provider llm.LLMProvider
-	history  []llm.Message
-	busy     bool // идёт стриминг (одновременно — один)
+	mu         sync.Mutex // защищает поля ниже
+	cfg        llm.Config // действующие настройки (файл + окружение)
+	provider   llm.LLMProvider
+	history    []llm.Message
+	busy       bool               // идёт стриминг (одновременно — один)
 	chatCancel context.CancelFunc // отмена активного ответа LLM
 
 	// --- Веб-миграция ------------------------------------------------------
@@ -130,7 +130,7 @@ func New(opts Options) (*Server, error) {
 	}
 
 	s := &Server{
-		opts:     opts, mux: http.NewServeMux(), cfg: cfg, provider: opts.NewProvider(cfg),
+		opts: opts, mux: http.NewServeMux(), cfg: cfg, provider: opts.NewProvider(cfg),
 		history:  loadHistory(opts.HistoryPath),
 		sessions: sessions, stages: opts.Stages, tasks: opts.Tasks, ci: opts.CI,
 		taskCache: newTreeCache(),
@@ -261,7 +261,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Аутентификация (все эндпоинты кроме /healthz).
-	if r.URL.Path != "/healthz" && s.webCfg.Auth.Enabled && s.webCfg.Auth.configured() && !s.webCfg.Auth.check(r) {
+	if r.URL.Path != "/healthz" && s.webCfg.Auth.Enabled && s.webCfg.Auth.Configured() && !s.webCfg.Auth.check(r) {
 		h.Set("WWW-Authenticate", s.webCfg.Auth.realm())
 		writeError(w, http.StatusUnauthorized, "требуется аутентификация")
 		return

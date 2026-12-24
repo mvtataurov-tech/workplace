@@ -140,8 +140,8 @@ func chatCompletionBody(model string, step scriptedStep) map[string]any {
 				id = fmt.Sprintf("call_%d", i+1)
 			}
 			calls = append(calls, map[string]any{
-				"id":       id,
-				"type":     "function",
+				"id":   id,
+				"type": "function",
 				"function": map[string]any{
 					"name":      tc.Name,
 					"arguments": string(args), // wire-формат: аргументы — JSON-строка
@@ -335,10 +335,10 @@ func TestAgent_CodeRefactoring(t *testing.T) {
 	require.Contains(t, string(data), "range xs")
 	require.NotContains(t, string(data), "i < len(xs)")
 
-	// Коммит создан настоящим git.
+	// Коммит создан настоящим git (chore: init — начальный коммит newProject).
 	subjects := commitSubjects(t, env.proj.Dir)
-	require.Len(t, subjects, 2)
-	require.Equal(t, "refactor(math): цикл через range", subjects[1])
+	require.Len(t, subjects, 3)
+	require.Equal(t, "refactor(math): цикл через range", subjects[2])
 }
 
 // TestAgent_BugFixing — агент читает исходник настоящей shell-командой,

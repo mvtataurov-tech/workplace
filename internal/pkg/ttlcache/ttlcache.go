@@ -70,6 +70,13 @@ func (c *Cache[V]) Delete(key string) {
 	c.mu.Unlock()
 }
 
+// Clear удаляет все записи.
+func (c *Cache[V]) Clear() {
+	c.mu.Lock()
+	clear(c.items)
+	c.mu.Unlock()
+}
+
 // Len возвращает число записей (включая потенциально просроченные —
 // они вычищаются при Get).
 func (c *Cache[V]) Len() int {

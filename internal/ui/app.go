@@ -335,8 +335,8 @@ func (a *App) runCIGenerate(input string) tea.Cmd {
 	cfg := workapp.DefaultCIConfig()
 
 	if input = strings.TrimSpace(input); input != "" {
-		steps, err := workapp.ParseCISteps(input)
-		if err != nil || len(steps) == 0 {
+		steps := workapp.ParseCISteps(input)
+		if len(steps) == 0 {
 			a.chat.AddSystemMessage("⚠ CI: не удалось разобрать шаги")
 			return nil
 		}

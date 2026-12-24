@@ -240,10 +240,10 @@ func TestStageManager_Transition_TOCTUCheckSkippedWithoutValidator(t *testing.T)
 	m, store, g := newMockedManager()
 
 	calls := 0
-	store.On("ListByStage", domain.StageEpic).RunAndReturn(func(domain.Stage) ([]*domain.Artifact, error) {
+	store.On("ListByStage", domain.StageEpic).Run(func(mock.Arguments) {
 		calls++
-		return []*domain.Artifact{testutil.NewArtifact(testutil.WithID("epic_001"))}, nil
-	})
+	}).Return([]*domain.Artifact{testutil.NewArtifact(testutil.WithID("epic_001"))}, nil)
+	store.On("UpdateStatus", "epic_001", domain.Approved).Return(nil)
 	g.On("Commit", "Approve epic", mock.Anything).Return(nil)
 
 	require.NoError(t, m.Transition(domain.StageEpic, domain.Approved))

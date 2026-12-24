@@ -97,7 +97,7 @@ func (r *OperationRisk) UnmarshalYAML(node *yaml.Node) error {
 	}
 	parsed, err := ParseOperationRisk(s)
 	if err != nil {
-		return err
+		return fmt.Errorf("agent: auto_approve_risk: %w", err)
 	}
 	*r = parsed
 	return nil
@@ -193,6 +193,8 @@ const (
 type SecurityPolicy struct {
 	// AutoApproveRisk — операции с риском не выше этого уровня подтверждаются
 	// автоматически; более рискованные требуют явного решения пользователя.
+	// Нулевое значение означает «не задан» и заполняется RiskModerate
+	// (явный safe в YAML неотличим от нулевого значения).
 	AutoApproveRisk OperationRisk `yaml:"auto_approve_risk"`
 
 	// AllowedCommands — whitelist regex для shell_exec. Если список непустой,
@@ -212,7 +214,8 @@ type SecurityPolicy struct {
 	MaxFileSize int64 `yaml:"max_file_size"`
 	// MaxShellOutput — лимит вывода shell-команды, байт (0 → DefaultMaxShellOutput).
 	MaxShellOutput int `yaml:"max_shell_output"`
-	// MaxIterations — лимит итераций ReAct-цикла (перекрывает AgentConfig).
+	// MaxIterations — лимит итераций ReAct-цикла; >0 перекрывает
+	// AgentConfig.MaxIterations (0 — не задан, действует лимит конфигурации).
 	MaxIterations int `yaml:"max_iterations"`
 	// RequireCompletion — задача считается выполненной только после
 	// attempt_completion.
@@ -235,7 +238,6 @@ func DefaultSecurityPolicy() SecurityPolicy {
 		AutoApproveRisk:     RiskModerate,
 		MaxFileSize:         DefaultMaxFileSize,
 		MaxShellOutput:      DefaultMaxShellOutput,
-		MaxIterations:       DefaultMaxIterations,
 		MaxTokensPerSession: DefaultMaxTokensPerSession,
 		AuditLog:            DefaultAuditLogPath,
 	}
@@ -244,14 +246,14 @@ func DefaultSecurityPolicy() SecurityPolicy {
 // withDefaults возвращает копию политики с заполненными значениями по умолчанию.
 func (p SecurityPolicy) withDefaults() SecurityPolicy {
 	out := p
+	if out.AutoApproveRisk <= RiskSafe {
+		out.AutoApproveRisk = RiskModerate
+	}
 	if out.MaxFileSize <= 0 {
 		out.MaxFileSize = DefaultMaxFileSize
 	}
 	if out.MaxShellOutput <= 0 {
 		out.MaxShellOutput = DefaultMaxShellOutput
-	}
-	if out.MaxIterations <= 0 {
-		out.MaxIterations = DefaultMaxIterations
 	}
 	if out.MaxTokensPerSession <= 0 {
 		out.MaxTokensPerSession = DefaultMaxTokensPerSession
