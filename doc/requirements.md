@@ -146,7 +146,7 @@
 | SM-03 | `CanTransition(from, to)` — только соседние этапы; прямой переход лишь если исходный Approved; обратный разрешён всегда | ✅ |
 | SM-04 | `Transition(stage, status)` — установка статуса этапа с валидацией | ✅ |
 | SM-05 | Утверждение текущего этапа: артефакты этапа помечаются Approved в ArtifactStore | ✅ |
-| SM-06 | При утверждении — git-коммит «Approve \<stage\>» с файлами `.workplace/<id>.md` | ✅ |
+| SM-06 | При утверждении — git-коммит «Approve \\<stage\\>» с файлами `.workplace/<id>.md` | ✅ |
 | SM-07 | После утверждения текущего этапа — переход на следующий (последний остаётся) | ✅ |
 | SM-08 | `GetCurrentStage()` / `GetStageStatus(stage)` / `Statuses()` — состояние для UI | ✅ |
 | SM-09 | Зависимости через узкие интерфейсы (`artifactStorer`, `gitCommitter`) — структурная подмена FileStore/GitManager и моков | ✅ |
@@ -271,7 +271,7 @@ internal/
 - **UI → LLM:** `ChatModel.SendMessage` возвращает `tea.Cmd`, доставляющий по одному `llmChunkMsg` на фрагмент; чанки обрабатываются независимо от фокуса.
 - **Storage → Domain:** `FileStore.ListByStage` фильтрует артефакты через `domain.StageForType`.
 - **Git → Storage:** `.workplace/` внутри репозитория — коммиты версионируют знание проекта.
-- **Stage Manager → Store + Git:** утверждение этапа = approved-статусы артефактов + коммит «Approve \<stage\>».
+- **Stage Manager → Store + Git:** утверждение этапа = approved-статусы артефактов + коммит «Approve \\<stage\\>».
 - **UI → Stage Manager:** статусы в сайдбаре из `Statuses()`; Enter с «утверждаю» перехватывается в `App.Update`.
 - **Code Generator → Context Builder + LLM + Git:** история → контекст (Story/Architecture/Requirements/Source) → Chat → parse code blocks → файлы на диск → коммит «feat(storyID): generated code».
 
@@ -398,14 +398,89 @@ make test-ci                                            # gofmt + vet + race + �
 | **3** | Интеграция LLM в TUI: отправка сообщений, стриминг, индикатор загрузки, ошибки в чате, история сессии |
 | **4** | Domain-модели (Artifact, Stage) и Artifact Store (Markdown + YAML front-matter, `.workplace/`) |
 | **5** | Git Manager: `GitProvider`, реализация через git CLI, ветки/коммиты/PR, классификация ошибок, логирование |
-| **6–7** | Stage Manager: переходы этапов, утверждение с git-коммитом; статусы в сайдбаре, команда «утверждаю» в чате |
+| **6–7** | Stage Manager: переходы этапов, утверждение с git-коммита; статусы в сайдбаре, команда «утверждаю» в чате |
 | **8–10** | Context Builder (контекст из артефактов + лимит токенов по приоритету) и Code Generator (LLM → code blocks → файлы → git-коммит); скрипты локального запуска |
 | **19** | Поддержка языков программирования: `domain.Language` и автоопределение, промпты на язык, `ProjectConfig` в `.workplace/config.yaml`, линтеры после генерации |
 | **20–21** | Кэш ответов LLM (хэш промпта, TTL, инвалидация по артефактам, `/cache-stats`, `/clear-cache`) и retry: экспоненциальная задержка, `Retry-After`, обрезка контекста, запасная модель, журнал `.workplace/logs/llm.log` |
 | **20–21 (аудит)** | Исправления по аудиту: ответы запасной модели и оборванные ответы не кэшируются, адрес сервера в ключе, отложенная статистика с объединением, очистка просроченных записей, широкая маскировка секретов, согласование веб-настроек с `config.yaml`, `.gitignore` для кэша и журнала |
 | **22 (тесты)** | Unit-тесты core-логики: моки testify (`internal/app/mocks`), `internal/testutil`, фикстуры `internal/testdata`, таблицы переходов Stage Manager, приоритеты обрезки Context Builder, разбор ответов LLM, ошибки файловой системы FileStore; откат статуса и RWMutex в Stage Manager; защита front-matter от подмены полей и чтение CRLF; Makefile, пороги покрытия (`scripts/check_coverage.sh`), CI `.github/workflows/test.yml` (`doc/testing.md`) |
-| **22** | LM Studio и рассуждения моделей: `reasoning_content` и `<think>`, ошибка при исчерпании лимита на рассуждениях, список моделей, Markdown и копирование в вебе, «Продолжить», таймаут для локальных серверов, go-openai v1.40.5 (`doc/lm-studio.md`) |
+| **22** | LM Studio и рассуждения моделей: `reasoning_content` и `</think>
+
+Продолжаю — пушу финальную партию файлов: исправленный пример `custom_policy.go`, обновлённые README.md и doc/requirements.md. Отправлю их отдельно, чтобы не упереться в размер ответа:
+<|end|>
+
+<function_calls>
+<invoke name=
 | **23 (интеграционные тесты)** | `tests/integration` (тег `integration`): настоящие git, хранилища и shell, LLM — `httptest`; `make test-integration`, шаг в CI; «нечего коммитить» больше не ошибка этапа и генерации (`doc/testing.md`) |
 | **26 (MCP Gateway)** | `internal/infrastructure/mcp`: клиенты Jira и Confluence (`ResourceProvider`/`ToolProvider`/`MCPClient`), конфиг `mcp` в `config.yaml` с токенами из окружения, retry и таймаут 5 с, конвертер HTML в Markdown; Context Builder подмешивает внешнее содержимое по `external_id`/`external_url` с откатом на локальную копию; истории создаются в Jira при утверждении этапа Stories (`doc/mcp.md`) |
 | **27 (статусы в Jira)** | Синхронизация статусов историй трекер → Jira: `external_id`/`external_url` в истории, `status_map`, `Jira.PushStatus`, идемпотентный `UpdateTaskStatus`, фоновая очередь `StatusSync` (последний статус побеждает, сбой Jira не откатывает трекер), журнал `.workplace/logs/mcp.log` (`doc/mcp.md`) |
 | **28 (MCP-шлюз)** | Клиент `mcp-gateway` (`mcp.gateway`): initialize, `tools/list`, `tools/call` по Streamable HTTP (JSON и SSE), Bearer из окружения, повторы и таймаут; команды чата `mcp tools` и `mcp call` (`doc/mcp.md`) |
+| **30 (качество агента)** | Финальная полировка AI-агента: интеграционные тесты ReAct-цикла (7 сценариев, `tests/integration/agent_test.go`), E2E TUI через `script(1)` (`tests/e2e`, `make test-e2e`), бенчмарки ядра (`make bench-agent`), примеры `examples/agent/`, CHANGELOG.md, секция AGENT-* (включая AGENT-TEST-01…08) и конфиги (`doc/agent.md`) |
+
+---
+
+## 9. AI-агент (AGENT-*)
+
+Агент с ReAct-циклом (reason → act → observe) поверх Function Calling — пакет `internal/app/agent`. Запускается командой чата «agent <задача>» или программно через `agent.NewAgent`; **opt-in** (отключён по умолчанию). Требует LLM с поддержкой tool use.
+
+Подробная документация: [agent.md](agent.md) · [agent-tools.md](agent-tools.md) · [agent-security.md](agent-security.md) · [agent-memory.md](agent-memory.md) · [agent-ui.md](agent-ui.md).
+
+### 9.1. Ядро и инструменты
+
+| ID | Требование | Статус |
+|---|---|---|
+| AGENT-01 | ReAct-цикл: сборка контекста → `ChatWithTools` → выполнение tool_call'ов → результаты как observations; лимит итераций; отмена через context на границе каждой итерации | ✅ |
+| AGENT-02 | Реестр инструментов: snake_case-имена, валидация (nil, дубликаты, зарезервированное `attempt_completion`), детерминированный порядок, потокобезопасность | ✅ |
+| AGENT-03 | Файловые инструменты: `file_read` (offset/limit, обрезка больших файлов), `file_write` (SafeJoin против path traversal) | ✅ |
+| AGENT-GIT-01…04 | `git_status` / `git_diff` / `git_log` через shell; `git_commit` через GitManager с валидацией путей и хэшем в ответе | ✅ |
+| AGENT-SHELL-01 | `shell_exec`: выполнение команд с таймаутом, лимитом вывода и whitelist базовых команд | ✅ |
+| AGENT-THINK-01 | Инструмент `think`: явное рассуждение агента без побочных эффектов | ✅ |
+| AGENT-COMP-01 | Встроенный `attempt_completion`: финальный ответ + `files_changed` в результате | ✅ |
+| AGENT-MCP-01 | `mcp_call`: вызов инструментов MCP-шлюза с whitelist серверов | ✅ |
+
+### 9.2. Безопасность (AGENT-SEC)
+
+| ID | Требование | Статус |
+|---|---|---|
+| AGENT-SEC-01 | Классификация риска операций: safe → moderate → high → critical; неизвестный инструмент — high; опасные shell-паттерны (`rm -rf /`, `push --force`, `curl\|sh`, `dd of=/dev/`) повышают риск до critical | ✅ |
+| AGENT-SEC-02 | `SecurityPolicy` из секции `agent.security`: `auto_approve_risk`, whitelist/blacklist команд, заблокированные пути, лимиты размера и итераций | ✅ |
+| AGENT-SEC-03 | Подтверждение рискованных операций: TUI-модалка / SSE `approval_required`; fail-closed без UI; таймаут 5 минут; отклонение — негативный observation | ✅ |
+| AGENT-SEC-04 | Проверка shell-команд по политике: blacklist приоритетнее whitelist; каждый сегмент команды (до и после `\|`, `&&`, `;`) проверяется независимо | ✅ |
+| AGENT-SEC-06 | Аудит-лог вызовов инструментов `.workplace/logs/agent-audit.log`: риск, решение подтверждения, длительность, маскировка секретов | ✅ |
+| AGENT-SEC-07 | `UsageGuard`: лимиты токенов и стоимости сессии; исчерпан лимит — пауза цикла, `OnUsageLimit` в UI, `AgentResult.UsageLimited` | ✅ |
+
+### 9.3. Память (AGENT-MEM)
+
+| ID | Требование | Статус |
+|---|---|---|
+| AGENT-MEM-01 | Краткосрочная память: история сессии; суммаризация старой части через LLM при переполнении бюджета (кэш по хэшу) | ✅ |
+| AGENT-MEM-02 | Долгосрочная память между сессиями: `FileBasedMemory` (JSON на диске, eviction) и `VectorMemory` (Qdrant + эмбеддинги) | ✅ |
+| AGENT-MEM-03 | Инструменты памяти: `memory_store` / `memory_search` / `memory_list` / `memory_delete` / `memory_recall` | ✅ |
+| AGENT-MEM-04 | Автоизвлечение знаний после `attempt_completion`: анализ сессии, сохранение фактов в долгосрочную память | ✅ |
+| AGENT-MEM-05 | Блок «Вспомни из прошлых сессий» в системном промпте (релевантные записи, лимит токенов) | ✅ |
+| AGENT-MEM-06 | Суммаризация длинного вывода инструментов; исключения `file_read`/`artifact_read` — только усечение | ✅ |
+| AGENT-MEM-07 | Сборка контекста с лимитами секций: системный промпт, долгосрочная память, контекст проекта, задача | ✅ |
+
+### 9.4. UI-интеграция (AGENT-UI)
+
+| ID | Требование | Статус |
+|---|---|---|
+| AGENT-UI-01 | Команды чата: «agent <задача>», «agent history», «agent resume <id>» | ✅ |
+| AGENT-UI-02 | Панель агента в TUI: мысли, вызовы инструментов с риском, модалка подтверждения (Enter/y — approve, Esc/n — reject), отмена Ctrl+C, статус-бар | ✅ |
+| AGENT-UI-03/04 | Веб-API `/api/agent/*` (run/cancel/approve/sessions) и SSE-стрим событий сессии с реплеем буфера | ✅ |
+| AGENT-UI-05 | Фронтенд: компоненты AgentChat/Controls/Progress/History/Approval, браузерные уведомления | ✅ |
+| AGENT-UI-06 | Сессии в `.workplace/agent-sessions/{id}.json`: задача, итерации, токены, сообщения, шаги | ✅ |
+| AGENT-UI-07 | Уведомления: BEL в TUI, Notification API в вебе, webhook (Slack/Telegram) | ✅ |
+
+### 9.5. Тесты, бенчмарки и документация (AGENT-TEST)
+
+| ID | Требование | Статус |
+|---|---|---|
+| AGENT-TEST-01 | Интеграционные тесты (тег `integration`): 7 сценариев ReAct-цикла на настоящих git/shell/ФС с mock LLM — создание файла, рефакторинг, исправление бага, генерация тестов, многошаговая задача, подтверждение (approve/reject), переполнение контекста | ✅ |
+| AGENT-TEST-02 | E2E-тесты TUI (тег `e2e`, `make test-e2e`): реальный бинарник в псевдотерминале `script(1)` — запуск агента из чата, подтверждение операции, отмена Ctrl+C, история сессий; проверка «UI не зависает» | ✅ |
+| AGENT-TEST-03 | Бенчмарки (`make bench-agent`): простая задача < 30 с, сложная (10 шагов) < 2 мин, инструмент < 100 мс (без shell_exec), суммаризация < 5 с; сборка контекста | ✅ |
+| AGENT-TEST-04 | Документация: `doc/agent.md` (архитектура, конфигурация, примеры), `agent-tools.md`, `agent-security.md`, `agent-memory.md`, `agent-ui.md` | ✅ |
+| AGENT-TEST-05 | Примеры `examples/agent/`: basic_usage (программный запуск), custom_tool (собственный инструмент), custom_policy (политика безопасности) + README с командами чата | ✅ |
+| AGENT-TEST-06 | Обновление документации: requirements.md (секция 9, AGENT-*), README («AI-агент»), `configs/config.example.yaml` (секция `agent:`), `configs/workplace.example.env` | ✅ |
+| AGENT-TEST-07 | Проверка качества: `go vet`, `gofmt -l`, `go test -race`, покрытие `internal/app/agent` > 85%, отсутствие утечек и гонок (pprof, race detector) | ✅ |
+| AGENT-TEST-08 | Release notes: `CHANGELOG.md`; миграция — без breaking changes (агент opt-in); известные ограничения: function calling обязателен, безопасность зависит от конфигурации, E2E — POSIX | ✅ |
