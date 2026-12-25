@@ -5,6 +5,20 @@
 
 ## [Unreleased]
 
+### Удалено — TUI (Bubble Tea): шаг 1 миграции на оконный режим
+
+Приложение переводится в исключительно оконный режим на базе веб-интерфейса
+(`internal/web/` + точка входа `cmd/workplace-web`).
+
+- **Makefile**: удалена цель `test-e2e` — e2E-тесты гоняли TUI-бинарник
+  `cmd/workplace` в псевдотерминале (`script(1)`).
+- **scripts/run.sh**: запускает оконный веб-интерфейс `./cmd/workplace-web`
+  вместо TUI `./cmd/workplace`.
+
+Далее по плану (шаг 2): удаление точки входа `cmd/workplace/main.go`,
+пакета `internal/ui/` и e2e-тестов TUI, чистка зависимостей Bubble Tea
+(`bubbletea`, `lipgloss`, `termenv`) из go.mod/go.sum через `go mod tidy`.
+
 ### Добавлено — AI-агент: финальная полировка (AGENT-TEST-01…08)
 
 #### Тесты
