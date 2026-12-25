@@ -2,7 +2,7 @@
 GO ?= go
 PKGS := ./internal/...
 
-.PHONY: test test-integration test-e2e test-cover test-race test-cover-modules test-ci fmt vet bench bench-storage bench-app bench-llm bench-agent
+.PHONY: test test-integration test-cover test-race test-cover-modules test-ci fmt vet bench bench-storage bench-app bench-llm bench-agent
 
 # Все юнит-тесты (без реального API; интеграционные LLM-тесты пропускаются без OPENAI_API_KEY).
 test:
@@ -17,12 +17,6 @@ test-race:
 test-integration:
 	$(GO) vet -tags=integration ./tests/...
 	$(GO) test -race -count=1 -tags=integration -v ./tests/integration/...
-
-# E2E-тесты AI-агента в реальном TUI (тег e2e): бинарник запускается
-# в псевдотерминале script(1); требуются go, git и POSIX.
-test-e2e:
-	$(GO) vet -tags=e2e ./tests/e2e/...
-	$(GO) test -count=1 -tags=e2e -v -timeout 10m ./tests/e2e/...
 
 test-cover:
 	$(GO) test -count=1 -coverprofile=coverage.out $(PKGS)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Запуск приложения workplace локально.
+# Запуск приложения workplace локально: оконный веб-интерфейс.
 #
 # Использование:
 #   ./scripts/run.sh                                   # OpenAI (ключ из WORKPLACE_LLM_API_KEY)
@@ -20,7 +20,7 @@ fi
 echo "==> Проверка компиляции"
 go build ./...
 
-echo "==> Запуск TUI (аргументы: $*)"
-# exec — процесс TUI заменяет оболочку: сигналы терминала (Ctrl+C,
-# SIGHUP) и код выхода идут напрямую приложению, без прослойки bash.
-exec go run ./cmd/workplace "$@"
+echo "==> Запуск workplace-web (аргументы: $*)"
+# exec — процесс заменяет оболочку: сигналы терминала (Ctrl+C, SIGHUP)
+# и код выхода идут напрямую приложению, без прослойки bash.
+exec go run ./cmd/workplace-web "$@"
