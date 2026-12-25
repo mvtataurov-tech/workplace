@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Запуск приложения workplace локально: оконный веб-интерфейс.
+# [DEPRECATED] Запуск workplace в browser-режиме: веб-сервер + браузер.
+#
+# Устарел с переходом на десктопный формат: основной путь запуска —
+# scripts/run-desktop.sh (нативное окно через webview). Скрипт сохранён
+# для headless/серверного запуска и до следующей чистки.
 #
 # Использование:
 #   ./scripts/run.sh                                   # OpenAI (ключ из WORKPLACE_LLM_API_KEY)
@@ -10,6 +14,8 @@ set -euo pipefail
 
 # Переходим в корень репозитория (скрипт лежит в scripts/).
 cd "$(dirname "$0")/.."
+
+echo "==> [deprecated] scripts/run.sh — browser-режим; рекомендуется: scripts/run-desktop.sh" >&2
 
 # Зависимости: go.sum генерируется при первом запуске.
 if [ ! -f go.sum ]; then

@@ -64,3 +64,60 @@ bench-llm:
 # Только AI-агент: ReAct-цикл, инструменты, суммаризация, сборка контекста.
 bench-agent:
 	$(GO) test -run='^$$' -bench=. -benchmem ./internal/app/agent/
+
+# --- Десктопное приложение (webview, CGO) ------------------------------------------
+#
+# webview_go требует CGO_ENABLED=1 и системные WebView-библиотеки каждой ОС:
+#   Linux:   libgtk-3-dev + libwebkit2gtk-4.0-dev (pkg-config gtk+-3.0 webkit2gtk-4.0)
+#   macOS:   Xcode Command Line Tools (WKWebView — часть системы, ничего ставить не нужно)
+#   Windows: WebView2 Runtime (Win10/11); для сборки — gcc (MinGW-w64 / MSYS2 / tdm64)
+#
+# Особенности кросс-компиляции (CGO отключить нельзя — webview это C/C++):
+#   • linux/amd64 — нативно на Linux; кросс с других ОС требует тулчейна
+#     с pkg-config-файлами gtk+-3.0 и webkit2gtk-4.0 (PKG_CONFIG_PATH /
+#     PKG_CONFIG_SYSROOT_DIR) — на практике редкость, собирайте на целевой ОС.
+#   • darwin/arm64|amd64 — собирайте на macOS с Xcode CLT; кросс с Linux
+#     возможен только через osxcross + macOS SDK (framework WebKit).
+#   • windows/amd64 — кросс с Linux/macOS: CC=x86_64-w64-mingw32-gcc
+#     (пакет mingw-w64); на нативной Windows CC не нужен — Go сам найдёт gcc.
+#     webview_go статически линкует mswebview2, отдельная сборка не требуется.
+DESKTOP_PKG := ./cmd/workplace-desktop
+BIN_DIR     := bin
+
+LINUX_ARCH   ?= amd64
+MACOS_ARCH   ?= arm64           # arm64 | amd64
+WINDOWS_ARCH ?= amd64
+CC_WINDOWS   ?=                 # кросс с Linux/macOS: x86_64-w64-mingw32-gcc
+
+.PHONY: build-desktop build-desktop-linux build-desktop-macos build-desktop-windows run-desktop clean-desktop
+
+# Нативная десктопная сборка под текущую ОС — самый надёжный путь.
+build-desktop:
+	CGO_ENABLED=1 go build -trimpath -o $(BIN_DIR)/workplace-desktop $(DESKTOP_PKG)
+
+# Linux. На нативном хосте CC не нужен; для кросса — тулчейн и pkg-config
+# целевой системы (gtk+-3.0, webkit2gtk-4.0).
+build-desktop-linux:
+	CGO_ENABLED=1 GOOS=linux GOARCH=$(LINUX_ARCH) \
+		go build -trimpath -ldflags="-s -w" \
+		-o $(BIN_DIR)/workplace-desktop-linux-$(LINUX_ARCH) $(DESKTOP_PKG)
+
+# macOS. Выполнять на Mac с Xcode CLT; архитектура — MACOS_ARCH=arm64|amd64.
+build-desktop-macos:
+	CGO_ENABLED=1 GOOS=darwin GOARCH=$(MACOS_ARCH) \
+		go build -trimpath -ldflags="-s -w" \
+		-o $(BIN_DIR)/workplace-desktop-darwin-$(MACOS_ARCH) $(DESKTOP_PKG)
+
+# Windows. Нативно — gcc в PATH (CC_WINDOWS пуст); кросс с Linux/macOS:
+#   make build-desktop-windows CC_WINDOWS=x86_64-w64-mingw32-gcc
+build-desktop-windows:
+	CGO_ENABLED=1 GOOS=windows GOARCH=$(WINDOWS_ARCH) $(if $(CC_WINDOWS),CC=$(CC_WINDOWS)) \
+		go build -trimpath -ldflags="-s -w" \
+		-o $(BIN_DIR)/workplace-desktop-windows-$(WINDOWS_ARCH).exe $(DESKTOP_PKG)
+
+# Сборка + запуск под текущую ОС (режим разработки).
+run-desktop:
+	./scripts/run-desktop.sh
+
+clean-desktop:
+	rm -rf $(BIN_DIR)
