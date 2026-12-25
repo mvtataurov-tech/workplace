@@ -119,10 +119,11 @@ func (s *webAgentSession) subscribe() (<-chan AgentStreamEvent, func()) {
 	return ch, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if c, ok := s.subs[id]; ok {
-			delete(s.subs, id)
-			close(c)
-		}
+		// Канал не закрываем: emit шлёт в него вне блокировки по снимку
+		// подписчиков — закрытие здесь дало бы send on closed channel при
+		// отключении клиента. После удаления из map канал собирает GC,
+		// когда emit отпустит ссылку; получатель завершается по контексту.
+		delete(s.subs, id)
 	}
 }
 
@@ -180,10 +181,6 @@ func (s *webAgentSession) finish(res *agent.AgentResult, err error, store *agent
 	now := time.Now()
 	status := agent.SessionStatusCompleted
 	errMsg := ""
-	if res != nil {
-		s.iteration = res.Iterations
-		s.tokensUsed = res.TotalTokens
-	}
 	switch {
 	case errors.Is(err, agent.ErrUserCancelled):
 		status = agent.SessionStatusCancelled
@@ -195,6 +192,10 @@ func (s *webAgentSession) finish(res *agent.AgentResult, err error, store *agent
 	// Итоговое состояние под блокировкой; счётчики копируются в локальные,
 	// чтобы терминальные события не читали поля без мьютекса.
 	s.mu.Lock()
+	if res != nil {
+		s.iteration = res.Iterations
+		s.tokensUsed = res.TotalTokens
+	}
 	s.status = status
 	s.finishedAt = &now
 	s.errMsg = errMsg
