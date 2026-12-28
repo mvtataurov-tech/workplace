@@ -11,7 +11,7 @@ import (
 
 // stubFileInfo — минимальная реализация os.FileInfo для проверки свежести.
 type stubFileInfo struct {
-	mod time.Time
+	mod  time.Time
 	size int64
 }
 

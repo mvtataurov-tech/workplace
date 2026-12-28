@@ -14,7 +14,7 @@ const eventBufferSize = 256
 
 // Event — push-событие для клиентов.
 type Event struct {
-	Type      string `json:"type"` // stage_changed / task_updated / tasks_synced / build_*
+	Type      string `json:"type"`                 // stage_changed / task_updated / tasks_synced / build_*
 	SessionID string `json:"session_id,omitempty"` // пусто — для всех сессий
 	Data      any    `json:"data,omitempty"`
 }

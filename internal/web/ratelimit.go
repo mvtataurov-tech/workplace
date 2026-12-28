@@ -15,9 +15,9 @@ type rateBucket struct {
 
 // rateLimiter — счётчики запросов по ключу (ID сессии).
 type rateLimiter struct {
-	mu     sync.Mutex
-	limit  int
-	window time.Duration
+	mu      sync.Mutex
+	limit   int
+	window  time.Duration
 	buckets map[string]*rateBucket
 }
 

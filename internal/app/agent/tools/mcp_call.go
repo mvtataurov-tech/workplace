@@ -21,8 +21,8 @@ var _ MCPCaller = (*mcp.Gateway)(nil)
 // Сервер обязан входить в whitelist разрешённых (из config.yaml,
 // agent.allowed_mcp_servers); пустой whitelist — все настроенные серверы.
 type MCPCallTool struct {
-	Caller          MCPCaller
-	AllowedServers  []string // whitelist серверов; пусто — разрешены все
+	Caller         MCPCaller
+	AllowedServers []string // whitelist серверов; пусто — разрешены все
 }
 
 // NewMCPCallTool создаёт инструмент mcp_call.
@@ -98,7 +98,7 @@ func (t *MCPCallTool) Execute(ctx context.Context, args map[string]any) (*agent.
 	if err != nil {
 		// Сервер недоступен / транспортная ошибка — понятное сообщение для LLM.
 		return &agent.ToolResult{
-			Output: fmt.Sprintf("mcp_call: MCP-сервер %q недоступен или вернул ошибку транспорта: %v", server, err),
+			Output:  fmt.Sprintf("mcp_call: MCP-сервер %q недоступен или вернул ошибку транспорта: %v", server, err),
 			IsError: true,
 		}, nil
 	}

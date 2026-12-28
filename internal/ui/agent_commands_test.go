@@ -37,23 +37,23 @@ func TestAgentCommand_Parse(t *testing.T) {
 		},
 		{
 			name: "history", input: "agent history",
-			ok:   true, want: agentCommand{Kind: agentCmdHistory},
+			ok: true, want: agentCommand{Kind: agentCmdHistory},
 		},
 		{
 			name: "история по-русски", input: "/agent история",
-			ok:   true, want: agentCommand{Kind: agentCmdHistory},
+			ok: true, want: agentCommand{Kind: agentCmdHistory},
 		},
 		{
 			name: "resume с ID", input: "agent resume abc123def456",
-			ok:   true, want: agentCommand{Kind: agentCmdResume, SessionID: "abc123def456"},
+			ok: true, want: agentCommand{Kind: agentCmdResume, SessionID: "abc123def456"},
 		},
 		{
 			name: "продолжить по-русски", input: "agent продолжить abc123",
-			ok:   true, want: agentCommand{Kind: agentCmdResume, SessionID: "abc123"},
+			ok: true, want: agentCommand{Kind: agentCmdResume, SessionID: "abc123"},
 		},
 		{
 			name: "resume без ID", input: "agent resume",
-			ok:   true, want: agentCommand{Kind: agentCmdResume},
+			ok: true, want: agentCommand{Kind: agentCmdResume},
 		},
 		// Не команды агента.
 		{name: "build", input: "build go test ./...", ok: false},

@@ -75,11 +75,11 @@ type agentDoneMsg struct {
 // Вид строки вывода панели (цветовая разметка AGENT-UI-02).
 const (
 	lineThought  = iota // мысль агента — серая
-	lineToolCall         // вызов инструмента — синий
-	lineResult           // результат — белый
-	lineError            // ошибка — красная
-	lineApproval         // подтверждение — жёлтый
-	lineSystem           // служебная строка — приглушённая
+	lineToolCall        // вызов инструмента — синий
+	lineResult          // результат — белый
+	lineError           // ошибка — красная
+	lineApproval        // подтверждение — жёлтый
+	lineSystem          // служебная строка — приглушённая
 )
 
 type agentLine struct {
@@ -240,7 +240,7 @@ func (p *AgentPanel) Update(msg tea.Msg) (AgentPanel, tea.Cmd) {
 		switch {
 		case msg.err == nil && msg.result != nil:
 			p.appendLine(lineSystem, fmt.Sprintf("✓ завершено за %s · итераций: %d · токенов: %d",
-				(time.Duration(p.durationMS) * time.Millisecond).Round(100*time.Millisecond),
+				(time.Duration(p.durationMS)*time.Millisecond).Round(100*time.Millisecond),
 				p.iteration, p.tokensUsed))
 		case msg.err != nil:
 			p.appendLine(lineError, "✗ "+msg.err.Error())
@@ -316,7 +316,7 @@ func (p AgentPanel) View(width, height int, focused bool) string {
 		if p.lastErr != nil {
 			sb.WriteString("  " + failLineStyle.Render("✗ остановлен"))
 		} else {
-			sb.WriteString("  " + okLineStyle.Render(fmt.Sprintf("✓ готово за %s", (time.Duration(p.durationMS) * time.Millisecond).Round(100*time.Millisecond))))
+			sb.WriteString("  " + okLineStyle.Render(fmt.Sprintf("✓ готово за %s", (time.Duration(p.durationMS)*time.Millisecond).Round(100*time.Millisecond))))
 		}
 	}
 	sb.WriteString("\n")

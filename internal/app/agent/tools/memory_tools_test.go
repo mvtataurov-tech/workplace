@@ -8,8 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mvtataurov-tech/workplace/internal/app/agent"
-	agenttools "github.com/mvtataurov-tech/workplace/internal/app/agent/tools"
 	"github.com/mvtataurov-tech/workplace/internal/app/agent/memory"
+	agenttools "github.com/mvtataurov-tech/workplace/internal/app/agent/tools"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 )
 

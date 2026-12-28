@@ -30,8 +30,8 @@ type trackingTaskGit struct {
 	failPR      map[string]bool
 }
 
-func (g *trackingTaskGit) CreateBranch(name string) error   { g.current = name; return nil }
-func (g *trackingTaskGit) Checkout(b string) error          { g.current = b; return nil }
+func (g *trackingTaskGit) CreateBranch(name string) error    { g.current = name; return nil }
+func (g *trackingTaskGit) Checkout(b string) error           { g.current = b; return nil }
 func (g *trackingTaskGit) GetCurrentBranch() (string, error) { return g.current, nil }
 
 func (g *trackingTaskGit) PullRequestState(branch string) (string, error) {

@@ -16,10 +16,10 @@ const benchBody = 4 << 10
 
 func benchArtifact(i int, typ domain.ArtifactType) *domain.Artifact {
 	return &domain.Artifact{
-		ID:     fmt.Sprintf("%s_%04d", typ, i),
-		Type:   typ,
-		Title:  fmt.Sprintf("Артефакт %d", i),
-		Status: domain.Draft,
+		ID:      fmt.Sprintf("%s_%04d", typ, i),
+		Type:    typ,
+		Title:   fmt.Sprintf("Артефакт %d", i),
+		Status:  domain.Draft,
 		Content: strings.Repeat("текст артефакта. ", benchBody/18) + "\n",
 	}
 }

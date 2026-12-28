@@ -159,4 +159,3 @@ func SplitReasoning(text string) (content, reasoning string) {
 	c2, r2 := s.Flush()
 	return c1 + c2, strings.TrimSpace(r1 + r2)
 }
-

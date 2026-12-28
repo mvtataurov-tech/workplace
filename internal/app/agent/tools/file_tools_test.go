@@ -118,8 +118,8 @@ func TestFileRead_Execute(t *testing.T) {
 		assertions func(t *testing.T, res *agent.ToolResult)
 	}{
 		{
-			name:    "happy path: полное чтение (MaxBytes=0 → default 100KB)",
-			args:    map[string]any{"path": "a.txt"},
+			name:       "happy path: полное чтение (MaxBytes=0 → default 100KB)",
+			args:       map[string]any{"path": "a.txt"},
 			assertions: assertFullRead,
 		},
 		{
@@ -129,24 +129,24 @@ func TestFileRead_Execute(t *testing.T) {
 			assertions: assertFullRead,
 		},
 		{
-			name:    "диапазон offset/limit",
-			args:    map[string]any{"path": "a.txt", "offset": float64(1), "limit": float64(1)},
+			name: "диапазон offset/limit",
+			args: map[string]any{"path": "a.txt", "offset": float64(1), "limit": float64(1)},
 			assertions: func(t *testing.T, res *agent.ToolResult) {
 				require.Equal(t, "l2", res.Output)
 				require.Equal(t, 1, res.Metadata["lines_returned"])
 			},
 		},
 		{
-			name:    "limit не обрезает (offset+limit >= totalLines) — ветка false в switch",
-			args:    map[string]any{"path": "a.txt", "offset": float64(1), "limit": float64(5)},
+			name: "limit не обрезает (offset+limit >= totalLines) — ветка false в switch",
+			args: map[string]any{"path": "a.txt", "offset": float64(1), "limit": float64(5)},
 			assertions: func(t *testing.T, res *agent.ToolResult) {
 				require.Equal(t, "l2\nl3", res.Output)
 				require.Equal(t, 2, res.Metadata["lines_returned"])
 			},
 		},
 		{
-			name:    "offset за пределами файла → clamp (ветка offset >= totalLines)",
-			args:    map[string]any{"path": "a.txt", "offset": float64(10)},
+			name: "offset за пределами файла → clamp (ветка offset >= totalLines)",
+			args: map[string]any{"path": "a.txt", "offset": float64(10)},
 			assertions: func(t *testing.T, res *agent.ToolResult) {
 				require.False(t, res.IsError)
 				require.Equal(t, "", res.Output)
@@ -162,15 +162,15 @@ func TestFileRead_Execute(t *testing.T) {
 			},
 		},
 		{
-			name:    "offset типа json.Number (валидный)",
-			args:    map[string]any{"path": "a.txt", "offset": json.Number("2")},
+			name: "offset типа json.Number (валидный)",
+			args: map[string]any{"path": "a.txt", "offset": json.Number("2")},
 			assertions: func(t *testing.T, res *agent.ToolResult) {
 				require.Equal(t, "l3", res.Output)
 			},
 		},
 		{
-			name:    "offset типа json.Number (невалидный) → игнорируется",
-			args:    map[string]any{"path": "a.txt", "offset": json.Number("abc")},
+			name: "offset типа json.Number (невалидный) → игнорируется",
+			args: map[string]any{"path": "a.txt", "offset": json.Number("abc")},
 			assertions: func(t *testing.T, res *agent.ToolResult) {
 				assertFullRead(t, res)
 			},
@@ -186,8 +186,8 @@ func TestFileRead_Execute(t *testing.T) {
 			},
 		},
 		{
-			name:    "файл не найден → предметная ошибка в ToolResult",
-			args:    map[string]any{"path": "missing.txt"},
+			name: "файл не найден → предметная ошибка в ToolResult",
+			args: map[string]any{"path": "missing.txt"},
 			assertions: func(t *testing.T, res *agent.ToolResult) {
 				require.True(t, res.IsError)
 				require.Contains(t, res.Output, "не удалось прочитать")
@@ -195,8 +195,8 @@ func TestFileRead_Execute(t *testing.T) {
 			},
 		},
 		{
-			name:    "path traversal → ошибка SafeJoin",
-			args:    map[string]any{"path": "../outside.txt"},
+			name: "path traversal → ошибка SafeJoin",
+			args: map[string]any{"path": "../outside.txt"},
 			assertions: func(t *testing.T, res *agent.ToolResult) {
 				require.True(t, res.IsError)
 				require.Contains(t, res.Output, "file_read:")
@@ -410,9 +410,9 @@ func TestFileList_Execute(t *testing.T) {
 			},
 		},
 		{
-			name: "glob-фильтр по имени файла",
+			name:  "glob-фильтр по имени файла",
 			setup: defaultSetup,
-			args: map[string]any{"pattern": "*.go"},
+			args:  map[string]any{"pattern": "*.go"},
 			assertions: func(t *testing.T, res *agent.ToolResult) {
 				require.Contains(t, res.Output, "a.go")
 				require.NotContains(t, res.Output, "b.md")
@@ -420,18 +420,18 @@ func TestFileList_Execute(t *testing.T) {
 			},
 		},
 		{
-			name:      "битый glob-паттерн → ошибка filepath.Match",
-			setup:     defaultSetup,
-			args:      map[string]any{"pattern": "["}, // незакрытый символьный класс
+			name:  "битый glob-паттерн → ошибка filepath.Match",
+			setup: defaultSetup,
+			args:  map[string]any{"pattern": "["}, // незакрытый символьный класс
 			assertions: func(t *testing.T, res *agent.ToolResult) {
 				require.True(t, res.IsError)
 				require.Contains(t, res.Output, "не удалось перечислить")
 			},
 		},
 		{
-			name: "pattern не строка → игнорируется",
+			name:  "pattern не строка → игнорируется",
 			setup: defaultSetup,
-			args: map[string]any{"pattern": 42},
+			args:  map[string]any{"pattern": 42},
 			assertions: func(t *testing.T, res *agent.ToolResult) {
 				require.Equal(t, 2, res.Metadata["count"])
 			},
@@ -449,18 +449,18 @@ func TestFileList_Execute(t *testing.T) {
 			},
 		},
 		{
-			name:      "несуществующий каталог → ошибка WalkDir",
-			setup:     defaultSetup,
-			args:      map[string]any{"dir": "nope"},
+			name:  "несуществующий каталог → ошибка WalkDir",
+			setup: defaultSetup,
+			args:  map[string]any{"dir": "nope"},
 			assertions: func(t *testing.T, res *agent.ToolResult) {
 				require.True(t, res.IsError)
 				require.Contains(t, res.Output, "не удалось перечислить")
 			},
 		},
 		{
-			name:       "dir с path traversal → ошибка SafeJoin",
-			setup:      defaultSetup,
-			args:       map[string]any{"dir": "../../etc"},
+			name:  "dir с path traversal → ошибка SafeJoin",
+			setup: defaultSetup,
+			args:  map[string]any{"dir": "../../etc"},
 			assertions: func(t *testing.T, res *agent.ToolResult) {
 				require.True(t, res.IsError)
 				require.Contains(t, res.Output, "file_list:")
@@ -468,9 +468,9 @@ func TestFileList_Execute(t *testing.T) {
 			},
 		},
 		{
-			name:       "dir из одних пробелов → используется корень (ветка TrimSpace)",
-			setup:      defaultSetup,
-			args:       map[string]any{"dir": "   "},
+			name:  "dir из одних пробелов → используется корень (ветка TrimSpace)",
+			setup: defaultSetup,
+			args:  map[string]any{"dir": "   "},
 			assertions: func(t *testing.T, res *agent.ToolResult) {
 				require.False(t, res.IsError)
 				require.Equal(t, 2, res.Metadata["count"])
@@ -564,13 +564,13 @@ func TestFileList_EmptyRootAndBrokenCwd(t *testing.T) {
 
 func TestFileSearch_Execute(t *testing.T) {
 	tests := []struct {
-		name      string
-		runnerNil bool // Runner == nil в конструкторе
-		args      map[string]any
-		callRun   bool            // Execute должен вызвать Runner.Run
-		result    *shell.ShellResult // результат Run (если callRun)
-		runErr    error               // ошибка Run (если callRun)
-		wantGoErr bool
+		name       string
+		runnerNil  bool // Runner == nil в конструкторе
+		args       map[string]any
+		callRun    bool               // Execute должен вызвать Runner.Run
+		result     *shell.ShellResult // результат Run (если callRun)
+		runErr     error              // ошибка Run (если callRun)
+		wantGoErr  bool
 		assertions func(t *testing.T, res *agent.ToolResult, gotCmd, gotWorkDir string)
 	}{
 		{
