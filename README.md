@@ -1,115 +1,115 @@
 # workplace
 
-TUI-приложение на [Bubble Tea](https://github.com/charmbracelet/bubbletea) — рабочее место с навигацией по этапам жизненного цикла разработки, чат-панелью с LLM, хранилищем артефактов, git-менеджером, генерацией кода по историям, shell runner для сборки, **генерацией CI/CD workflow** и **AI-агентом** с инструментами.
+Десктопное приложение — рабочее место с навигацией по этапам жизненного цикла разработки, чат-панелью с LLM, хранилищем артефактов, git-менеджером, генерацией кода по историям, shell runner для сборки, **генерацией CI/CD workflow** и **AI-агентом** с инструментами.
+
+HTTP-сервер (`internal/web/`) запускается в фоновом режиме на `127.0.0.1` (эфемерный порт) и открывается в **нативном окне** через [webview](https://github.com/webview/webview_go): WebKitGTK на Linux, WKWebView на macOS, WebView2 на Windows. Тот же сервер доступен и в браузере (`cmd/workplace-web`).
 
 > 📋 **Полный перечень требований:** [doc/requirements.md](doc/requirements.md) · [doc/shell-runner.md](doc/shell-runner.md) · [doc/cicd.md](doc/cicd.md) · [doc/task-tracker.md](doc/task-tracker.md) · [doc/ui.md](doc/ui.md) · [doc/agent.md](doc/agent.md)
 
 ## Возможности
 
 - **Сайдбар** со списком этапов: Epic → Requirements → Architecture → Features → Stories → Implementation → Build — с иконками статусов (○ draft, ◑ review, ✓ approved)
-- **Чат-панель** с полем ввода, историей сообщений и стриминговым ответом LLM
-- Тёмная тема (`#2b2b2b` / белый текст)
+- **Чат-панель** с полем ввода, историей сообщений и стриминговым ответом LLM (SSE)
 - **Любая раскладка ввода**: длина символа проверяется в рунах (UTF-8), поэтому русские команды («утверждаю», «собрать», «справка») и обычный ввод работают из коробки
-- **LLM-клиент**: OpenAI-совместимый API (OpenAI, LM Studio, Ollama), Chat + Stream, рассуждения моделей (`reasoning_content`, `</think>...`), список моделей; см. [doc/lm-studio.md](doc/lm-studio.md)
+- **LLM-клиент**: OpenAI-совместимый API (OpenAI, LM Studio, Ollama), Chat + Stream, рассуждения моделей (`reasoning_content`, `...`), список моделей; см. [doc/lm-studio.md](doc/lm-studio.md)
 - **Artifact Store**: артефакты как Markdown + YAML front-matter в `.workplace/`
 - **Git Manager**: ветки, коммиты, PR — через git CLI
 - **Stage Manager**: Draft → Review → Approved; команда «утверждаю» в чате
 - **Context Builder + Code Generator**: контекст из артефактов с лимитом токенов; генерация кода по истории (LLM → code blocks → файлы → git-коммит)
-- **Shell Runner**: команды сборки и деплоя (`b` в TUI) со стримингом stdout/stderr в code_view панель, таймаутами и отменой через context
-- **Таск-трекер**: сворачиваемое дерево Epic → Feature → Story в сайдбаре, цветные статусы, feature-ветка для каждой истории, синхронизация статусов с PR (`t` в сайдбаре; `feature` / `story` / `status` / `sync` в чате); запросы состояний PR при синхронизации выполняются параллельно (до 8 одновременно)
+- **Shell Runner**: команды сборки и деплоя (`build <cmd>` в чате или кнопка сборки в окне) со стримингом stdout/stderr, таймаутами и отменой через context
+- **Таск-трекер**: дерево Epic → Feature → Story в сайдбаре окна, статусы, feature-ветка для каждой истории, синхронизация статусов с PR (`feature` / `story` / `status` / `sync` в чате); запросы состояний PR при синхронизации выполняются параллельно (до 8 одновременно)
 - **CI/CD генерация**: команда `ci` — диалог шагов → `.github/workflows/ci.yml` + git-коммит; справка `help`
-- **AI-агент**: ReAct-цикл с инструментами (файлы, git, shell, память), подтверждением рискованных операций и историей сессий — команда `agent <задача>` в чате; см. [doc/agent.md](doc/agent.md)
+- **AI-агент**: ReAct-цикл с инструментами (файлы, git, shell, память), подтверждением рискованных операций и историей сессий — команда `agent <задача>` в чате, прогресс и approval — через SSE; см. [doc/agent.md](doc/agent.md)
+- **Окно или браузер**: нативное окно (`cmd/workplace-desktop`) либо тот же интерфейс на `127.0.0.1:8080` (`cmd/workplace-web`)
 
-## Управление
+## Работа с приложением
 
-| Клавиша / команда | Действие |
+Приложение открывается одним окном «Workplace»: слева — сайдбар этапов и дерево задач, справа — чат с LLM, панель сборки и панель агента. Управление — мышью и командами чата (набираются на любой раскладке — ввод проверяется по рунам UTF-8).
+
+**Окно:**
+
+| Действие | Как |
 |---|---|
-| `Tab` | Переключение фокуса между сайдбаром и правой панелью |
-| `↑` / `↓` (или `k` / `j`) | Выбор этапа в сайдбаре |
-| `Enter` | Отправка сообщения в чате |
-| `утверждаю` + `Enter` | Утверждение текущего этапа (git-коммит «Approve \\<stage\\>») |
-| `t` | Фокус на дереве задач: `↑↓` выбор, `←→` свернуть/развернуть, `Enter` детали, `r` синхронизация с Git, `Esc` назад |
+| Запуск | `./scripts/run-desktop.sh` или `make run-desktop` |
+| Размер окна | флаги `-width` / `-height` (по умолчанию 1200×800) |
+| DevTools | флаг `-devtools` (панель разработчика webview) |
+| Другой проект | флаг `-dir /path/to/project` |
+| Отладка | `-debug-addr 127.0.0.1:6060` → pprof + `/metrics` |
+| Закрытие | крестик окна — graceful shutdown сервера; Ctrl+C в терминале тоже корректно завершает |
+
+**Команды чата:**
+
+| Команда | Действие |
+|---|---|
+| `утверждаю` | Утверждение текущего этапа (git-коммит «Approve \\<stage\\>») |
 | `story <id> <feature_id> <название>` | Новая история + ветка `feature/<id>` (также `feature …`, `status …`, `sync`) |
-| `b` | Запуск сборки (`WORKPLACE_BUILD_CMD`, иначе `go build ./...`) |
-| `build <cmd>` / `:build <cmd>` / `собрать <cmd>` + `Enter` | Сборка своей командой из чата |
-| `ci` + `Enter` | Диалог генерации GitHub Actions workflow (шаги через `;`) |
-| `ci <шаги>` + `Enter` | Немедленная генерация ci.yml, например `ci Build: go build ./... ; Test: go test ./...` |
-| `agent <задача>` + `Enter` | Запуск AI-агента с задачей (также `/agent`, `agent history`, `agent resume <id>`) |
-| `c` | Закрыть панель сборки / агента (вернуться в чат) |
-| `?` | Модальная справка: горячие клавиши, описание этапа, команды чата |
-| `h` / `help` / `справка` | Справка по управлению в чате |
-| `Ctrl+S` | Сохранить последний ответ AI как артефакт текущего этапа |
-| `Ctrl+Enter` | Утвердить текущий этап (в терминалах приходит как `Ctrl+J`) |
-| `Ctrl+B` | Открыть / закрыть таск-трекер |
-| `Ctrl+L` | Очистить чат |
-| `Ctrl+R` | Перезапустить сборку |
-| `Ctrl+T` | Переключить тему (dark / light / high-contrast) |
-| `/approve`, `/build [cmd]`, `/deploy [cmd]`, `/theme [имя]`, `/clear`, `/help` | Команды чата со слэшем |
-| `Esc` во время сборки / диалога CI | Отмена команды / отмена диалога |
-| `Esc` / `q` | Выход из приложения |
-| `Ctrl+C` | Во время ответа LLM или работы агента — отмена стриминга/агента; иначе выход |
+| `build <cmd>` / `:build <cmd>` / `собрать <cmd>` | Сборка своей командой (`WORKPLACE_BUILD_CMD` — по умолчанию) |
+| `ci` | Диалог генерации GitHub Actions workflow (шаги через `;`) |
+| `ci <шаги>` | Немедленная генерация ci.yml, например `ci Build: go build ./... ; Test: go test ./...` |
+| `agent <задача>` | Запуск AI-агента с задачей (также `/agent`, `agent history`, `agent resume <id>`) |
+| `h` / `help` / `справка` | Справка по командам в чате |
+| `/approve`, `/build [cmd]`, `/deploy [cmd]`, `/clear`, `/help` | Команды чата со слэшем |
+| `/retry` | Повторить последний ответ LLM |
+| `/cache-stats`, `/clear-cache` | Статистика и очистка кэша LLM |
 
-Темы и клавиши настраиваются в `.workplace/config.yaml` (пример: [configs/config.example.yaml](configs/config.example.yaml), подробности: [doc/ui.md](doc/ui.md)):
-
-```yaml
-theme: dark            # dark | light | high-contrast
-keybindings:
-  save: ctrl+s
-  approve: ctrl+enter
-  task_tracker: ctrl+b
-```
-
-В нижней строке — статус-бар: ветка Git, модель LLM, тема и индикатор несохранённых изменений.
-
-> 💡 Chat-команды можно набирать на любой раскладке — ввод проверяется по рунам UTF-8, а не байтам.
+Настройки приложения (endpoint, модель, ключ) редактируются в окне «Настройки» и пишутся в файл `-config` (по умолчанию `.workplace/llm.json`). Прочие настройки — `.workplace/config.yaml` (пример: [configs/config.example.yaml](configs/config.example.yaml)): секции `language`, `cache`, `llm`, `agent`.
 
 ## Структура проекта
 
 ```
-cmd/workplace/main.go              — точка входа TUI
-cmd/llmdemo/main.go                — демо LLM-клиента (потоковый вывод)
-doc/requirements.md                — документ требований к проекту
-doc/shell-runner.md                — требования Shell Runner (SR-01…SR-14)
-doc/cicd.md                        — CI/CD генерация и полировка (CD-01…CD-12)
-doc/agent.md                       — AI-агент: архитектура, инструменты, безопасность
-doc/agent-tools.md                 — детали каждого инструмента агента
-doc/agent-security.md              — политика безопасности агента
-doc/agent-memory.md                — система памяти агента
-doc/agent-ui.md                    — интеграция агента с TUI и веб
-scripts/run.sh, scripts/test.sh    — скрипты локального запуска и тестов
-scripts/check_coverage.sh          — пороги покрытия по модулям (make test-cover-modules)
-Makefile, .github/workflows/test.yml — make test*, CI: gofmt + vet + race + покрытие
-doc/testing.md                     — тесты: моки, фикстуры, покрытие, CI
-doc/mcp.md                         — MCP: Jira, Confluence, MCP-шлюз
-internal/ui/                       — TUI: app / sidebar / chat / build / help / styles (темы) / keymap / config / statusbar
-internal/domain/                   — Artifact, Stage, статусы
-internal/app/stage_manager.go      — переходы и утверждение этапов (rollback + TOCTOU-проверка)
-internal/app/context_builder.go    — сборка промпта из артефактов + лимит токенов
-internal/app/code_generator.go     — генерация кода: LLM → файлы → git-коммит
-internal/app/task_service.go       — таск-трекер: дерево, ветки историй, синхронизация с PR
-internal/ui/task_tracker.go        — дерево задач в сайдбаре
-internal/app/ci_generator.go       — генерация GitHub Actions workflow + коммит
-internal/app/agent/                — ядро AI-агента (ReAct-цикл, инструменты, память, безопасность)
-internal/app/agent/tools/          — инструменты агента (файлы, git, shell, MCP, память)
-internal/ui/agent_*.go             — панель и раннер агента в TUI
-internal/web/agent_*.go            — REST + SSE сервис агента в вебе
-examples/agent/                    — примеры программного использования агента
-internal/infrastructure/llm/       — LLM-клиент (provider/client/config)
-internal/infrastructure/shell/     — Shell Runner (provider/runner): Run + Stream
-internal/infrastructure/storage/   — Artifact Store (store/markdown/file_store)
-internal/infrastructure/git/       — Git Manager (provider/manager)
-configs/llm-studio.example.json    — пример конфига для LM Studio
-configs/workplace.example.env      — пример переменных окружения
+cmd/workplace-desktop/main.go     — точка входа десктопного приложения:
+                                    фоновый HTTP-сервер + нативное окно (webview)
+cmd/workplace-web/main.go         — веб-режим в браузере (тот же сервер, без окна)
+cmd/llmdemo/main.go               — демо LLM-клиента (потоковый вывод)
+cmd/migrate-tasks/main.go         — миграция метаданных задач .md → SQLite
+doc/requirements.md               — документ требований к проекту
+doc/shell-runner.md               — требования Shell Runner (SR-01…SR-14)
+doc/cicd.md                       — CI/CD генерация и полировка (CD-01…CD-12)
+doc/agent.md                      — AI-агент: архитектура, инструменты, безопасность
+doc/agent-tools.md                — детали каждого инструмента агента
+doc/agent-security.md             — политика безопасности агента
+doc/agent-memory.md               — система памяти агента
+doc/agent-ui.md                   — интеграция агента с окном и веб-интерфейсом
+scripts/run-desktop.sh, .bat      — сборка и запуск десктопной версии (dev)
+scripts/run.sh                    — [deprecated] browser-режим (workplace-web)
+scripts/test.sh                   — скрипт локальных тестов
+scripts/check_coverage.sh         — пороги покрытия по модулям (make test-cover-modules)
+Makefile, .github/workflows/test.yml — make test*, build-desktop-*; CI: gofmt + vet + race + покрытие
+doc/testing.md                    — тесты: моки, фикстуры, покрытие, CI
+doc/mcp.md                        — MCP: Jira, Confluence, MCP-шлюз
+internal/web/                     — HTTP-сервер окна и веба: REST + SSE (chat/build/tasks/stages/agent/settings), статика
+internal/domain/                  — Artifact, Stage, статусы
+internal/app/stage_manager.go     — переходы и утверждение этапов (rollback + TOCTOU-проверка)
+internal/app/context_builder.go   — сборка промпта из артефактов + лимит токенов
+internal/app/code_generator.go    — генерация кода: LLM → файлы → git-коммит
+internal/app/task_service.go      — таск-трекер: дерево, ветки историй, синхронизация с PR
+internal/app/ci_generator.go      — генерация GitHub Actions workflow + коммит
+internal/app/agent/               — ядро AI-агента (ReAct-цикл, инструменты, память, безопасность)
+internal/app/agent/tools/         — инструменты агента (файлы, git, shell, MCP, память)
+internal/web/agent_*.go           — REST + SSE сервис агента
+examples/agent/                   — примеры программного использования агента
+internal/infrastructure/llm/      — LLM-клиент (provider/client/config)
+internal/infrastructure/shell/    — Shell Runner (provider/runner): Run + Stream
+internal/infrastructure/storage/  — Artifact Store (store/markdown/file_store)
+internal/infrastructure/git/      — Git Manager (provider/manager)
+configs/llm-studio.example.json   — пример конфига для LM Studio
+configs/workplace.example.env     — пример переменных окружения
 ```
 
 ## Быстрый старт
 
 ```bash
-chmod +x scripts/*.sh        # один раз (или запускать через bash)
+chmod +x scripts/*.sh             # один раз (или запускать через bash)
 
-# Запуск TUI
-WORKPLACE_LLM_API_KEY=sk-... ./scripts/run.sh                    # OpenAI
-./scripts/run.sh -config configs/llm-studio.example.json         # LM Studio / Ollama
+# Десктопное приложение (нативное окно)
+./scripts/run-desktop.sh                                        # OpenAI (ключ из WORKPLACE_LLM_API_KEY)
+./scripts/run-desktop.sh -config configs/llm-studio.example.json  # LM Studio / Ollama
+make build-desktop                # бинарник → bin/workplace-desktop
+
+# Кросс-сборка под ОС (CGO_ENABLED=1, см. комментарии в Makefile):
+make build-desktop-linux          # Linux:   libgtk-3-dev + libwebkit2gtk-4.0-dev
+make build-desktop-macos          # macOS:   Xcode Command Line Tools (на Mac)
+make build-desktop-windows CC_WINDOWS=x86_64-w64-mingw32-gcc   # Windows: WebView2 Runtime
 
 # Тесты
 ./scripts/test.sh
@@ -177,7 +177,7 @@ for line := range stdout {
 }
 ```
 
-**В TUI:** клавиша `b` запускает сборку (`WORKPLACE_BUILD_CMD`, иначе `go build ./...`), из чата — `build <cmd>` / `собрать <cmd>`. Вывод стримится в code_view панель (stderr — красным), `Esc` отменяет выполнение, `c` возвращает в чат. Подробности: [doc/shell-runner.md](doc/shell-runner.md).
+**В приложении:** сборка запускается командой `build <cmd>` / `собрать <cmd>` в чате (`WORKPLACE_BUILD_CMD`, иначе `go build ./...`). Вывод стримится в панель сборки (stderr — отдельным потоком), отмена — отменой контекста запроса. Подробности: [doc/shell-runner.md](doc/shell-runner.md).
 
 ## Context Builder и Code Generator
 
@@ -246,9 +246,7 @@ package main
 
 #### Языки программирования
 
-Поддерживаются Go, Python, JavaScript, TypeScript, Java и Rust. Язык, фреймворк и
-тестовый фреймворк задаются в `.workplace/config.yaml` (остальные ключи файла — `theme`,
-`keybindings` — не затрагиваются):
+Поддерживаются Go, Python, JavaScript, TypeScript, Java и Rust. Язык, фреймворк и тестовый фреймворк задаются в `.workplace/config.yaml` (остальные ключи файла — `cache`, `llm`, `agent` — не затрагиваются):
 
 ```yaml
 language: python        # go | python | javascript | typescript | java | rust (алиасы: js, ts, py)
@@ -257,19 +255,14 @@ test_framework: pytest
 validate: true          # false — не запускать линтеры после генерации
 ```
 
-Если `language` не указан, он определяется по файлам проекта: `go.mod` → Go,
-`package.json` → JavaScript (с `tsconfig.json` — TypeScript), `requirements.txt` → Python,
-`pom.xml` / `build.gradle` → Java, `Cargo.toml` → Rust; иначе Go.
+Если `language` не указан, он определяется по файлам проекта: `go.mod` → Go, `package.json` → JavaScript (с `tsconfig.json` — TypeScript), `requirements.txt` → Python, `pom.xml` / `build.gradle` → Java, `Cargo.toml` → Rust; иначе Go.
 
 ```go
 cfg, err := app.LoadProjectConfig(".workplace/config.yaml", ".") // err — предупреждение, cfg рабочий
 generator := app.NewCodeGenerator(llmClient, fileStore, gitManager, cfg)
 ```
 
-Промпт зависит от языка (`llm.CodePrompt`: практики, стиль, пример кода). После записи файлов
-запускаются форматтеры и линтеры: Go — `gofmt`, `go vet`; Python — `black`, `flake8`;
-JavaScript/TypeScript — `prettier`, `eslint`; Rust — `rustfmt`, `cargo clippy`. Недоступный
-инструмент пропускается, замечания не прерывают генерацию — итог в `generator.LastReport()`.
+Промпт зависит от языка (`llm.CodePrompt`: практики, стиль, пример кода). После записи файлов запускаются форматтеры и линтеры: Go — `gofmt`, `go vet`; Python — `black`, `flake8`; JavaScript/TypeScript — `prettier`, `eslint`; Rust — `rustfmt`, `cargo clippy`. Недоступный инструмент пропускается, замечания не прерывают генерацию — итог в `generator.LastReport()`.
 
 ## Stage Manager
 
@@ -287,7 +280,7 @@ manager.Statuses()                                      // статусы для
 ### Надёжность утверждения (state management)
 
 - **Откат артефактов (rollback).** `ArtifactStore` не поддерживает транзакции — утверждение этапа это последовательность независимых `UpdateStatus`. Если `UpdateStatus` падает на середине списка или git-коммит не удался, артефакты, уже переведённые в approved, возвращаются к своим прежним статусам (best-effort откат), а ошибки самого отката добавляются к основной ошибке через `errors.Join` — несогласованность состояния видна вызывающей стороне. Окно уязвимости минимизировано: все записи выполняются под блокировкой менеджера, а откат запускается при первой же ошибке, до дальнейших побочных эффектов (коммита и продвижения этапа). Статус этапа в памяти тоже откатывается — этап не остаётся «утверждённым» без коммита.
-- **TOCTOU-проверка валидации.** ИИ-валидация (`SetStageValidator`) выполняется до захвата мьютекса (запрос к LLM долгий), поэтому между валидацией и коммитом артефакты могли измениться (TUI, веб или внешний процесс напрямую через хранилище). На момент валидации запоминается fingerprint состояния артефактов (детерминированный хэш ID + статусов + содержимого); `Transition` перечитывает состояние этапа под блокировкой непосредственно перед утверждением и сверяет его. Fingerprint не совпал — утверждение блокируется с ошибкой «состояние этапа изменилось с момента валидации» до повторной валидации (`/validate`). Без валидатора проверка не выполняется (обратная совместимость).
+- **TOCTOU-проверка валидации.** ИИ-валидация (`SetStageValidator`) выполняется до захвата мьютекса (запрос к LLM долгий), поэтому между валидацией и коммитом артефакты могли измениться (окно приложения, браузер или внешний процесс напрямую через хранилище). На момент валидации запоминается fingerprint состояния артефактов (детерминированный хэш ID + статусов + содержимого); `Transition` перечитывает состояние этапа под блокировкой непосредственно перед утверждением и сверяет его. Fingerprint не совпал — утверждение блокируется с ошибкой «состояние этапа изменилось с момента валидации» до повторной валидации (`/validate`). Без валидатора проверка не выполняется (обратная совместимость).
 
 Тесты отката и TOCTOU-проверки: `internal/app/stage_manager_consistency_test.go`.
 
@@ -370,17 +363,19 @@ res, err := a.Run(ctx, "Создай файл hello.txt")
 - **Инструменты**: file_read/file_write, git_status/diff/log/commit, shell_exec, think, context_get, artifact_*, task_*, memory_*, mcp_call + встроенный attempt_completion — [doc/agent-tools.md](doc/agent-tools.md)
 - **Безопасность**: классификация риска (safe → critical), политика автоподтверждения, whitelist/blacklist команд, аудит-лог, лимиты токенов — [doc/agent-security.md](doc/agent-security.md)
 - **Память**: краткосрочная с суммаризацией, долгосрочная (file/vector), автоизвлечение знаний — [doc/agent-memory.md](doc/agent-memory.md)
-- **UI**: панель агента в TUI и SSE-стриминг в вебе — [doc/agent-ui.md](doc/agent-ui.md)
+- **UI**: панель агента в окне приложения; ходы, инструменты и подтверждение рискованных операций стримятся по SSE (`thought`, `tool_call`, `approval_required`) — [doc/agent-ui.md](doc/agent-ui.md)
 
 Примеры — [`examples/agent/`](examples/agent/) (basic, custom_tool, custom_policy). Конфигурация — секция `agent:` в `.workplace/config.yaml`. Сессии сохраняются в `.workplace/agent-sessions/`. Подробности — [doc/agent.md](doc/agent.md).
 
-## Веб-версия
+## Десктопное приложение и веб-режим
 
-`./scripts/run-web.sh` → `http://127.0.0.1:8080`: чат со стримингом по SSE, прогресс-бар, отмена, повтор и окно «Настройки». Подробности и API — в [doc/web.md](doc/web.md).
+**Десктоп** (`cmd/workplace-desktop`): `./scripts/run-desktop.sh` собирает бинарник и открывает нативное окно. HTTP-сервер слушает `127.0.0.1` на эфемерном порту (порт 0 — свободный выбирает ОС), поэтому несколько окон и параллельный веб-режим не конфликтуют. Закрытие окна или Ctrl+C — graceful shutdown сервера (5 секунд на активные SSE-стримы). Флаги: `-width`, `-height`, `-devtools`, `-dir`, `-config`, `-debug-addr`. Кросс-сборка: `make build-desktop-linux/macos/windows` (CGO; подробности и системные требования — в Makefile).
+
+**Веб-режим** (`cmd/workplace-web`): `./scripts/run-web.sh` → `http://127.0.0.1:8080` — тот же интерфейс в браузере: чат со стримингом по SSE, прогресс-бар, отмена, повтор и окно «Настройки». Подробности и API — в [doc/web.md](doc/web.md).
 
 ## Стриминг ответов
 
-Подробности — в [doc/streaming.md](doc/streaming.md): прогресс-бар (токены, ток/сек, оценка времени), статусы, отмена `Ctrl+C`, повтор `/retry`.
+Подробности — в [doc/streaming.md](doc/streaming.md): прогресс-бар (токены, ток/сек, оценка времени), статусы, отмена кнопкой «Стоп» или `Ctrl+C`, повтор `/retry`.
 
 ## Тесты
 
@@ -390,7 +385,6 @@ make test-race             # с детектором гонок
 make test-cover            # coverage.out + coverage.html
 make test-cover-modules    # пороги: core-модули 80%, file_store 90%, всего 80%
 make test-integration      # интеграционные (настоящие git/shell, LLM — httptest)
-make test-e2e              # E2E AI-агента в реальном TUI (тег e2e, POSIX)
 make bench-agent           # бенчмарки ReAct-цикла и инструментов агента
 make test-ci               # gofmt + vet + race + покрытие + пороги (как в CI)
 ```
