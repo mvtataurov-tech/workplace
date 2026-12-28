@@ -40,6 +40,8 @@ import (
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/storage"
 	"github.com/mvtataurov-tech/workplace/internal/observability"
+	"github.com/mvtataurov-tech/workplace/internal/updater"
+	"github.com/mvtataurov-tech/workplace/internal/version"
 	"github.com/mvtataurov-tech/workplace/internal/web"
 )
 
@@ -59,6 +61,20 @@ func main() {
 	debugAddr := flag.String("debug-addr", os.Getenv(observability.EnvDebugAddr),
 		"адрес debug-сервера: /debug/pprof/* и /metrics (пусто — выключен; env WORKPLACE_DEBUG_ADDR)")
 	flag.Parse()
+
+	// Автообновление: до чтения конфигурации проверяем, не сорвалось ли
+	// предыдущее обновление (маркер + .old), и откатываемся при необходимости.
+	upd := updater.New(updater.Options{CurrentVersion: version.Version})
+	if st, err := upd.CheckStartup(); err != nil {
+		fmt.Fprintf(os.Stderr, "предупреждение: проверка обновления: %v\n", err)
+	} else if st != nil && st.RolledBack {
+		fmt.Fprintf(os.Stderr, "обновление до %s не удалось: восстановлена версия %s, перезапуск\n",
+			st.NewVersion, st.OldVersion)
+		if err := upd.Restart(); err != nil {
+			fmt.Fprintf(os.Stderr, "ошибка перезапуска после отката: %v\n", err)
+			os.Exit(1)
+		}
+	}
 
 	// Конфигурация веб-сервера: файл + env override.
 	webCfg, err := web.LoadWebConfig(*webConfigPath)
@@ -177,6 +193,7 @@ func main() {
 		Shell:        shellRunner,
 		CI:           ciGen,
 		Agent:        agentSvc,
+		Updater:      upd,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ошибка настройки: %v\n", err)
@@ -185,6 +202,12 @@ func main() {
 				*configPath, llm.EnvMasterPassword)
 		}
 		os.Exit(1)
+	}
+
+	// Конфигурация прочитана, сервер создан — обновление подтверждено:
+	// маркер и резервный .old больше не нужны.
+	if err := upd.ConfirmStartup(); err != nil {
+		fmt.Fprintf(os.Stderr, "предупреждение: подтверждение обновления: %v\n", err)
 	}
 
 	httpSrv := &http.Server{

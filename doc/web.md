@@ -49,6 +49,8 @@
 | `GET` / `PUT /api/settings` | прочитать / сохранить и применить настройки (`422` при неверных значениях) |
 | `POST /api/settings/test` | проверить соединение |
 | `POST /api/models` | список моделей сервера для введённых настроек (`{ok, models}` или `{ok:false, error}`) |
+| `GET /api/v1/updater/check` | проверить последний релиз GitHub: `{update_available, current_version, release}` |
+| `POST /api/v1/updater/apply` | скачать, проверить подпись minisign и заменить бинарник: `{ok, updated, version, restart_required}`; после успеха нужен перезапуск (см. [updater.md](updater.md)) |
 | `GET /healthz` | проверка живости |
 
 SSE передаётся в ответ на POST (читается через `fetch`), поэтому отмена — это закрытие соединения клиентом.

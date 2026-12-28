@@ -5,6 +5,38 @@
 
 ## [Unreleased]
 
+### Добавлено — безопасное автообновление (`internal/updater`)
+
+- Пакет `internal/updater`: `CheckForUpdate(currentVersion)` — запрос
+  `api.github.com/repos/mvtataurov-tech/workplace/releases/latest`
+  и сравнение semver; `ApplyUpdate(release)` — загрузка ассета
+  `<бинарник>-<os>-<arch>[.exe]` и подписи `.minisig`, проверка
+  `github.com/jedisct1/go-minisign` встроенным публичным ключом
+  (`DefaultPublicKey`, задаётся при сборке через `-ldflags -X`;
+  пустой ключ запрещает обновление — fail-closed), атомарная замена
+  через `github.com/inconshreveable/go-update` с переименованием
+  текущего бинарника в `<бинарник>.old` (`OldSavePath`).
+- Откат при неудачном старте: маркер `<бинарник>.update-pending`
+  фиксирует попытку запуска новой версии; `ConfirmStartup` после
+  успешной инициализации удаляет маркер и `.old`. Если новая версия
+  падает до подтверждения (panic, ошибка конфигурации), следующий
+  запуск (`CheckStartup`) восстанавливает `.old`, пишет ошибку в лог
+  и перезапускает старую версию (`Restart`: exec на Unix, новый
+  процесс на Windows).
+- API: `GET /api/v1/updater/check`, `POST /api/v1/updater/apply`
+  (релиз перечитывается с GitHub, а не принимается от клиента);
+  событие `update_applied` в push-шине; `web.Options.Updater`,
+  nil — 501.
+- `internal/version`: версия бинарника (`-ldflags -X`), используется
+  автообновлением и User-Agent запросов к GitHub.
+- `cmd/workplace-web` и `cmd/workplace-desktop`: проверка отката до
+  чтения конфигурации, подтверждение обновления после успешной
+  инициализации сервера.
+- Тесты: юнит (мок GitHub API, фейковые подписи minisign, откат,
+  fail-closed), интеграционный сценарий с настоящими бинарниками —
+  успешное обновление, panic и ошибка конфигурации новой версии
+  с восстановлением `.old`. Документация: `doc/updater.md`.
+
 ### Изменено — десктопное приложение переведено на Wails v2
 
 - `cmd/workplace-desktop` переписан с `webview_go` на Wails v2

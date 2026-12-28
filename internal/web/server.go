@@ -24,6 +24,7 @@ import (
 	"github.com/mvtataurov-tech/workplace/internal/domain"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
+	"github.com/mvtataurov-tech/workplace/internal/updater"
 )
 
 //go:embed static
@@ -75,6 +76,10 @@ type Options struct {
 	// Agent — сервис сессий агента: REST /api/agent/* и SSE-стрим событий.
 	// nil — маршруты агента не регистрируются.
 	Agent *AgentService
+
+	// Updater — автообновление бинарника: /api/v1/updater/check|apply.
+	// nil — эндпоинты отвечают 501.
+	Updater *updater.Updater
 }
 
 // Server — HTTP-обработчик веб-интерфейса.
@@ -99,7 +104,8 @@ type Server struct {
 	taskCache *treeCache // кэш дерева задач (инвалидация при изменениях)
 	build     *BuildService
 	ci        *app.CICDGenerator
-	agents    *AgentService // сервис сессий AI-агента (nil — выключен)
+	agents    *AgentService    // сервис сессий AI-агента (nil — выключен)
+	updater   *updater.Updater // автообновление бинарника (nil — выключено)
 	hub       *Hub
 	webCfg    WebConfig
 	limiter   *rateLimiter
@@ -197,6 +203,10 @@ func New(opts Options) (*Server, error) {
 
 	// CI/CD.
 	s.route("POST", "/api/ci/generate", s.handleCIGenerate)
+
+	// Автообновление бинарника.
+	s.updater = opts.Updater
+	s.registerUpdaterRoutes()
 
 	// AI-агент (AGENT-UI-03): REST + SSE, если сервис задан.
 	if opts.Agent != nil {
