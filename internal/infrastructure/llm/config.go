@@ -130,12 +130,19 @@ func LoadConfig(path string) (Config, error) {
 			return cfg, fmt.Errorf("llm: некорректный JSON в %q: %w", path, err)
 		}
 
+		// Ключ API в файле хранится зашифрованным; открытые значения
+		// (старые файлы) читаются как есть.
+		apiKey, err := decryptAPIKey(fileCfg.APIKey)
+		if err != nil {
+			return cfg, err
+		}
+
 		// Непустые поля файла перекрывают значения по умолчанию.
 		if fileCfg.Endpoint != "" {
 			cfg.Endpoint = fileCfg.Endpoint
 		}
-		if fileCfg.APIKey != "" {
-			cfg.APIKey = fileCfg.APIKey
+		if apiKey != "" {
+			cfg.APIKey = apiKey
 		}
 		if fileCfg.Model != "" {
 			cfg.Model = fileCfg.Model
@@ -234,8 +241,9 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// SaveConfig записывает настройки в JSON-файл (атомарно, права 0600:
-// внутри может быть ключ API). Каталог создаётся при необходимости.
+// SaveConfig записывает настройки в JSON-файл (атомарно, права 0600).
+// Ключ API шифруется мастер-паролем (см. EnvMasterPassword) и хранится
+// в поле apiKey как конверт «enc:v1:…». Каталог создаётся при необходимости.
 func SaveConfig(path string, cfg Config) error {
 	if path == "" {
 		return fmt.Errorf("llm: не указан путь к файлу конфигурации")
@@ -246,6 +254,11 @@ func SaveConfig(path string, cfg Config) error {
 	if cfg.TimeoutSeconds == 0 && cfg.Timeout > 0 {
 		cfg.TimeoutSeconds = int(cfg.Timeout / time.Second)
 	}
+	encKey, err := encryptAPIKey(cfg.APIKey)
+	if err != nil {
+		return err
+	}
+	cfg.APIKey = encKey
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
@@ -284,9 +297,10 @@ func LoadConfigOptional(path string) (Config, error) {
 }
 
 // ReadFileConfig читает только JSON-файл — без окружения и значений по
-// умолчанию. Отсутствующий файл даёт пустой конфиг. Нужен редактору
-// настроек: сохранять в файл можно лишь то, что в нём действительно было,
-// иначе значения из окружения (например, ключ API) попали бы на диск.
+// умолчанию. Отсутствующий файл даёт пустой конфиг. Ключ API возвращается
+// расшифрованным. Нужен редактору настроек: сохранять в файл можно лишь
+// то, что в нём действительно было, иначе значения из окружения (например,
+// ключ API) попали бы на диск.
 func ReadFileConfig(path string) (Config, error) {
 	var cfg Config
 	data, err := os.ReadFile(path)
@@ -298,6 +312,10 @@ func ReadFileConfig(path string) (Config, error) {
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return cfg, fmt.Errorf("llm: некорректный JSON в %q: %w", path, err)
+	}
+	cfg.APIKey, err = decryptAPIKey(cfg.APIKey)
+	if err != nil {
+		return cfg, err
 	}
 	return cfg, nil
 }

@@ -90,6 +90,7 @@ func newEnv(t *testing.T, f *fakeLLM) *env {
 	for _, k := range []string{llm.EnvEndpoint, llm.EnvAPIKey, llm.EnvModel, llm.EnvMaxTokens, llm.EnvStreamUsage} {
 		t.Setenv(k, "")
 	}
+	t.Setenv(llm.EnvMasterPassword, "test-master") // ключ API сохраняется зашифрованным
 	path := filepath.Join(t.TempDir(), "sub", "llm.json")
 	s, err := New(Options{ConfigPath: path, NewProvider: func(llm.Config) llm.LLMProvider { return f }})
 	require.NoError(t, err)
@@ -374,6 +375,21 @@ func TestSettingsEnvOverridesNotPersisted(t *testing.T) {
 	assert.NotContains(t, string(raw), "typed-key", "поля под окружением не редактируются")
 	assert.NotContains(t, string(raw), "env-model")
 	assert.Contains(t, string(raw), "localhost:1234")
+}
+
+// TestSettingsDecryptionFailed — файл настроек зашифрован другим
+// мастер-паролем: сохранение отвечает 422 с кодом decryption_failed,
+// чтобы UI мог запросить пароль заново.
+func TestSettingsDecryptionFailed(t *testing.T) {
+	e := newEnv(t, &fakeLLM{})
+	t.Setenv(llm.EnvMasterPassword, "other-password")
+	require.NoError(t, llm.SaveConfig(e.path, llm.Config{Endpoint: "http://localhost:1234/v1", APIKey: "sk-secret", Model: "m"}))
+	t.Setenv(llm.EnvMasterPassword, "test-master")
+
+	r, body := e.do(t, "PUT", "/api/settings", `{"endpoint":"http://localhost:1234/v1","model":"m","timeoutSeconds":30}`)
+	assert.Equal(t, http.StatusUnprocessableEntity, r.StatusCode)
+	assert.Contains(t, body, `"code":"decryption_failed"`)
+	assert.Contains(t, body, llm.EnvMasterPassword)
 }
 
 func TestSettingsConnectionTest(t *testing.T) {

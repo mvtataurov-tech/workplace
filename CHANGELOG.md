@@ -5,6 +5,30 @@
 
 ## [Unreleased]
 
+### Добавлено — шифрование ключа API в `.workplace/llm.json`
+
+- Новый пакет `internal/infrastructure/crypto`: `DeriveKey` (Argon2id:
+  time=1, memory=64 MiB, threads=4, keyLen=32), `Encrypt`/`Decrypt`
+  (AES-256-GCM, случайный nonce 12 байт хранится вместе с шифротекстом),
+  строковые конверты `EncryptString`/`DecryptString` (`enc:v1:` +
+  base64(salt || nonce || шифротекст)) и sentinel-ошибка
+  `ErrDecryptionFailed`.
+- `llm.SaveConfig` шифрует поле `apiKey` перед записью; `llm.LoadConfig`
+  и `llm.ReadFileConfig` расшифровывают его при чтении. Файлы с открытым
+  ключом читаются без изменений (обратная совместимость) и шифруются при
+  следующем сохранении.
+- Мастер-пароль — переменная окружения `WORKPLACE_MASTER_PASSWORD`.
+  Без неё используется идентификатор машины (`/etc/machine-id`,
+  `/var/lib/dbus/machine-id`) с предупреждением в логе; если недоступен
+  и он — понятная ошибка вместо шифрования пустым паролем.
+- `PUT /api/settings` при неверном мастер-пароле отвечает `422` с кодом
+  `decryption_failed` и подсказкой; `workplace-web` при старте с
+  нерасшифровываемым файлом печатает подсказку про `WORKPLACE_MASTER_PASSWORD`.
+- Юнит-тесты: `crypto/crypto_test.go` (round trip, неверный ключ/пароль,
+  повреждение данных), `llm/secret_test.go` (шифрование на диске,
+  совместимость с открытым ключом, fallback на идентификатор машины),
+  сценарий `decryption_failed` в `web/web_test.go`.
+
 ### Добавлено — AI-агент: финальная полировка (AGENT-TEST-01…08)
 
 #### Тесты

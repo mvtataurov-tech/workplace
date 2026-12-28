@@ -207,6 +207,7 @@ func TestConfigValidate(t *testing.T) {
 }
 
 func TestSaveAndReadFileConfig(t *testing.T) {
+	t.Setenv(EnvMasterPassword, "test-master") // ключ API сохраняется зашифрованным
 	path := filepath.Join(t.TempDir(), "nested", "llm.json")
 
 	missing, err := ReadFileConfig(path)

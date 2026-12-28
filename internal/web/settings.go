@@ -1,10 +1,12 @@
 package web
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/crypto"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 )
 
@@ -98,6 +100,20 @@ func apply(base llm.Config, in settingsDTO, skip map[string]bool) llm.Config {
 	return base
 }
 
+// writeConfigReadError отвечает на ошибку чтения файла настроек.
+// Неверный мастер-пароль выделяется кодом decryption_failed, чтобы UI
+// мог запросить пароль заново (задаётся переменной WORKPLACE_MASTER_PASSWORD).
+func writeConfigReadError(w http.ResponseWriter, err error) {
+	if errors.Is(err, crypto.ErrDecryptionFailed) {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+			"error": err.Error() + ". Задайте верный мастер-пароль переменной окружения " + llm.EnvMasterPassword,
+			"code":  "decryption_failed",
+		})
+		return
+	}
+	writeError(w, http.StatusInternalServerError, err.Error())
+}
+
 func envSkip() map[string]bool {
 	m := map[string]bool{}
 	for _, f := range llm.EnvOverrides() {
@@ -128,7 +144,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 
 	fileCfg, err := llm.ReadFileConfig(s.opts.ConfigPath)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeConfigReadError(w, err)
 		return
 	}
 	skip := envSkip()
@@ -147,7 +163,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 
 	cfg, err := llm.LoadConfig(s.opts.ConfigPath)
 	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		writeConfigReadError(w, err)
 		return
 	}
 	s.cfg = cfg

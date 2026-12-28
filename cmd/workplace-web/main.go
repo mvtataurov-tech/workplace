@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/mvtataurov-tech/workplace/internal/app"
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/crypto"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/git"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
@@ -131,6 +132,10 @@ func main() {
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ошибка настройки: %v\n", err)
+		if errors.Is(err, crypto.ErrDecryptionFailed) {
+			fmt.Fprintf(os.Stderr, "Ключ API в %s зашифрован другим мастер-паролем. Задайте верный пароль переменной окружения %s.\n",
+				*configPath, llm.EnvMasterPassword)
+		}
 		os.Exit(1)
 	}
 
