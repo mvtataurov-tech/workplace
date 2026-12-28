@@ -1,8 +1,9 @@
 // Package web — веб-интерфейс workplace: HTTP-сервер с чатом (стриминг
 // ответов LLM по SSE), редактором настроек, REST API этапов и таск-трекера,
-// стримингом сборки, push-событиями, CI-генерацией, WebSocket-обновлениями
-// задач и AI-агентом (REST + SSE-стрим событий). Интерфейс — статические
-// файлы, встроенные в бинарник; зависимостей от TUI-пакета нет.
+// REST API проектов, стримингом сборки, push-событиями, CI-генерацией,
+// WebSocket-обновлениями задач и AI-агентом (REST + SSE-стрим событий).
+// Интерфейс — статические файлы, встроенные в бинарник; зависимостей от
+// TUI-пакета нет.
 package web
 
 import (
@@ -22,6 +23,7 @@ import (
 	"github.com/mvtataurov-tech/workplace/internal/app"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/storage"
 )
 
 //go:embed static
@@ -58,6 +60,8 @@ type Options struct {
 	Stages *app.StageManager
 	// Tasks — сервис таск-трекера; nil — эндпоинты задач отвечают 501.
 	Tasks *app.TaskService
+	// Projects — хранилище проектов; nil — эндпоинты /api/projects* отвечают 501.
+	Projects storage.ProjectStore
 	// Shell — раннер команд сборки (стриминг); nil — сборка отключена.
 	Shell shell.ErrorShellRunner
 	// CI — генератор GitHub Actions workflow; nil — /api/ci/generate → 501.
@@ -90,6 +94,7 @@ type Server struct {
 	sessions  *app.SessionManager
 	stages    *app.StageManager
 	tasks     *app.TaskService
+	projects  storage.ProjectStore // хранилище проектов (nil — выключено)
 	taskCache *treeCache // кэш дерева задач (инвалидация при изменениях)
 	build     *BuildService
 	ci        *app.CICDGenerator
@@ -133,6 +138,7 @@ func New(opts Options) (*Server, error) {
 		opts:     opts, mux: http.NewServeMux(), cfg: cfg, provider: opts.NewProvider(cfg),
 		history:  loadHistory(opts.HistoryPath),
 		sessions: sessions, stages: opts.Stages, tasks: opts.Tasks, ci: opts.CI,
+		projects:  opts.Projects,
 		taskCache: newTreeCache(),
 		webCfg:    webCfg,
 		limiter:   newRateLimiter(webCfg.RateLimit, time.Minute),
@@ -176,6 +182,12 @@ func New(opts Options) (*Server, error) {
 	s.route("POST", "/api/tasks/story", s.handleTasksStory)
 	s.route("POST", "/api/tasks/feature", s.handleTasksFeature)
 	s.mux.HandleFunc("/api/tasks/", s.handleTasksPrefix)
+
+	// Проекты: точные пути + префикс /api/projects/ (PUT/DELETE /{id},
+	// POST /{id}/select; точные пути имеют приоритет в ServeMux).
+	s.route("GET", "/api/projects", s.ListProjects)
+	s.route("POST", "/api/projects", s.CreateProject)
+	s.mux.HandleFunc("/api/projects/", s.handleProjectsPrefix)
 
 	// WebSocket real-time обновлений задач (snapshot + батчи событий).
 	s.mux.HandleFunc("/ws/tasks", s.handleTasksWS)

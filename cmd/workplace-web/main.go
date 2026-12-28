@@ -1,6 +1,6 @@
 // Точка входа веб-версии workplace: чат со стримингом ответов (SSE),
-// REST API этапов и таск-трекера, стриминг сборки, push-события,
-// CI-генерация и редактор настроек в браузере.
+// REST API этапов и таск-трекера, REST API проектов, стриминг сборки,
+// push-события, CI-генерация и редактор настроек в браузере.
 //
 // Запуск:
 //
@@ -97,6 +97,7 @@ func main() {
 	storeDir := filepath.Join(*projectDir, storage.DefaultDir)
 	artifactStore := storage.NewFileStore(storeDir)
 	taskStore := storage.NewTaskStore(storeDir)
+	projectStore := storage.NewJSONProjectStore(storeDir)
 	gitMgr := git.NewGitManager(*projectDir)
 
 	// Прикладной слой.
@@ -126,6 +127,7 @@ func main() {
 		Sessions:    sessionMgr,
 		Stages:      stageMgr,
 		Tasks:       taskSvc,
+		Projects:    projectStore,
 		Shell:       shellRunner,
 		CI:          ciGen,
 	})
