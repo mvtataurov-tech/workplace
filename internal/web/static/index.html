@@ -12,6 +12,7 @@
     <div id="view-seg" class="seg" role="group" aria-label="Разделы">
       <button type="button" data-view="chat" aria-pressed="true">Чат</button>
       <button type="button" data-view="tasks" aria-pressed="false" data-production-only>Задачи</button>
+      <button type="button" data-view="agent" aria-pressed="false">Агент</button>
     </div>
     <span id="model" class="chip" title="Модель LLM"></span>
     <button id="projects-btn" class="ghost" type="button" title="Управление проектами">Проекты</button>
@@ -81,6 +82,23 @@
   </main>
 
   <!-- Детали задачи -->
+  <!-- AI-агент: запуск задачи, стрим событий, ревью изменений в git -->
+  <main class="agent-view" id="view-agent" hidden>
+    <div class="agent-toolbar">
+      <h2>AI-агент</h2>
+      <span class="hint">Изменения выполняются в отдельной ветке; после завершения — ревью.</span>
+    </div>
+    <form id="agent-form" class="composer agent-composer">
+      <textarea id="agent-task" rows="2" placeholder="Задача для агента…"></textarea>
+    </form>
+    <div id="agent-controls" class="agent-controls"></div>
+    <div id="agent-progress"></div>
+    <div id="agent-review"></div>
+    <div id="agent-chat" class="agent-chat-wrap"></div>
+    <h3 class="agent-history-title">История сессий</h3>
+    <div id="agent-history"></div>
+  </main>
+
   <dialog id="tt-details" class="settings tt-dialog">
       <h2 id="tt-d-title"></h2>
       <p class="hint" id="tt-d-meta"></p>
@@ -222,5 +240,6 @@
   <script src="/app.js"></script>
   <script src="/tasks.js"></script>
   <script src="/projects.js"></script>
+  <script src="/agent.js"></script>
 </body>
 </html>

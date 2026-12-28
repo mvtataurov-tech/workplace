@@ -4,11 +4,14 @@
 //	GET  /api/agent/session/{id}           — состояние сессии
 //	POST /api/agent/session/{id}/cancel    — отмена выполнения
 //	POST /api/agent/session/{id}/approve   — подтверждение операции {approved}
+//	POST /api/agent/session/{id}/accept    — принять изменения (merge + stash pop)
+//	POST /api/agent/session/{id}/discard   — отменить изменения (ветка + stash pop)
 //	GET  /api/agent/session/{id}/stream    — SSE-поток событий агента
 //	GET  /api/agent/sessions               — история сессий
 package web
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -50,6 +53,10 @@ func (s *Server) handleAgentRun(w http.ResponseWriter, r *http.Request) {
 
 	sess, err := s.agents.Run(AgentRunRequest{Task: task, Config: req.Config})
 	if err != nil {
+		if errors.Is(err, errWorkspaceBusy) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -120,6 +127,30 @@ func (s *Server) handleAgentSessionPrefix(w http.ResponseWriter, r *http.Request
 		}
 		if !s.agents.Approve(id, req.Approved) {
 			writeError(w, http.StatusConflict, "подтверждение не ожидается")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+
+	case "accept":
+		// POST .../accept — принять изменения агента (merge + pop stash).
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "метод не поддерживается")
+			return
+		}
+		if err := s.agents.AcceptWorkspace(id); err != nil {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+
+	case "discard":
+		// POST .../discard — отменить изменения агента (удалить ветку + pop stash).
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "метод не поддерживается")
+			return
+		}
+		if err := s.agents.DiscardWorkspace(id); err != nil {
+			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})

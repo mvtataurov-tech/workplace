@@ -242,3 +242,73 @@ details.think summary { cursor: pointer; user-select: none; }
 .project-mode-badge.stalker { background: rgba(224, 168, 32, .22); border-color: rgba(224, 168, 32, .5); }
 .mode-field { margin-top: 10px; font-size: 13px; }
 .mode-field label.inline { display: inline-flex; margin-right: 14px; margin-top: 4px; }
+
+/* ---- AI-агент (раздел «Агент») -------------------------------------------- */
+.agent-view {
+  flex: 1; min-height: 0; display: flex; flex-direction: column;
+  width: 100%; max-width: 860px; margin: 0 auto; padding: 12px 16px 16px; gap: 10px;
+}
+.agent-toolbar { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.agent-toolbar h2 { font-size: 16px; margin: 0; }
+.agent-composer { display: flex; gap: 8px; }
+.agent-composer textarea { flex: 1; }
+.agent-controls { display: flex; gap: 8px; flex-wrap: wrap; }
+.agent-btn { font-size: 13px; padding: 5px 12px; }
+.agent-btn--start { border-color: var(--accent); color: var(--accent); }
+.agent-btn--stop { border-color: var(--err); color: var(--err); }
+.agent-btn--approve { border-color: var(--ok); color: var(--ok); }
+.agent-btn--reject { border-color: var(--err); color: var(--err); }
+.agent-progress { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+.agent-progress__bar { height: 6px; border-radius: 3px; background: var(--bar-bg); overflow: hidden; }
+.agent-progress__fill { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+.agent-chat-wrap { flex: 1; min-height: 120px; overflow-y: auto; }
+.agent-chat { display: flex; flex-direction: column; gap: 8px; }
+.agent-chat__thought { color: var(--muted); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-chat__done { color: var(--ok); white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-chat__error { color: var(--err); white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-chat__cancelled { color: var(--muted); }
+.agent-chat__approval { color: var(--muted); }
+.agent-tool { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 13px; }
+.agent-tool--error { border-color: var(--err); }
+.agent-tool__head { font-weight: 600; }
+.agent-tool__args, .agent-tool__output {
+  font: 12px ui-monospace, Menlo, Consolas, monospace; margin: 4px 0 0;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow-y: auto;
+}
+.agent-review {
+  border: 1px solid var(--accent); border-radius: 10px; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 8px; background: var(--panel);
+}
+.agent-review__title { font-weight: 600; }
+.agent-review__info { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.agent-review__status { font-size: 13px; color: var(--err); }
+.agent-review__status:empty { display: none; }
+.agent-history-title { font-size: 14px; margin: 4px 0 0; }
+.agent-history { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; max-height: 220px; }
+.agent-history__empty { color: var(--muted); font-size: 13px; }
+.agent-history__row {
+  display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap;
+  border: 1px solid var(--border); border-radius: 8px; padding: 5px 10px;
+  font-size: 13px; cursor: pointer;
+}
+.agent-history__row:hover { border-color: var(--accent); }
+.agent-history__id { font: 12px ui-monospace, Menlo, Consolas, monospace; color: var(--muted); }
+.agent-history__status { font-size: 11px; border: 1px solid var(--border); border-radius: 999px; padding: 0 8px; }
+.agent-history__status--completed { color: var(--ok); border-color: var(--ok); }
+.agent-history__status--failed, .agent-history__status--cancelled { color: var(--err); border-color: var(--err); }
+.agent-history__task { flex: 1; overflow-wrap: anywhere; }
+.agent-history__meta { color: var(--muted); font-size: 12px; }
+.agent-approval-overlay {
+  position: fixed; inset: 0; background: rgba(0, 0, 0, .4);
+  display: flex; align-items: center; justify-content: center; z-index: 50;
+}
+.agent-approval {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+  padding: 16px; max-width: 480px; width: calc(100% - 32px);
+  display: flex; flex-direction: column; gap: 10px;
+}
+.agent-approval__title { font-weight: 600; }
+.agent-approval__args {
+  font: 12px ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap;
+  overflow-wrap: anywhere; max-height: 200px; overflow-y: auto; margin: 0;
+}

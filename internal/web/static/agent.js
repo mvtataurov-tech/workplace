@@ -117,6 +117,16 @@
           case "cancelled":
             node = el("div", "agent-chat__cancelled", "⏹ Отменено пользователем");
             break;
+          case "workspace_accepted":
+            node = el("div", "agent-chat__done",
+              "✓ Изменения агента приняты (влиты в " + (ev.data.branch || "?") + ")");
+            break;
+          case "workspace_discarded":
+            node = el("div", "agent-chat__cancelled", "✗ Изменения агента отменены");
+            break;
+          case "workspace_error":
+            node = el("div", "agent-chat__error", "⚠ " + (ev.data.message || "ошибка workspace"));
+            break;
           default:
             return; // progress и прочие — только для прогресс-бара
         }
@@ -150,6 +160,56 @@
         approveBtn.hidden = !pending;
         rejectBtn.hidden = !pending;
       },
+    };
+  }
+
+  // --- AgentReview -------------------------------------------------------------------
+  // Панель ревью изменений агента после успешного завершения:
+  // «Принять изменения» (merge в исходную ветку + pop stash) и
+  // «Отменить изменения» (удаление агентской ветки + pop stash).
+  function AgentReview(container) {
+    const root = el("div", "agent-review");
+    root.hidden = true;
+    const title = el("div", "agent-review__title", "🔍 Изменения агента ожидают ревью");
+    const info = el("div", "agent-review__info");
+    const acceptBtn = el("button", "agent-btn agent-btn--approve", "✓ Принять изменения");
+    const discardBtn = el("button", "agent-btn agent-btn--reject", "✗ Отменить изменения");
+    const status = el("div", "agent-review__status");
+    root.append(title, info, acceptBtn, discardBtn, status);
+    container.appendChild(root);
+
+    let sessionId = null;
+
+    async function decide(action) {
+      if (!sessionId) return;
+      acceptBtn.disabled = true;
+      discardBtn.disabled = true;
+      status.textContent = action === "accept" ? "Слияние…" : "Отмена…";
+      try {
+        await apiJSON("/session/" + sessionId + "/" + action, { method: "POST", body: "{}" });
+        root.hidden = true;
+        status.textContent = "";
+      } catch (e) {
+        status.textContent = "Ошибка: " + e.message;
+        acceptBtn.disabled = false;
+        discardBtn.disabled = false;
+      }
+    }
+    acceptBtn.addEventListener("click", () => decide("accept"));
+    discardBtn.addEventListener("click", () => decide("discard"));
+
+    return {
+      show(id, ws) {
+        sessionId = id;
+        info.textContent = "Ветка " + ((ws && ws.branch) || "?") + " → " +
+          ((ws && ws.original_branch) || "?") +
+          (ws && ws.stash_saved ? " · ваши незакоммиченные изменения сохранены в stash" : "");
+        status.textContent = "";
+        acceptBtn.disabled = false;
+        discardBtn.disabled = false;
+        root.hidden = false;
+      },
+      hide() { root.hidden = true; sessionId = null; },
     };
   }
 
@@ -245,7 +305,8 @@
   function connectStream(sessionId, handlers) {
     const es = new EventSource(API + "/session/" + sessionId + "/stream");
     const types = ["thought", "tool_call", "tool_result", "approval_required",
-      "completed", "error", "cancelled", "progress"];
+      "completed", "error", "cancelled", "progress",
+      "workspace_accepted", "workspace_discarded", "workspace_error"];
     for (const type of types) {
       es.addEventListener(type, (e) => {
         let data = {};
@@ -265,6 +326,7 @@
 
     const chat = AgentChat(opts.chatEl);
     const progress = AgentProgress(opts.progressEl);
+    const review = AgentReview(opts.reviewEl || opts.chatEl);
     let controls, history, approval;
     let es = null;
     let sessionId = null;
@@ -284,7 +346,14 @@
         const task = (opts.taskInput && opts.taskInput.value) || "";
         if (!task.trim()) return;
         chat.clear();
-        const res = await apiJSON("/run", { method: "POST", body: JSON.stringify({ task: task }) });
+        review.hide();
+        let res;
+        try {
+          res = await apiJSON("/run", { method: "POST", body: JSON.stringify({ task: task }) });
+        } catch (e) {
+          chat.handleEvent({ type: "error", data: { message: e.message } });
+          return;
+        }
         sessionId = res.session_id;
         controls.setRunning(true);
         if (es) es.close();
@@ -293,6 +362,13 @@
             chat.handleEvent(ev);
             if (ev.type === "progress") progress.update(ev.data);
             if (ev.type === "approval_required") { approval.show(ev.data); controls.setApproval(true); }
+            if (ev.type === "completed") {
+              if (ev.data.requires_review) review.show(sessionId, ev.data.workspace);
+            }
+            if (ev.type === "workspace_accepted" || ev.type === "workspace_discarded") {
+              review.hide();
+              history.refresh();
+            }
             if (ev.type === "completed" || ev.type === "error" || ev.type === "cancelled") {
               controls.setRunning(false);
               controls.setApproval(false);
@@ -318,12 +394,15 @@
           chat.clear();
           sessionId = s.id;
           for (const ev of snap.events || []) chat.handleEvent(ev);
+          // Ревью восстанавливается после перезагрузки страницы.
+          if (snap.requires_review) review.show(s.id, snap.workspace);
+          else review.hide();
         });
       },
     });
 
     history.refresh();
-    return { chat, progress, controls, history, approval };
+    return { chat, progress, controls, history, approval, review };
   }
 
   window.AgentUI = {
@@ -332,6 +411,7 @@
     AgentProgress,
     AgentHistory,
     AgentApproval,
+    AgentReview,
     AgentToolOutput,
     connectStream,
     mount,

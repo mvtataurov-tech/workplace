@@ -92,6 +92,8 @@
 | `GET /api/agent/session/{id}` | `{status, iteration, tokens_used, approval?, result?, events[], …}` |
 | `POST /api/agent/session/{id}/cancel` | отмена выполнения (409 — не выполняется) |
 | `POST /api/agent/session/{id}/approve` | req `{"approved": bool}` (409 — подтверждение не ожидается) |
+| `POST /api/agent/session/{id}/accept` | принять изменения агента: merge wip-ветки в исходную + pop stash (409 — нет ревью или конфликт слияния) |
+| `POST /api/agent/session/{id}/discard` | отменить изменения агента: удалить wip-ветку + pop stash (409 — нет ревью) |
 | `GET /api/agent/sessions` | список сессий (в памяти + из хранилища), новые сверху |
 
 Снапшот сессии содержит поле `approval` (ожидающее подтверждение:
@@ -113,22 +115,57 @@
 | `tool_result` | `{"name": …, "output": "…", "is_error": false, "duration_ms": 123}` |
 | `approval_required` | `{"request_id": "…", "tool": "…", "args": {…}, "risk": "high", "reason": "…"}` |
 | `progress` | `{"iteration": …, "tokens_used": …, "max_tokens": …, "max_iterations": …}` |
-| `completed` | `{"summary": "…", "files_changed": […], "tokens_used": 12345, "iterations": …}` |
+| `completed` | `{"summary": "…", "files_changed": […], "tokens_used": 12345, "iterations": …, "requires_review"?: bool, "workspace"?: {…}}` |
 | `error` | `{"message": "…", "code": "agent_error"}` |
 | `cancelled` | `{}` |
+| `workspace_accepted` | `{"branch": "…", "warnings": […]}` — изменения приняты (merge + stash pop) |
+| `workspace_discarded` | `{"branch": "…", "warnings": […]}` — изменения отменены |
+| `workspace_error` | `{"message": "…"}` — сбой отката/фиксации workspace (best-effort, детали в логе) |
 
 ---
+
+## 3a. Изоляция рабочего пространства (git)
+
+Если сервису передан `GitManager` (`AgentService.SetGitManager`, в
+`cmd/workplace-web` — менеджер корня проекта), каждая сессия выполняется
+в изолированном workspace:
+
+1. **До запуска**: незакоммиченные изменения пользователя (включая
+   untracked, кроме служебного `.workplace`) сохраняются в stash
+   `workplace-agent-autostash`; создаётся ветка `agent/wip-<timestamp>`.
+   Не git-репозиторий / нет коммитов / сбой stash — изоляция отключается
+   с предупреждением в лог, агент работает как прежде.
+2. **Успех**: изменения агента коммитятся в wip-ветку, рабочее дерево
+   возвращается на исходную ветку; сессия получает `requires_review`
+   (снапшот и событие `completed`). Ветка и stash сохраняются до решения:
+   - `accept` — merge wip-ветки в исходную + удаление ветки + pop stash;
+     при конфликте слияние отменяется (`merge --abort`), состояние
+     сохраняется для повторного решения (409);
+   - `discard` — удаление wip-ветки (force) + pop stash.
+3. **Отмена/ошибка**: автоматический откат — discard изменений агента
+   (`reset --hard` + `clean -fd`, кроме `.workplace`), возврат на исходную
+   ветку, удаление wip-ветки, pop stash. Шаги независимы (best-effort):
+   сбой одного не пропускает остальные, ошибки — в лог и событие
+   `workspace_error`.
+
+Одновременно изолирована только одна сессия: параллельный запуск — 409
+(`workspace занят другой сессией`). Stash ищется по OID, а не по позиции —
+чужой stash, добавленный поверх, не затрагивается.
 
 ## 4. Фронтенд (AGENT-UI-05)
 
 `internal/web/static/agent.js` — vanilla-JS компоненты (в проекте нет React,
 сборки нет): `AgentChat`, `AgentControls`, `AgentProgress`, `AgentHistory`,
-`AgentApproval`, `AgentToolOutput`, плюс `connectStream(sessionId, handlers)`
-и `AgentUI.mount({chatEl, controlsEl, progressEl, historyEl, taskInput})`.
+`AgentApproval`, `AgentReview`, `AgentToolOutput`, плюс
+`connectStream(sessionId, handlers)` и
+`AgentUI.mount({chatEl, controlsEl, progressEl, historyEl, reviewEl, taskInput})`.
 
-Подключение в `index.html`: `<script src="/agent.js"></script>` (CSP уже
-разрешает `'self'`). Браузерные уведомления — Notification API при
-`completed`/`error`/`cancelled`.
+Раздел «Агент» подключён в `index.html` (`<script src="/agent.js">`,
+контейнер `#view-agent`); ленивый mount при переключении раздела —
+`showView` в `tasks.js`. `AgentReview` показывает кнопки «Принять изменения»
+/ «Отменить изменения» после `completed` с `requires_review` и
+восстанавливается из снапшота при открытии сессии из истории.
+Браузерные уведомления — Notification API при `completed`/`error`/`cancelled`.
 
 ---
 

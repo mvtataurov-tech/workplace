@@ -805,9 +805,10 @@ func wrapError(op string, err error) error {
 		return fmt.Errorf("%s: %w (%v)", op, ErrTimeout, err)
 	}
 
-	// Явная отмена контекста.
+	// Явная отмена контекста. %w сохраняет цепочку: агент распознаёт
+	// отмену через errors.Is(err, context.Canceled) → UserCancelledError.
 	if errors.Is(err, context.Canceled) {
-		return fmt.Errorf("%s: запрос отменён (%v)", op, err)
+		return fmt.Errorf("%s: запрос отменён: %w", op, err)
 	}
 
 	// Ошибка самого API (неверный ключ, лимиты и т.п.).

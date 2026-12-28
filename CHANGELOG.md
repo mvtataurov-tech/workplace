@@ -5,6 +5,38 @@
 
 ## [Unreleased]
 
+### Добавлено — изоляция рабочего пространства агента (git)
+
+- Каждая сессия агента выполняется в отдельной ветке `agent/wip-<timestamp>`:
+  до запуска незакоммиченные изменения пользователя (включая untracked,
+  кроме служебного `.workplace`) сохраняются в stash
+  `workplace-agent-autostash`. `GitManager`: `StashPush`/`StashPop` (поиск
+  по OID — чужой stash поверх не затрагивается), `DeleteBranch`, `Merge`,
+  `MergeAbort`, `CommitAll`, `DiscardAll`, `IsRepo`, `HasCommits`.
+- Успех: изменения коммитятся в wip-ветку, дерево возвращается на исходную
+  ветку, сессия получает `requires_review`. API:
+  `POST /api/agent/session/{id}/accept` (merge в исходную ветку + pop stash;
+  при конфликте — `merge --abort` и 409 с сохранением состояния) и
+  `POST /api/agent/session/{id}/discard` (удаление ветки + pop stash).
+  События: `workspace_accepted`, `workspace_discarded`, `workspace_error`.
+- Отмена/ошибка: автоматический откат — discard изменений агента, возврат
+  на исходную ветку, удаление wip-ветки, восстановление stash; шаги
+  независимы (best-effort), ошибки — в лог и событие `workspace_error`.
+  Параллельный запуск при занятом workspace — 409. Не git-репозиторий —
+  изоляция отключается, агент работает как прежде.
+- UI: раздел «Агент» подключён в `index.html` (ленивый mount `AgentUI`
+  при переключении раздела), панель ревью `AgentReview` с кнопками
+  «Принять изменения» / «Отменить изменения», восстановление ревью из
+  снапшота при открытии сессии из истории.
+- Исправлено: `llm.wrapError` терял цепочку ошибок при отмене контекста
+  (`%v` → `%w`) — агент классифицировал отмену как сбой (`failed` вместо
+  `cancelled`).
+- Тесты: юнит GitManager (stash/merge/discard, исключение `.workplace`),
+  юнит web-сервиса (ревью, откат, конфликт, занятый workspace),
+  интеграционный `TestAgentWorkspaceIsolation` (запуск → создание файла →
+  отмена: файл исчез, исходная ветка и stash восстановлены) и
+  `TestAgentWorkspaceReview` (accept/discard).
+
 ### Добавлено — безопасное автообновление (`internal/updater`)
 
 - Пакет `internal/updater`: `CheckForUpdate(currentVersion)` — запрос

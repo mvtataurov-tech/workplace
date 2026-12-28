@@ -15,6 +15,7 @@
     viewSeg: $('view-seg'),
     chatView: document.querySelector('main.chat'),
     tasksView: $('view-tasks'),
+    agentView: $('view-agent'),
     title: $('tt-title'), tree: $('tt-tree'), notice: $('tt-notice'),
     search: $('tt-search'), filter: $('tt-filter'), addFeature: $('tt-add-feature'),
     sync: $('tt-sync'), syncInfo: $('tt-sync-info'), conn: $('tt-conn'),
@@ -426,17 +427,37 @@
     showView(b.dataset.view);
   });
 
+  let agentInited = false;
+
+  // Ленивый mount виджета агента (компоненты — /agent.js, AgentUI).
+  function mountAgent() {
+    $('agent-form').addEventListener('submit', (e) => e.preventDefault());
+    if (!window.AgentUI) return;
+    window.AgentUI.mount({
+      chatEl: $('agent-chat'),
+      controlsEl: $('agent-controls'),
+      progressEl: $('agent-progress'),
+      historyEl: $('agent-history'),
+      reviewEl: $('agent-review'),
+      taskInput: $('agent-task'),
+    });
+  }
+
   function showView(v) {
     for (const btn of els.viewSeg.querySelectorAll('button')) {
       btn.setAttribute('aria-pressed', String(btn.dataset.view === v));
     }
-    const tasks = v === 'tasks';
-    els.chatView.hidden = tasks;
-    els.tasksView.hidden = !tasks;
-    if (tasks && !tt.inited) {
+    els.chatView.hidden = v !== 'chat';
+    els.tasksView.hidden = v !== 'tasks';
+    els.agentView.hidden = v !== 'agent';
+    if (v === 'tasks' && !tt.inited) {
       tt.inited = true;
       refreshTree();
       connectWS();
+    }
+    if (v === 'agent' && !agentInited) {
+      agentInited = true;
+      mountAgent();
     }
   }
 })();

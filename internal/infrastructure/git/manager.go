@@ -105,6 +105,135 @@ func (g *GitManager) Checkout(branch string) error {
 	return err
 }
 
+// ErrStashNotFound — stash с указанным OID не найден в списке
+// (уже применён или удалён).
+var ErrStashNotFound = errors.New("git: stash не найден (уже применён или удалён)")
+
+// IsRepo сообщает, что директория — рабочее дерево git.
+func (g *GitManager) IsRepo() bool {
+	out, err := g.run("rev-parse", "--is-inside-work-tree")
+	return err == nil && strings.TrimSpace(out) == "true"
+}
+
+// HasCommits сообщает, что в репозитории есть хотя бы один коммит
+// (HEAD разрешается). Без коммитов изоляция ветками невозможна.
+func (g *GitManager) HasCommits() bool {
+	_, err := g.run("rev-parse", "--verify", "HEAD")
+	return err == nil
+}
+
+// workplaceDir — служебный каталог workplace (сессии, логи, кэш).
+// Не участвует в изоляции: это локальные артефакты, а не код пользователя;
+// stash/pop на них спотыкался бы о пересозданные во время работы файлы.
+const workplaceDir = ".workplace"
+
+// excludeWorkplace — pathspec-исключение служебного каталога.
+var excludeWorkplace = []string{".", ":(exclude)" + workplaceDir}
+
+// StashPush сохраняет незакоммиченные изменения, включая untracked-файлы
+// (-u), в stash с сообщением. Возвращает OID созданного stash; пустая
+// строка — рабочее дерево было чистым, ничего не сохранено (pop не нужен).
+// Служебный каталог .workplace не stash'ится.
+func (g *GitManager) StashPush(message string) (string, error) {
+	if strings.TrimSpace(message) == "" {
+		return "", fmt.Errorf("git: пустое сообщение stash")
+	}
+	// Проверка чистоты по porcelain не зависит от локали git
+	// («No local changes to save» различается по языкам).
+	out, err := g.run(append([]string{"status", "--porcelain", "--"}, excludeWorkplace...)...)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(out) == "" {
+		return "", nil
+	}
+	args := append([]string{"stash", "push", "-u", "-m", message, "--"}, excludeWorkplace...)
+	if _, err := g.run(args...); err != nil {
+		return "", err
+	}
+	return g.run("rev-parse", "--verify", "stash@{0}")
+}
+
+// StashPop применяет и удаляет stash с указанным OID. Поиск по OID, а не
+// по позиции: поверх за время работы мог быть добавлен чужой stash.
+// Пустой ref — no-op; отсутствующий stash — ErrStashNotFound.
+func (g *GitManager) StashPop(ref string) error {
+	if strings.TrimSpace(ref) == "" {
+		return nil
+	}
+	out, err := g.run("stash", "list", "--format=%H")
+	if err != nil {
+		return err
+	}
+	idx := -1
+	for i, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) == ref {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return fmt.Errorf("%w: %s", ErrStashNotFound, ref)
+	}
+	_, err = g.run("stash", "pop", fmt.Sprintf("stash@{%d}", idx))
+	return err
+}
+
+// DeleteBranch удаляет ветку; force — удалить и неслитую (-D).
+func (g *GitManager) DeleteBranch(name string, force bool) error {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("git: пустое имя ветки")
+	}
+	flag := "-d"
+	if force {
+		flag = "-D"
+	}
+	_, err := g.run("branch", flag, name)
+	return err
+}
+
+// Merge вливает ветку в текущую (git merge --no-edit).
+// Конфликт возвращается ошибкой (classifyError), состояние MERGING
+// сохраняется — вызывающий решает, отменить ли слияние через MergeAbort.
+func (g *GitManager) Merge(branch string) error {
+	if strings.TrimSpace(branch) == "" {
+		return fmt.Errorf("git: пустое имя ветки")
+	}
+	_, err := g.run("merge", "--no-edit", branch)
+	return err
+}
+
+// MergeAbort отменяет незавершённое слияние (git merge --abort).
+func (g *GitManager) MergeAbort() error {
+	_, err := g.run("merge", "--abort")
+	return err
+}
+
+// CommitAll индексирует все изменения (git add -A) и коммитит их.
+// Чистое дерево — ErrNothingToCommit. Служебный каталог .workplace
+// не коммитится.
+func (g *GitManager) CommitAll(message string) error {
+	if err := g.ensureCommittable(); err != nil {
+		return err
+	}
+	args := append([]string{"add", "-A", "--"}, excludeWorkplace...)
+	if _, err := g.run(args...); err != nil {
+		return err
+	}
+	return g.Commit(message, nil)
+}
+
+// DiscardAll сбрасывает изменения рабочего дерева: reset --hard и clean -fd
+// (untracked-файлы, кроме игнорируемых и .workplace). Применять только когда
+// изменения пользователя предварительно сохранены в stash.
+func (g *GitManager) DiscardAll() error {
+	if _, err := g.run("reset", "--hard"); err != nil {
+		return err
+	}
+	_, err := g.run("clean", "-fd", "-e", workplaceDir)
+	return err
+}
+
 // Commit добавляет файлы в индекс и создаёт коммит.
 func (g *GitManager) Commit(message string, files []string) error {
 	if strings.TrimSpace(message) == "" {

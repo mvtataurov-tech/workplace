@@ -169,6 +169,9 @@ func main() {
 	agentSvc.SetWorkDir(*projectDir)
 	agentSvc.SetProjectModeProvider(projectMgr.ActiveMode)
 	agentSvc.SetLogger(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	// Изоляция workspace: stash изменений пользователя + ветка agent/wip-*
+	// на время сессии, ревью изменений после завершения.
+	agentSvc.SetGitManager(gitMgr)
 
 	// Сессии: persistence в .workplace/sessions/, TTL из конфигурации.
 	sessionsDir := webCfg.SessionsDir

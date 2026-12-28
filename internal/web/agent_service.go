@@ -20,6 +20,7 @@ import (
 
 	"github.com/mvtataurov-tech/workplace/internal/app/agent"
 	"github.com/mvtataurov-tech/workplace/internal/domain"
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/git"
 )
 
 // Типы SSE-событий агента (AGENT-UI-04).
@@ -78,6 +79,7 @@ type webAgentSession struct {
 	nextSub    uint64
 	cancel     context.CancelFunc
 	approval   *pendingApproval
+	workspace  *agentWorkspace // изоляция git (nil — выключена)
 }
 
 func newWebAgentSession(id, task string) *webAgentSession {
@@ -173,9 +175,23 @@ func (s *webAgentSession) snapshot() map[string]any {
 			"duration_ms":   s.result.Duration.Milliseconds(),
 		}
 	}
+	if s.workspace != nil {
+		out["requires_review"] = s.workspace.requiresReview
+		out["workspace"] = workspaceDTO(s.workspace)
+	}
 	// События — для восстановления UI после перезагрузки страницы.
 	out["events"] = append([]AgentStreamEvent(nil), s.events...)
 	return out
+}
+
+// workspaceDTO — состояние изоляции для снапшота и событий.
+func workspaceDTO(ws *agentWorkspace) map[string]any {
+	return map[string]any{
+		"original_branch": ws.originalBranch,
+		"branch":          ws.branch,
+		"stash_saved":     ws.stashRef != "",
+		"review_status":   ws.reviewStatus,
+	}
 }
 
 // finish фиксирует итог сессии: статус, терминальное событие, сохранение
@@ -206,6 +222,7 @@ func (s *webAgentSession) finish(res *agent.AgentResult, err error, store *agent
 	s.approval = nil
 	s.cancel = nil
 	iteration, tokens := s.iteration, s.tokensUsed
+	ws := s.workspace
 	s.mu.Unlock()
 
 	// Терминальное SSE-событие.
@@ -224,12 +241,17 @@ func (s *webAgentSession) finish(res *agent.AgentResult, err error, store *agent
 			summary = res.FinalAnswer
 			files = res.FilesChanged
 		}
-		s.emit(AgentStreamEvent{Type: AgentEventCompleted, Data: map[string]any{
+		data := map[string]any{
 			"summary":       summary,
 			"files_changed": files,
 			"tokens_used":   tokens,
 			"iterations":    iteration,
-		}})
+		}
+		if ws != nil {
+			data["requires_review"] = ws.requiresReview
+			data["workspace"] = workspaceDTO(ws)
+		}
+		s.emit(AgentStreamEvent{Type: AgentEventCompleted, Data: data})
 	}
 
 	// История (AGENT-UI-06) и webhook.
@@ -282,6 +304,12 @@ type AgentService struct {
 	// требуют подтверждения пользователя.
 	projectMode func() domain.ProjectMode
 	log         *slog.Logger
+
+	// git — изоляция рабочего пространства (nil — выключена): stash
+	// изменений пользователя + ветка agent/wip-* на время сессии.
+	git      *git.GitManager
+	wsMu     sync.Mutex // сериализует операции с workspace
+	activeWS string     // сессия, владеющая workspace ("" — свободен)
 
 	streamKeepalive time.Duration // период ping'ов SSE-потока
 }
@@ -483,12 +511,21 @@ func (s *AgentService) Run(req AgentRunRequest) (*webAgentSession, error) {
 
 	a := agent.NewAgent(cfg, deps)
 
+	// Изоляция workspace до старта: stash изменений пользователя + ветка
+	// agent/wip-*. Ошибка — workspace занят другой сессией (409 в API).
+	if err := s.beginWorkspace(sess); err != nil {
+		return nil, err
+	}
+
 	s.mu.Lock()
 	s.sessions[id] = sess
 	s.mu.Unlock()
 
 	go func() {
 		res, err := a.Run(ctx, task)
+		// Пост-условия git до фиксации статуса: к моменту completed/cancelled
+		// рабочее пространство уже приведено в итоговое состояние.
+		s.finalizeWorkspace(sess, err)
 		sess.finish(res, err, s.store, s.notifier)
 	}()
 	return sess, nil
@@ -541,13 +578,14 @@ func (s *AgentService) Approve(id string, approved bool) bool {
 
 // AgentSessionSummary — краткая запись сессии для списка истории.
 type AgentSessionSummary struct {
-	ID          string     `json:"id"`
-	Task        string     `json:"task"`
-	Status      string     `json:"status"`
-	Iterations  int        `json:"iterations"`
-	TokensUsed  int        `json:"tokens_used"`
-	StartedAt   time.Time  `json:"started_at"`
-	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	ID             string     `json:"id"`
+	Task           string     `json:"task"`
+	Status         string     `json:"status"`
+	Iterations     int        `json:"iterations"`
+	TokensUsed     int        `json:"tokens_used"`
+	StartedAt      time.Time  `json:"started_at"`
+	CompletedAt    *time.Time `json:"completed_at,omitempty"`
+	RequiresReview bool       `json:"requires_review,omitempty"`
 }
 
 // List возвращает историю сессий: активные и завершённые за время жизни
@@ -564,7 +602,7 @@ func (s *AgentService) List() []AgentSessionSummary {
 	seen := make(map[string]bool, len(mem))
 	for _, sess := range mem {
 		sess.mu.Lock()
-		out = append(out, AgentSessionSummary{
+		summary := AgentSessionSummary{
 			ID:          sess.id,
 			Task:        sess.task,
 			Status:      sess.status,
@@ -572,7 +610,11 @@ func (s *AgentService) List() []AgentSessionSummary {
 			TokensUsed:  sess.tokensUsed,
 			StartedAt:   sess.startedAt,
 			CompletedAt: sess.finishedAt,
-		})
+		}
+		if sess.workspace != nil {
+			summary.RequiresReview = sess.workspace.requiresReview
+		}
+		out = append(out, summary)
 		seen[sess.id] = true
 		sess.mu.Unlock()
 	}
