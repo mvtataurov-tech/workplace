@@ -1,6 +1,7 @@
 // Точка входа веб-версии workplace: чат со стримингом ответов (SSE),
-// REST API этапов и таск-трекера, REST API проектов, стриминг сборки,
-// push-события, CI-генерация и редактор настроек в браузере.
+// REST API этапов и таск-трекера, REST API проектов (режимы Production /
+// Stalker), стриминг сборки, push-события, CI-генерация и редактор
+// настроек в браузере.
 //
 // Запуск:
 //
@@ -21,6 +22,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -30,6 +32,8 @@ import (
 	"time"
 
 	"github.com/mvtataurov-tech/workplace/internal/app"
+	"github.com/mvtataurov-tech/workplace/internal/app/agent"
+	"github.com/mvtataurov-tech/workplace/internal/app/agent/tools"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/crypto"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/git"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
@@ -98,7 +102,6 @@ func main() {
 	storeDir := filepath.Join(*projectDir, storage.DefaultDir)
 	artifactStore := storage.NewFileStore(storeDir)
 	taskStore := storage.NewTaskStore(storeDir)
-	projectStore := storage.NewJSONProjectStore(storeDir)
 	gitMgr := git.NewGitManager(*projectDir)
 
 	// Прикладной слой.
@@ -108,6 +111,48 @@ func main() {
 	ciGen := app.NewCICDGenerator(gitMgr)
 	ciGen.SetOutputDir(*projectDir)
 	shellRunner := shell.NewShellRunner()
+
+	// Управление проектами: CRUD в .workplace/projects.json; select
+	// переключает рабочие директории ContextBuilder и CodeGenerator
+	// на репозиторий активного проекта.
+	projectMgr := app.NewProjectManager(storage.NewProjectStore(storeDir))
+	projectMgr.SetLogger(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	builder := app.NewContextBuilder(artifactStore)
+	llmClient, _ := project.NewClient(llm.Config{}) // ошибка config.yaml не мешает созданию клиента
+	codeGen := app.NewCodeGenerator(llmClient, artifactStore, gitMgr)
+	projectMgr.SetContextBuilder(builder)
+	projectMgr.SetCodeGenerator(codeGen)
+	if err := projectMgr.RestoreActive(); err != nil {
+		fmt.Fprintf(os.Stderr, "предупреждение: проекты: %v\n", err)
+	}
+
+	// AI-агент: набор инструментов с режимом активного проекта («Сталкер» —
+	// упрощённое одобрение и контекст без обязательных артефактов).
+	// Конфигурация — секция agent в .workplace/config.yaml (необязательна).
+	agentCfg, err := agent.LoadAgentConfig(filepath.Join(*projectDir, llm.DefaultProjectConfigPath))
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "предупреждение: конфигурация агента: %v\n", err)
+		}
+		agentCfg = &agent.AgentConfig{} // нет конфига — значения по умолчанию
+	}
+	registry := agent.NewToolRegistry()
+	if err := tools.RegisterAll(registry, tools.NewAdvancedTools(tools.AdvancedDeps{
+		RootDir:        *projectDir,
+		Shell:          shellRunner,
+		GitCLI:         shellRunner,
+		Git:            gitMgr,
+		Artifacts:      artifactStore,
+		ContextBuilder: builder,
+		Tasks:          taskSvc,
+		ProjectMode:    projectMgr.ActiveMode,
+	})...); err != nil {
+		fmt.Fprintf(os.Stderr, "предупреждение: инструменты агента: %v\n", err)
+	}
+	agentSvc := web.NewAgentService(llmClient, registry, *agentCfg)
+	agentSvc.SetWorkDir(*projectDir)
+	agentSvc.SetProjectModeProvider(projectMgr.ActiveMode)
+	agentSvc.SetLogger(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 
 	// Сессии: persistence в .workplace/sessions/, TTL из конфигурации.
 	sessionsDir := webCfg.SessionsDir
@@ -128,9 +173,10 @@ func main() {
 		Sessions:     sessionMgr,
 		Stages:       stageMgr,
 		Tasks:        taskSvc,
-		Projects:     projectStore,
+		Projects:     projectMgr,
 		Shell:        shellRunner,
 		CI:           ciGen,
+		Agent:        agentSvc,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ошибка настройки: %v\n", err)

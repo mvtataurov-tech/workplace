@@ -292,7 +292,13 @@ func (b *ContextBuilder) gatherInputs(order []ContextPriority, story *domain.Art
 // rankFiles возвращает файлы с расширениями sourceExts (по умолчанию *.go) из sourceDir в порядке релевантности:
 // сначала упомянутые в истории, затем остальные по пути.
 func (b *ContextBuilder) rankFiles(storyText string) []rankedFile {
-	if b.sourceDir == "" {
+	return b.rankFilesIn(b.sourceDir, storyText)
+}
+
+// rankFilesIn — rankFiles для произвольной директории (режим «Сталкер»
+// передаёт текущий каталог чата, а не sourceDir проекта).
+func (b *ContextBuilder) rankFilesIn(dir, storyText string) []rankedFile {
+	if dir == "" {
 		return nil
 	}
 	exts := b.sourceExts
@@ -301,7 +307,7 @@ func (b *ContextBuilder) rankFiles(storyText string) []rankedFile {
 	}
 	var matches []string
 	for _, ext := range exts {
-		found, err := filepath.Glob(filepath.Join(b.sourceDir, "*"+ext))
+		found, err := filepath.Glob(filepath.Join(dir, "*"+ext))
 		if err == nil {
 			matches = append(matches, found...)
 		}

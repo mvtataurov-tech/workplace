@@ -228,6 +228,21 @@ type SecurityPolicy struct {
 
 	// AuditLog — путь аудит-лога относительно корня проекта.
 	AuditLog string `yaml:"audit_log"`
+
+	// autoApproveSet — порог автоподтверждения задан явно через
+	// WithAutoApproveRisk (нулевой уровень RiskSafe не заменяется
+	// значением по умолчанию при нормализации).
+	autoApproveSet bool
+}
+
+// WithAutoApproveRisk возвращает копию политики с явно заданным порогом
+// автоподтверждения. В отличие от прямого присваивания AutoApproveRisk,
+// уровень RiskSafe сохраняется при нормализации (withDefaults), а не
+// заменяется на RiskModerate. Используется режимом проекта «Сталкер».
+func (p SecurityPolicy) WithAutoApproveRisk(r OperationRisk) SecurityPolicy {
+	p.AutoApproveRisk = r
+	p.autoApproveSet = true
+	return p
 }
 
 // DefaultSecurityPolicy возвращает политику со значениями по умолчанию:
@@ -246,7 +261,7 @@ func DefaultSecurityPolicy() SecurityPolicy {
 // withDefaults возвращает копию политики с заполненными значениями по умолчанию.
 func (p SecurityPolicy) withDefaults() SecurityPolicy {
 	out := p
-	if out.AutoApproveRisk <= RiskSafe {
+	if !out.autoApproveSet && out.AutoApproveRisk <= RiskSafe {
 		out.AutoApproveRisk = RiskModerate
 	}
 	if out.MaxFileSize <= 0 {

@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -92,4 +94,34 @@ type stageOnlyBuilder struct{}
 
 func (b *stageOnlyBuilder) BuildForStage(stage domain.Stage) ([]llm.Message, error) {
 	return nil, nil
+}
+
+// TestContextGet_StalkerMode — в режиме «Сталкер» context_get не требует
+// stage/story-артефактов: без аргументов собирается лёгкий контекст.
+func TestContextGet_StalkerMode(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o644))
+
+	tool := NewContextGetTool(app.NewContextBuilder(nil))
+	require.NotNil(t, tool.Stalker, "лёгкая сборка подхватывается type assertion'ом")
+	tool.RootDir = dir
+	tool.Mode = func() domain.ProjectMode { return domain.ModeStalker }
+
+	res, err := tool.Execute(context.Background(), map[string]any{})
+	require.NoError(t, err)
+	require.False(t, res.IsError)
+	require.Contains(t, res.Output, "Сталкер")
+	require.Contains(t, res.Output, "package main")
+
+	// Production (nil-провайдер) без аргументов — прежняя ошибка.
+	tool.Mode = nil
+	_, err = tool.Execute(context.Background(), map[string]any{})
+	require.Error(t, err)
+
+	// Сталкер без настроенной лёгкой сборки — предметная ошибка.
+	tool.Mode = func() domain.ProjectMode { return domain.ModeStalker }
+	tool.Stalker = nil
+	res, err = tool.Execute(context.Background(), map[string]any{})
+	require.NoError(t, err)
+	require.True(t, res.IsError)
 }

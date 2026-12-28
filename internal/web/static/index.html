@@ -11,9 +11,11 @@
     <h1>Workplace</h1>
     <div id="view-seg" class="seg" role="group" aria-label="Разделы">
       <button type="button" data-view="chat" aria-pressed="true">Чат</button>
-      <button type="button" data-view="tasks" aria-pressed="false">Задачи</button>
+      <button type="button" data-view="tasks" aria-pressed="false" data-production-only>Задачи</button>
     </div>
     <span id="model" class="chip" title="Модель LLM"></span>
+    <button id="projects-btn" class="ghost" type="button" title="Управление проектами">Проекты</button>
+    <span id="project-chip" class="chip" title="Активный проект"></span>
     <span class="spacer"></span>
     <button id="clear-btn" class="ghost" type="button">Очистить</button>
     <div id="theme-seg" class="seg" role="group" aria-label="Тема оформления">
@@ -122,11 +124,103 @@
     </form>
   </dialog>
 
+  <!-- Настройки LLM -->
+  <dialog id="settings" class="settings">
+    <form id="settings-form" method="dialog">
+      <h2>Настройки</h2>
+      <p id="settings-path" class="hint"></p>
+
+      <fieldset>
+        <legend>Подключение к LLM</legend>
+        <label>Endpoint
+          <input name="endpoint" type="url" placeholder="https://api.openai.com/v1" autocomplete="off">
+          <small>OpenAI, LM Studio (http://localhost:1234/v1), Ollama (http://localhost:11434/v1)</small>
+        </label>
+        <label>Модель
+          <span class="row">
+            <input name="model" type="text" autocomplete="off" list="models-list">
+            <button id="models-btn" type="button" title="Запросить список моделей у сервера (GET /v1/models)">Список моделей</button>
+          </span>
+          <datalist id="models-list"></datalist>
+          <small>Для LM Studio и Ollama нажмите «Список моделей» — выберите загруженную модель.</small>
+        </label>
+        <label>Ключ API
+          <input name="apiKey" type="password" autocomplete="new-password" placeholder="">
+          <small id="key-hint"></small>
+        </label>
+        <label class="inline"><input name="clearApiKey" type="checkbox"> Удалить сохранённый ключ</label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Генерация</legend>
+        <div class="grid">
+          <label>Лимит токенов ответа
+            <input name="maxTokens" type="number" min="0" step="1">
+            <small>0 — без лимита; он же «100 %» полосы прогресса</small>
+          </label>
+          <label>Таймаут, сек
+            <input name="timeoutSeconds" type="number" min="0" max="3600" step="1">
+          </label>
+          <label>Температура
+            <input name="temperature" type="number" min="0" max="2" step="0.1" placeholder="по умолчанию">
+          </label>
+        </div>
+        <label>Системная инструкция
+          <textarea name="systemPrompt" rows="3"></textarea>
+        </label>
+        <label class="inline"><input name="streamUsage" type="checkbox"> Точный подсчёт токенов от сервера (include_usage)</label>
+      </fieldset>
+
+      <p id="env-note" class="hint" hidden></p>
+      <div id="settings-msg" class="notice" hidden></div>
+
+      <div class="buttons end">
+        <button id="test-btn" type="button">Проверить соединение</button>
+        <button id="settings-cancel" type="button">Закрыть</button>
+        <button id="settings-save" type="submit" class="primary">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Контекстное меню узла дерева -->
   <ul id="tt-menu" class="tt-menu" hidden></ul>
+
+  <!-- Проекты: список и управление -->
+  <dialog id="projects" class="settings tt-dialog">
+    <h2>Проекты</h2>
+    <p class="hint">Активный проект задаёт рабочий каталог приложения (исходники и генерация кода).</p>
+    <div id="projects-list" class="projects-list" aria-live="polite"></div>
+    <div id="projects-msg" class="notice" hidden></div>
+    <div class="buttons end">
+      <button type="button" id="projects-add" class="primary">＋ Новый проект</button>
+      <button type="button" id="projects-close">Закрыть</button>
+    </div>
+  </dialog>
+
+  <!-- Создание / редактирование проекта -->
+  <dialog id="project-form-dlg" class="settings tt-dialog">
+    <form id="project-form">
+      <h2 id="project-form-title">Новый проект</h2>
+      <label>Название<input name="name" type="text" required autocomplete="off"></label>
+      <label>Путь к репозиторию<input name="repository_path" type="text" required autocomplete="off" placeholder="/path/to/repo"></label>
+      <label>Описание<textarea name="description" rows="2"></textarea></label>
+      <div class="mode-field">
+        <span>Режим работы</span>
+        <label class="inline"><input type="radio" name="mode" value="production" checked> Производственный процесс</label>
+        <label class="inline"><input type="radio" name="mode" value="stalker"> Сталкер</label>
+        <small>«Сталкер» — лёгкий чат без обязательных задач и этапов; агент подтверждает только запись файлов и shell-команды.</small>
+      </div>
+      <div id="project-form-msg" class="notice" hidden></div>
+      <div class="buttons end">
+        <button type="button" id="project-form-cancel">Отмена</button>
+        <button type="submit" class="primary" id="project-form-save">Создать</button>
+      </div>
+    </form>
+  </dialog>
 
   <script src="/markdown.js"></script>
   <script src="/app.js"></script>
   <script src="/tasks.js"></script>
+  <script src="/projects.js"></script>
 </body>
 </html>

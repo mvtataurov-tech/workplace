@@ -128,3 +128,21 @@ func TestFileStore_ListByStage_OtherStagesSkipped(t *testing.T) {
 	require.Len(t, reqs, 2)
 	assert.Equal(t, "req_big", reqs[0].ID) // сортировка по ID сохранена
 }
+
+// TestFileStore_HeadFrontMatterErrors — ошибки открытия и чтения головы:
+// отсутствующий файл и каталог вместо файла дают fallback (ok == false).
+func TestFileStore_HeadFrontMatterErrors(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s := NewFileStore(dir)
+
+	// Файл не существует — ошибка открытия.
+	fields, ok := s.headFrontMatter(filepath.Join(dir, "missing.md"))
+	assert.Nil(t, fields)
+	assert.False(t, ok)
+
+	// Каталог вместо файла — ошибка чтения.
+	fields, ok = s.headFrontMatter(dir)
+	assert.Nil(t, fields)
+	assert.False(t, ok)
+}

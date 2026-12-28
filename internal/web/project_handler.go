@@ -1,8 +1,14 @@
-// REST API проектов: CRUD над сущностью domain.Project поверх ProjectStore
-// (файл .workplace/projects.json) и выбор активного проекта. Смена контекста
-// дополнительно транслируется подписчикам SSE (/api/events) событием
-// project_selected, чтобы фронтенд знал о смене без ручного обновления;
-// состояние всегда можно перечитать через GET /api/projects.
+// REST API управления проектами:
+//
+//	GET    /api/projects             — список проектов
+//	POST   /api/projects             — создание проекта
+//	PUT    /api/projects/{id}        — обновление проекта
+//	DELETE /api/projects/{id}        — удаление проекта
+//	POST   /api/projects/{id}/select — переключение активного проекта
+//	POST   /api/projects/{id}/init   — создание папки + git init + select
+//
+// Бизнес-логика — в app.ProjectManager; контроллер сериализует запросы
+// и маппит ошибки хранилища на HTTP-статусы.
 package web
 
 import (
@@ -10,183 +16,196 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/mvtataurov-tech/workplace/internal/app"
 	"github.com/mvtataurov-tech/workplace/internal/domain"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/storage"
 )
 
-// projectRequest — тело запросов создания и обновления проекта.
-type projectRequest struct {
-	ID             string `json:"id"`
-	Name           string `json:"name"`
-	RepositoryPath string `json:"repository_path"`
-	Description    string `json:"description"`
-	IsActive       bool   `json:"is_active"`
+// registerProjectRoutes регистрирует маршруты проектов (вызывается из New).
+// Как и у таск-трекера, при nil-сервисе обработчики отвечают 501.
+func (s *Server) registerProjectRoutes() {
+	s.route("GET", "/api/projects", s.handleProjectsList)
+	s.route("POST", "/api/projects", s.handleProjectsCreate)
+	// Префикс /api/projects/<id>[/<action>] — go 1.21 без шаблонов маршрутов.
+	s.mux.HandleFunc("/api/projects/", s.handleProjectsPrefix)
 }
 
-// ListProjects — GET /api/projects: все проекты, отсортированные по ID.
-func (s *Server) ListProjects(w http.ResponseWriter, _ *http.Request) {
+// projectErrorStatus маппит ошибки менеджера/хранилища на HTTP-статус.
+func projectErrorStatus(err error) int {
+	if errors.Is(err, storage.ErrNotFound) {
+		return http.StatusNotFound
+	}
+	return http.StatusBadRequest
+}
+
+// handleProjectsList — GET /api/projects: список проектов.
+func (s *Server) handleProjectsList(w http.ResponseWriter, _ *http.Request) {
 	if s.projects == nil {
-		writeError(w, http.StatusNotImplemented, "хранилище проектов не настроено")
+		writeError(w, http.StatusNotImplemented, "проекты не настроены")
 		return
 	}
-	projects, err := s.projects.GetAll()
+	list, err := s.projects.List()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if projects == nil {
-		projects = []*domain.Project{}
+	if list == nil {
+		list = []*domain.Project{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
+	writeJSON(w, http.StatusOK, list)
 }
 
-// CreateProject — POST /api/projects: создание проекта. Дубликат ID → 409,
-// ошибка валидации → 400.
-func (s *Server) CreateProject(w http.ResponseWriter, r *http.Request) {
+// handleProjectsCreate — POST /api/projects: создание проекта.
+func (s *Server) handleProjectsCreate(w http.ResponseWriter, r *http.Request) {
 	if s.projects == nil {
-		writeError(w, http.StatusNotImplemented, "хранилище проектов не настроено")
+		writeError(w, http.StatusNotImplemented, "проекты не настроены")
 		return
 	}
-	var req projectRequest
+	var req domain.ProjectRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	p := &domain.Project{
-		ID:             strings.TrimSpace(req.ID),
-		Name:           strings.TrimSpace(req.Name),
-		RepositoryPath: strings.TrimSpace(req.RepositoryPath),
-		Description:    req.Description,
-		IsActive:       req.IsActive,
-	}
-	if err := s.projects.Create(p); err != nil {
-		switch {
-		case errors.Is(err, storage.ErrProjectExists):
-			writeError(w, http.StatusConflict, "проект "+p.ID+" уже существует")
-		default:
-			writeError(w, http.StatusBadRequest, err.Error())
-		}
+	p, err := projectFromRequest("", &req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.hub.Publish(Event{
-		Type: "project_created",
-		Data: map[string]any{"id": p.ID},
-	})
+	if err := s.projects.Create(p); err != nil {
+		writeError(w, projectErrorStatus(err), err.Error())
+		return
+	}
+	s.hub.Publish(Event{Type: "project_created", Data: map[string]any{"id": p.ID}})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "project": p})
 }
 
-// UpdateProject — PUT /api/projects/{id}: полное обновление проекта.
-// ID берётся из пути (приоритетнее тела). Не найден → 404.
-func (s *Server) UpdateProject(w http.ResponseWriter, r *http.Request, id string) {
-	if s.projects == nil {
-		writeError(w, http.StatusNotImplemented, "хранилище проектов не настроено")
-		return
+// projectFromRequest собирает доменный проект из DTO (поля обрезаются
+// по пробелам, как в обработчиках задач). Пустой режим: при создании —
+// ModeProduction, при обновлении (id != "") — сохраняется прежний.
+func projectFromRequest(id string, req *domain.ProjectRequest) (*domain.Project, error) {
+	var mode domain.ProjectMode
+	if id == "" || strings.TrimSpace(req.Mode) != "" {
+		var err error
+		mode, err = domain.ParseProjectMode(req.Mode)
+		if err != nil {
+			return nil, err
+		}
 	}
-	var req projectRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	p := &domain.Project{
+	return &domain.Project{
 		ID:             id,
 		Name:           strings.TrimSpace(req.Name),
 		RepositoryPath: strings.TrimSpace(req.RepositoryPath),
-		Description:    req.Description,
-		IsActive:       req.IsActive,
-	}
-	if err := s.projects.Update(p); err != nil {
-		switch {
-		case errors.Is(err, storage.ErrNotFound):
-			writeError(w, http.StatusNotFound, "проект "+id+" не найден")
-		default:
-			writeError(w, http.StatusBadRequest, err.Error())
-		}
-		return
-	}
-	s.hub.Publish(Event{
-		Type: "project_updated",
-		Data: map[string]any{"id": id},
-	})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "project": p})
+		Description:    strings.TrimSpace(req.Description),
+		Mode:           mode,
+	}, nil
 }
 
-// DeleteProject — DELETE /api/projects/{id}: удаление проекта.
-func (s *Server) DeleteProject(w http.ResponseWriter, _ *http.Request, id string) {
-	if s.projects == nil {
-		writeError(w, http.StatusNotImplemented, "хранилище проектов не настроено")
-		return
-	}
-	if err := s.projects.Delete(id); err != nil {
-		switch {
-		case errors.Is(err, storage.ErrNotFound):
-			writeError(w, http.StatusNotFound, "проект "+id+" не найден")
-		default:
-			writeError(w, http.StatusInternalServerError, err.Error())
-		}
-		return
-	}
-	s.hub.Publish(Event{
-		Type: "project_deleted",
-		Data: map[string]any{"id": id},
-	})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
-}
-
-// SelectProject — POST /api/projects/{id}/select: делает проект активным
-// (SetActive в хранилище) и публикует подписчикам SSE событие
-// project_selected, чтобы фронтенд узнал о смене контекста. Ответ содержит
-// и успешный статус — клиент может не слушать SSE.
-func (s *Server) SelectProject(w http.ResponseWriter, _ *http.Request, id string) {
-	if s.projects == nil {
-		writeError(w, http.StatusNotImplemented, "хранилище проектов не настроено")
-		return
-	}
-	if err := s.projects.SetActive(id); err != nil {
-		switch {
-		case errors.Is(err, storage.ErrNotFound):
-			writeError(w, http.StatusNotFound, "проект "+id+" не найден")
-		default:
-			writeError(w, http.StatusInternalServerError, err.Error())
-		}
-		return
-	}
-	s.hub.Publish(Event{
-		Type: "project_selected",
-		Data: map[string]any{"id": id},
-	})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
-}
-
-// handleProjectsPrefix — диспетчер префикса /api/projects/: PUT/DELETE /{id}
-// и POST /{id}/select. Точные пути (GET/POST /api/projects) зарегистрированы
-// отдельно и ServeMux'ом имеют приоритет.
+// handleProjectsPrefix — диспетчер префикса /api/projects/:
+// PUT/DELETE /api/projects/{id}, POST /api/projects/{id}/select|init.
 func (s *Server) handleProjectsPrefix(w http.ResponseWriter, r *http.Request) {
+	if s.projects == nil {
+		writeError(w, http.StatusNotImplemented, "проекты не настроены")
+		return
+	}
 	rest := strings.TrimPrefix(r.URL.Path, "/api/projects/")
-	switch {
-	case strings.HasSuffix(rest, "/select"):
-		id := strings.TrimSuffix(rest, "/select")
-		if id == "" || strings.Contains(id, "/") {
-			writeError(w, http.StatusNotFound, "неизвестный путь: "+r.URL.Path)
-			return
+	parts := strings.SplitN(rest, "/", 2)
+	id := parts[0]
+	action := ""
+	if len(parts) == 2 {
+		action = parts[1]
+	}
+	if id == "" {
+		writeError(w, http.StatusNotFound, "неизвестный путь: "+r.URL.Path)
+		return
+	}
+
+	switch action {
+	case "":
+		switch r.Method {
+		case http.MethodPut:
+			s.handleProjectUpdate(w, r, id)
+		case http.MethodDelete:
+			s.handleProjectDelete(w, id)
+		default:
+			w.Header().Set("Allow", "PUT, DELETE")
+			writeError(w, http.StatusMethodNotAllowed, "метод не поддерживается")
 		}
+	case "select":
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
 			writeError(w, http.StatusMethodNotAllowed, "метод не поддерживается")
 			return
 		}
-		s.SelectProject(w, r, id)
-	default:
-		id := rest
-		if id == "" || strings.Contains(id, "/") {
-			writeError(w, http.StatusNotFound, "неизвестный путь: "+r.URL.Path)
+		s.handleProjectSelect(w, id, false)
+	case "init":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			writeError(w, http.StatusMethodNotAllowed, "метод не поддерживается")
 			return
 		}
-		switch r.Method {
-		case http.MethodPut:
-			s.UpdateProject(w, r, id)
-		case http.MethodDelete:
-			s.DeleteProject(w, r, id)
-		default:
-			w.Header().Set("Allow", "PUT, DELETE")
-			writeError(w, http.StatusMethodNotAllowed, "метод не поддерживается")
-		}
+		s.handleProjectSelect(w, id, true)
+	default:
+		writeError(w, http.StatusNotFound, "эндпоинт не найден")
 	}
+}
+
+// handleProjectUpdate — PUT /api/projects/{id}.
+func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request, id string) {
+	var req domain.ProjectRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	p, err := projectFromRequest(id, &req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.projects.Update(p); err != nil {
+		writeError(w, projectErrorStatus(err), err.Error())
+		return
+	}
+	updated, err := s.projects.Get(id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.hub.Publish(Event{Type: "project_updated", Data: map[string]any{"id": id}})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "project": updated})
+}
+
+// handleProjectDelete — DELETE /api/projects/{id}.
+func (s *Server) handleProjectDelete(w http.ResponseWriter, id string) {
+	if err := s.projects.Delete(id); err != nil {
+		writeError(w, projectErrorStatus(err), err.Error())
+		return
+	}
+	s.hub.Publish(Event{Type: "project_deleted", Data: map[string]any{"id": id}})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+// handleProjectSelect — POST /api/projects/{id}/select (init=true —
+// POST /api/projects/{id}/init: создать папку, git init, затем select).
+func (s *Server) handleProjectSelect(w http.ResponseWriter, id string, init bool) {
+	var res *app.SelectResult
+	var err error
+	if init {
+		res, err = s.projects.InitAndSelect(id)
+	} else {
+		res, err = s.projects.Select(id)
+	}
+	if err != nil {
+		status := projectErrorStatus(err)
+		if init && status == http.StatusBadRequest {
+			status = http.StatusInternalServerError // сбой git init / создания папки
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	if !res.NeedsInit {
+		s.hub.Publish(Event{Type: "project_selected", Data: map[string]any{
+			"id": id, "mode": string(res.Project.Mode),
+		}})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "project": res.Project, "needs_init": res.NeedsInit,
+	})
 }

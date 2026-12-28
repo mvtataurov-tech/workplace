@@ -132,3 +132,34 @@ func TestApprovalCallback_CallbackError(t *testing.T) {
 	assert.NotErrorIs(t, err, ErrApprovalTimeout)
 	assert.Contains(t, err.Error(), "ui: сокет закрыт")
 }
+
+// TestApprovalExplicitSafeThreshold — режим «Сталкер»: явно заданный
+// RiskSafe переживает нормализацию (чтение — авто, запись — с запросом).
+func TestApprovalExplicitSafeThreshold(t *testing.T) {
+	pol := DefaultSecurityPolicy().WithAutoApproveRisk(RiskSafe)
+	assert.Equal(t, RiskSafe, pol.withDefaults().AutoApproveRisk)
+
+	var asked []string
+	ap := NewApprover(pol, func(ctx context.Context, req ApprovalRequest) (bool, error) {
+		asked = append(asked, req.ToolName)
+		return true, nil
+	})
+
+	// Чтение — автоподтверждение, callback не вызывается.
+	ok, by, err := ap.Request(context.Background(), ApprovalRequest{ToolName: "file_read", Risk: RiskSafe})
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.Equal(t, "auto", by)
+
+	// Запись и shell — запрос подтверждения.
+	for _, tool := range []string{"file_write", "shell_exec"} {
+		ok, by, err = ap.Request(context.Background(), ApprovalRequest{ToolName: tool, Risk: DefaultToolRisk(tool)})
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, "user", by)
+	}
+	assert.Equal(t, []string{"file_write", "shell_exec"}, asked)
+
+	// Нулевое значение YAML по-прежнему нормализуется в moderate.
+	assert.Equal(t, RiskModerate, SecurityPolicy{}.withDefaults().AutoApproveRisk)
+}

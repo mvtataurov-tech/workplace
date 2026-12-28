@@ -24,24 +24,41 @@ type StoryContextBuilderAPI interface {
 	BuildForStory(storyID string, opts ...app.ContextOptions) ([]llm.Message, error)
 }
 
+// StalkerContextBuilderAPI — узкий интерфейс лёгкой сборки контекста
+// (режим «Сталкер»: история чата + файлы, без stage-артефактов).
+// Удовлетворяется *app.ContextBuilder.
+type StalkerContextBuilderAPI interface {
+	BuildForStalkerChat(chatHistory []llm.Message, currentDir string) ([]llm.Message, error)
+}
+
 var (
-	_ ContextBuilderAPI      = (*app.ContextBuilder)(nil)
-	_ StoryContextBuilderAPI = (*app.ContextBuilder)(nil)
+	_ ContextBuilderAPI        = (*app.ContextBuilder)(nil)
+	_ StoryContextBuilderAPI   = (*app.ContextBuilder)(nil)
+	_ StalkerContextBuilderAPI = (*app.ContextBuilder)(nil)
 )
 
 // ContextGetTool — собранный промпт с артефактами проекта (AGENT-CTX-01):
 // полезно, когда агенту нужно понять требования/архитектуру перед кодом.
+// В режиме «Сталкер» (Mode) артефакты не обязательны: без аргументов
+// собирается лёгкий контекст из файлов корня проекта (RootDir).
 type ContextGetTool struct {
-	Builder ContextBuilderAPI      // сборка по этапу
-	Stories StoryContextBuilderAPI // сборка по истории (опционально)
+	Builder ContextBuilderAPI         // сборка по этапу
+	Stories StoryContextBuilderAPI    // сборка по истории (опционально)
+	Stalker StalkerContextBuilderAPI  // лёгкая сборка (опционально)
+	RootDir string                    // корень проекта для режима «Сталкер»
+	Mode    func() domain.ProjectMode // режим проекта (nil — production)
 }
 
 // NewContextGetTool создаёт инструмент context_get. Если builder реализует
-// BuildForStory, контекст историй включается автоматически.
+// BuildForStory/BuildForStalkerChat, соответствующие сборки включаются
+// автоматически.
 func NewContextGetTool(builder ContextBuilderAPI) *ContextGetTool {
 	t := &ContextGetTool{Builder: builder}
 	if sb, ok := builder.(StoryContextBuilderAPI); ok {
 		t.Stories = sb
+	}
+	if sb, ok := builder.(StalkerContextBuilderAPI); ok {
+		t.Stalker = sb
 	}
 	return t
 }
@@ -68,13 +85,17 @@ func (t *ContextGetTool) Parameters() agent.Schema {
 	}
 }
 
-// Execute собирает контекст по stage или story_id.
+// Execute собирает контекст по stage или story_id; в режиме «Сталкер»
+// без аргументов — лёгкий контекст из файлов проекта (артефакты не нужны).
 func (t *ContextGetTool) Execute(ctx context.Context, args map[string]any) (*agent.ToolResult, error) {
 	stageStr, stageErr := argString(args, "stage")
 	storyID, storyErr := argString(args, "story_id")
 	hasStage := stageErr == nil && strings.TrimSpace(stageStr) != ""
 	hasStory := storyErr == nil && strings.TrimSpace(storyID) != ""
 	if !hasStage && !hasStory {
+		if t.Mode != nil && t.Mode() == domain.ModeStalker {
+			return t.stalkerContext()
+		}
 		return nil, fmt.Errorf("tools: context_get: нужен аргумент \"stage\" или \"story_id\"")
 	}
 
@@ -112,6 +133,30 @@ func (t *ContextGetTool) Execute(ctx context.Context, args map[string]any) (*age
 		}, nil
 	}
 
+	return renderContextMessages(messages), nil
+}
+
+// stalkerContext — лёгкая сборка без stage-артефактов (режим «Сталкер»):
+// контекст из файлов корня проекта, история чата пуста.
+func (t *ContextGetTool) stalkerContext() (*agent.ToolResult, error) {
+	if t.Stalker == nil {
+		return &agent.ToolResult{
+			Output:  "context_get: лёгкая сборка контекста не настроена",
+			IsError: true,
+		}, nil
+	}
+	messages, err := t.Stalker.BuildForStalkerChat(nil, t.RootDir)
+	if err != nil {
+		return &agent.ToolResult{
+			Output:  fmt.Sprintf("context_get: сборка контекста: %v", err),
+			IsError: true,
+		}, nil
+	}
+	return renderContextMessages(messages), nil
+}
+
+// renderContextMessages — текстовое представление собранных сообщений.
+func renderContextMessages(messages []llm.Message) *agent.ToolResult {
 	var sb strings.Builder
 	for _, m := range messages {
 		fmt.Fprintf(&sb, "[%s]\n%s\n\n", m.Role, m.Content)
@@ -123,5 +168,5 @@ func (t *ContextGetTool) Execute(ctx context.Context, args map[string]any) (*age
 	return &agent.ToolResult{
 		Output:   output,
 		Metadata: map[string]any{"messages": len(messages)},
-	}, nil
+	}
 }

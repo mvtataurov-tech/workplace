@@ -11,12 +11,15 @@ package web
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/mvtataurov-tech/workplace/internal/app/agent"
+	"github.com/mvtataurov-tech/workplace/internal/domain"
 )
 
 // Типы SSE-событий агента (AGENT-UI-04).
@@ -273,6 +276,13 @@ type AgentService struct {
 	store    *agent.SessionStore
 	notifier *agent.Notifier
 
+	// projectMode — режим активного проекта (nil — ModeProduction).
+	// В режиме «Сталкер» порог автоподтверждения опускается до RiskSafe:
+	// чтение/поиск выполняются без запроса, запись файлов и shell-команды
+	// требуют подтверждения пользователя.
+	projectMode func() domain.ProjectMode
+	log         *slog.Logger
+
 	streamKeepalive time.Duration // период ping'ов SSE-потока
 }
 
@@ -284,7 +294,23 @@ func NewAgentService(llm agent.LLMProvider, registry *agent.ToolRegistry, cfg ag
 		llm:             llm,
 		registry:        registry,
 		cfg:             cfg,
+		log:             slog.New(slog.NewTextHandler(io.Discard, nil)),
 		streamKeepalive: agent.DefaultStreamKeepalive,
+	}
+}
+
+// SetProjectModeProvider задаёт источник режима активного проекта
+// (например, ProjectManager.ActiveMode). nil игнорируется.
+func (s *AgentService) SetProjectModeProvider(f func() domain.ProjectMode) {
+	if f != nil {
+		s.projectMode = f
+	}
+}
+
+// SetLogger задаёт журнал сервиса (nil игнорируется).
+func (s *AgentService) SetLogger(l *slog.Logger) {
+	if l != nil {
+		s.log = l
 	}
 }
 
@@ -331,7 +357,18 @@ func (s *AgentService) Run(req AgentRunRequest) (*webAgentSession, error) {
 	}
 	sec := cfg.SecurityPolicyWithDefaults()
 
+	// Режим активного проекта: «Сталкер» — упрощённое одобрение
+	// (авто только чтение/поиск; запись файлов и shell — с подтверждением).
+	mode := domain.ModeProduction
+	if s.projectMode != nil {
+		mode = s.projectMode()
+	}
+	if mode == domain.ModeStalker {
+		sec = sec.WithAutoApproveRisk(agent.RiskSafe)
+	}
+
 	id := newSessionID()
+	s.log.Info("agent: запуск сессии", "session", id, "mode", string(mode))
 	sess := newWebAgentSession(id, task)
 	ctx, cancel := context.WithCancel(context.Background())
 	sess.cancel = cancel

@@ -5,6 +5,75 @@
 
 ## [Unreleased]
 
+### Добавлено — режимы работы проекта (Production / Stalker)
+
+- Доменная модель: enum `domain.ProjectMode` (`ModeProduction`,
+  `ModeStalker`), поле `Project.Mode` и `ProjectRequest.Mode`;
+  `ParseProjectMode` (пустая строка → production). Обратная совместимость:
+  старые проекты без поля `mode` в `.workplace/projects.json` читаются
+  как `ModeProduction`; обновление без режима сохраняет прежний.
+- `ContextBuilder.BuildForStalkerChat(chatHistory, currentDir)` — лёгкая
+  сборка контекста без stage-артефактов: свежие сообщения чата (2/3
+  бюджета, последнее сообщение включается всегда) + релевантные файлы
+  текущей директории; отчёт — в `LastReport`.
+- Агент: `AgentService.SetProjectModeProvider` — в режиме «Сталкер» порог
+  автоподтверждения опускается до `RiskSafe` (чтение/поиск — авто,
+  запись файлов и shell-команды — с подтверждением); явный порог задаётся
+  через `SecurityPolicy.WithAutoApproveRisk` (нулевое значение YAML
+  по-прежнему нормализуется в moderate). `context_get` в «Сталкере»
+  не требует stage/story-артефактов (`tools.AdvancedDeps.ProjectMode`).
+- `cmd/workplace-web`: подключён `AgentService` (набор инструментов,
+  провайдер режима `ProjectManager.ActiveMode`, журнал); логирование
+  переключения режима (`projects: режим работы изменён`).
+- API: режим создаётся/обновляется через `POST/PUT /api/projects`
+  (поле `mode`); активный режим отдаётся в `GET /api/state`.
+- UI: переключатель «Производственный процесс / Сталкер» в форме проекта,
+  бейдж режима в списке и чипе; в «Сталкере» скрывается раздел «Задачи»
+  и панели с атрибутом `data-production-only`, остаётся чат.
+- Тесты: domain, storage (включая обратную совместимость), app
+  (BuildForStalkerChat, ActiveMode), agent (явный порог одобрения),
+  tools (context_get в Сталкере), web (API режимов, approval-поведение).
+
+### Добавлено — управление проектами (CRUD)
+
+- Доменная модель `domain.Project` (ID, название, путь к репозиторию,
+  описание, флаг активности) и DTO запроса `domain.ProjectRequest`.
+- Хранилище `storage.FileProjectStore` — JSON-файл `.workplace/projects.json`
+  (интерфейс `ProjectStore`: Create / GetAll / GetByID / Update / Delete /
+  SetActive); потокобезопасность (mutex), атомарная запись (tmp + rename),
+  генерация ID из названия, метрики `projects.*`.
+- Прикладной сервис `app.ProjectManager`: select обновляет SourceDir
+  `ContextBuilder` и OutputDir/SourceDir `CodeGenerator` на репозиторий
+  выбранного проекта; отсутствующая папка предлагается к инициализации
+  (`git init` через `GitManager`); `RestoreActive` восстанавливает рабочие
+  директории активного проекта при старте.
+- REST API: `GET/POST /api/projects`, `PUT/DELETE /api/projects/{id}`,
+  `POST /api/projects/{id}/select`, `POST /api/projects/{id}/init`;
+  активный проект отдаётся в `GET /api/state` (`active_project`).
+- Веб-интерфейс: кнопка «Проекты» в шапке, модальное окно со списком
+  (выбор активного, создание, редактирование, удаление), чип активного
+  проекта (`static/projects.js`).
+- Тесты: domain, storage (включая конкурентный доступ), app, web API;
+  интеграционный smoke-прогон полного цикла CRUD + select/init.
+- Интеграция с параллельной реализацией #48/#49: сохранены поле
+  `CreatedAt` (проставляется при создании, сохраняется при обновлении)
+  и SSE-события `project_created` / `project_updated` / `project_deleted` /
+  `project_selected` (Data `{id}`); тесты #49 заменены расширенными.
+
+### Исправлено
+
+- **Веб-интерфейс: восстановлен диалог настроек LLM** в `static/index.html`
+  (утрачен при коммите 06e1615 «task tracker UI»; разметка восстановлена из
+  674fa80). Без него `app.js` падал при загрузке (`#settings-form` не найден)
+  и чат не инициализировался. Все ID, на которые ссылаются `app.js`,
+  `tasks.js` и `projects.js`, сверены с разметкой.
+- **Покрытие `file_store` доведено до порога CI**: 84.4% → 99.4% (порог 90%).
+  Добавлены юнит-тесты `FileStore.UpdateStatuses` (batch-обновление статусов,
+  частичные ошибки через `errors.Join`; раньше метод покрывался только
+  бенчмарком) и ошибок веток: сбой создания папки блокировок, сбой
+  `flock.Lock`, ошибки открытия/чтения головы файла, ошибка полного разбора
+  в `ListByStage`.
+
 ### Добавлено — шифрование ключа API в `.workplace/llm.json`
 
 - Новый пакет `internal/infrastructure/crypto`: `DeriveKey` (Argon2id:

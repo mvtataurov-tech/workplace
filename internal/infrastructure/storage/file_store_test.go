@@ -220,3 +220,47 @@ func TestSaveInvalidArtifact(t *testing.T) {
 	})
 	assert.Error(t, err)
 }
+
+// TestSaveLockDirError — папку блокировок создать нельзя (TMPDIR указывает
+// на обычный файл): Save возвращает ошибку, не повреждая хранилище.
+func TestSaveLockDirError(t *testing.T) {
+	dir := t.TempDir()
+	store := NewFileStore(dir)
+
+	tmpFile := filepath.Join(dir, "tmpfile")
+	require.NoError(t, os.WriteFile(tmpFile, nil, 0o600))
+	t.Setenv("TMPDIR", tmpFile)
+
+	err := store.Save(&domain.Artifact{
+		ID: "epic_lock", Type: domain.Epic, Title: "T", Status: domain.Draft,
+	})
+	assert.ErrorContains(t, err, "блокировок")
+}
+
+// TestSaveLockFileError — по пути файла блокировки лежит каталог:
+// flock не захватывается, Save возвращает ошибку.
+func TestSaveLockFileError(t *testing.T) {
+	store := NewFileStore(t.TempDir())
+	a := &domain.Artifact{
+		ID: "epic_lockfail", Type: domain.Epic, Title: "T", Status: domain.Draft,
+	}
+
+	lockPath := store.lockPath(a.ID)
+	require.NoError(t, os.MkdirAll(lockPath, 0o755))
+	t.Cleanup(func() { _ = os.RemoveAll(lockPath) })
+
+	err := store.Save(a)
+	assert.ErrorContains(t, err, "блокировка")
+}
+
+// TestListByStageLoadError — голова файла валидна (type: epic), но полный
+// разбор падает (нет id/title): ListByStage возвращает ошибку чтения.
+func TestListByStageLoadError(t *testing.T) {
+	dir := t.TempDir()
+	store := NewFileStore(dir)
+	require.NoError(t, os.WriteFile(
+		filepath.Join(dir, "broken.md"), []byte("---\ntype: epic\n---\n"), 0o644))
+
+	_, err := store.ListByStage(domain.StageEpic)
+	assert.ErrorContains(t, err, "чтение артефакта")
+}

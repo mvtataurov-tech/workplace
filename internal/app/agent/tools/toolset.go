@@ -5,6 +5,7 @@ import (
 
 	"github.com/mvtataurov-tech/workplace/internal/app/agent"
 	"github.com/mvtataurov-tech/workplace/internal/app/agent/memory"
+	"github.com/mvtataurov-tech/workplace/internal/domain"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
 )
 
@@ -20,9 +21,9 @@ var (
 type AdvancedDeps struct {
 	RootDir string // корень проекта (рабочий каталог git и база для путей)
 
-	Shell   StreamShellRunner // shell_exec (стриминг через StreamEx); *shell.Runner
-	GitCLI  ShellExecutor     // git_status/diff/log (Run); часто тот же *shell.Runner
-	Git     GitCommitter      // git_commit; *git.GitManager
+	Shell  StreamShellRunner // shell_exec (стриминг через StreamEx); *shell.Runner
+	GitCLI ShellExecutor     // git_status/diff/log (Run); часто тот же *shell.Runner
+	Git    GitCommitter      // git_commit; *git.GitManager
 
 	Artifacts ArtifactStoreAPI // artifact_*; *storage.FileStore
 
@@ -30,6 +31,9 @@ type AdvancedDeps struct {
 	// StoryContext опционально переопределяет сборку контекста историй;
 	// если пусто — берётся type assertion из ContextBuilder.
 	StoryContext StoryContextBuilderAPI
+	// ProjectMode — режим активного проекта (nil — production);
+	// в режиме «Сталкер» context_get не требует stage/story-артефактов.
+	ProjectMode func() domain.ProjectMode
 
 	Tasks TaskServiceAPI // task_*; *app.TaskService
 
@@ -81,6 +85,8 @@ func NewAdvancedTools(d AdvancedDeps) []agent.Tool {
 		} else if sb, ok := d.ContextBuilder.(StoryContextBuilderAPI); ok {
 			builder.Stories = sb
 		}
+		builder.RootDir = d.RootDir
+		builder.Mode = d.ProjectMode
 		add(builder)
 	}
 
