@@ -72,9 +72,9 @@ func safeJoinPath(root, p string) (string, error) {
 
 // ResolvePath разрешает путь от корня проекта с полным набором проверок:
 //  1. safeJoin — путь обязан остаться внутри root (path traversal);
-	//  2. символьные ссылки — разрешённый через EvalSymlinks путь обязан остаться
-	//     внутри root (symlink escape);
-	//  3. blocked_paths — ни один заблокированный каталог не содержит путь.
+//  2. символьные ссылки — разрешённый через EvalSymlinks путь обязан остаться
+//     внутри root (symlink escape);
+//  3. blocked_paths — ни один заблокированный каталог не содержит путь.
 func (s *Sandbox) ResolvePath(p string) (string, error) {
 	candidate, err := safeJoinPath(s.root, p)
 	if err != nil {
@@ -163,8 +163,8 @@ func (s *Sandbox) CheckFileSize(size int64) error {
 
 // WriteFile атомарно записывает данные в файл внутри песочницы:
 //  1. проверка лимита размера (max_file_size);
-	//  2. ResolvePath — traversal, symlink escape, blocked_paths;
-	//  3. запись во временный файл того же каталога + rename (атомарность).
+//  2. ResolvePath — traversal, symlink escape, blocked_paths;
+//  3. запись во временный файл того же каталога + rename (атомарность).
 //
 // При сбое временный файл удаляется; целевой файл остаётся прежним.
 func (s *Sandbox) WriteFile(p string, data []byte, perm os.FileMode) error {

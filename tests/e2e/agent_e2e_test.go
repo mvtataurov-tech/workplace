@@ -96,8 +96,8 @@ func newE2ELLMServer(t *testing.T, delay time.Duration, steps ...e2eStep) *e2eLL
 			for i, tc := range step.ToolCalls {
 				args, _ := json.Marshal(tc.Args)
 				calls = append(calls, map[string]any{
-					"id":       fmt.Sprintf("call_%d", i+1),
-					"type":     "function",
+					"id":   fmt.Sprintf("call_%d", i+1),
+					"type": "function",
 					"function": map[string]any{
 						"name":      tc.Name,
 						"arguments": string(args),

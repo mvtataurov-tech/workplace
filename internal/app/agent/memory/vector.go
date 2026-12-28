@@ -179,9 +179,9 @@ func (q *QdrantClient) Search(ctx context.Context, vector []float32, limit int) 
 		limit = 5
 	}
 	var hits []struct {
-		ID      int64         `json:"id"`
-		Score   float64       `json:"score"`
-		Payload MemoryEntry   `json:"payload"`
+		ID      int64       `json:"id"`
+		Score   float64     `json:"score"`
+		Payload MemoryEntry `json:"payload"`
 	}
 	body := map[string]any{
 		"vector":       vector,

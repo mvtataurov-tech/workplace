@@ -2,12 +2,12 @@ package memory
 
 // Значения по умолчанию системы памяти агента.
 const (
-	DefaultShortTermMaxTokens   = 8000 // бюджет истории сессии в токенах
-	DefaultKeepLastMessages     = 10   // сколько последних сообщений не суммаризировать
-	DefaultSummarizeThreshold   = 0.8  // суммаризация при заполнении бюджета на 80%
-	DefaultLongTermPath         = ".workplace/agent-memory"
-	DefaultMaxEntries           = 1000 // максимум записей долгосрочной памяти
-	DefaultToolOutputThreshold  = 2000 // порог суммаризации вывода инструмента
+	DefaultShortTermMaxTokens  = 8000 // бюджет истории сессии в токенах
+	DefaultKeepLastMessages    = 10   // сколько последних сообщений не суммаризировать
+	DefaultSummarizeThreshold  = 0.8  // суммаризация при заполнении бюджета на 80%
+	DefaultLongTermPath        = ".workplace/agent-memory"
+	DefaultMaxEntries          = 1000 // максимум записей долгосрочной памяти
+	DefaultToolOutputThreshold = 2000 // порог суммаризации вывода инструмента
 
 	// Лимиты секций контекста при сборке запроса к LLM (AGENT-MEM-07).
 	DefaultSystemPromptTokens   = 1000
@@ -18,9 +18,9 @@ const (
 
 // ShortTermConfig — параметры краткосрочной памяти (AGENT-MEM-01).
 type ShortTermConfig struct {
-	MaxTokens          int     `yaml:"max_tokens"`            // бюджет истории в токенах
-	KeepLastMessages   int     `yaml:"keep_last_messages"`    // хвост истории без суммаризации
-	SummarizeThreshold float64 `yaml:"summarize_threshold"`   // доля бюджета для запуска суммаризации
+	MaxTokens          int     `yaml:"max_tokens"`          // бюджет истории в токенах
+	KeepLastMessages   int     `yaml:"keep_last_messages"`  // хвост истории без суммаризации
+	SummarizeThreshold float64 `yaml:"summarize_threshold"` // доля бюджета для запуска суммаризации
 }
 
 // WithDefaults заполняет незаполненные параметры значениями по умолчанию.
@@ -85,9 +85,9 @@ func (c ToolOutputSummarizeConfig) WithDefaults() ToolOutputSummarizeConfig {
 
 // Config — секция agent.memory в config.yaml.
 type Config struct {
-	ShortTerm          ShortTermConfig          `yaml:"short_term"`
-	LongTerm           LongTermConfig           `yaml:"long_term"`
-	AutoExtract        bool                     `yaml:"auto_extract"` // извлечение знаний после attempt_completion (AGENT-MEM-04)
+	ShortTerm           ShortTermConfig           `yaml:"short_term"`
+	LongTerm            LongTermConfig            `yaml:"long_term"`
+	AutoExtract         bool                      `yaml:"auto_extract"` // извлечение знаний после attempt_completion (AGENT-MEM-04)
 	ToolOutputSummarize ToolOutputSummarizeConfig `yaml:"tool_output_summarize"`
 
 	// Лимиты секций контекста (AGENT-MEM-07); 0 → значения по умолчанию.

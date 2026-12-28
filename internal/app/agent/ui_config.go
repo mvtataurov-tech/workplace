@@ -24,7 +24,7 @@ type AgentUITUIConfig struct {
 
 // AgentUIWebConfig — настройки веб-интерфейса агента.
 type AgentUIWebConfig struct {
-	CORSCOrigins   []string      `yaml:"cors_origins"`
+	CORSCOrigins    []string      `yaml:"cors_origins"`
 	StreamKeepalive time.Duration `yaml:"stream_keepalive"`
 }
 

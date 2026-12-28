@@ -18,11 +18,11 @@ const DefaultApprovalTimeout = 5 * time.Minute
 // ApprovalRequest — запрос подтверждения одной операции агента. Передаётся в
 // UI (TUI-модалка или SSE approval_required) и в аудит-лог.
 type ApprovalRequest struct {
-	ToolName string         `json:"tool_name"`             // имя инструмента
-	Args     map[string]any `json:"args,omitempty"`        // аргументы вызова (с маскировкой при логировании)
-	Risk     OperationRisk  `json:"risk"`                  // классифицированный риск операции
-	Reason   string         `json:"reason,omitempty"`      // объяснение агента, зачем это нужно
-	FilesAffected []string  `json:"files_affected,omitempty"` // какие файлы будут изменены
+	ToolName      string         `json:"tool_name"`                // имя инструмента
+	Args          map[string]any `json:"args,omitempty"`           // аргументы вызова (с маскировкой при логировании)
+	Risk          OperationRisk  `json:"risk"`                     // классифицированный риск операции
+	Reason        string         `json:"reason,omitempty"`         // объяснение агента, зачем это нужно
+	FilesAffected []string       `json:"files_affected,omitempty"` // какие файлы будут изменены
 }
 
 // ApprovalCallback — блокирующий запрос подтверждения у пользователя.
@@ -60,7 +60,7 @@ func (a *Approver) Timeout() time.Duration { return a.timeout }
 
 // Request выполняет операцию подтверждения:
 //   - Risk <= AutoApproveRisk → автоподтверждение ("auto"), callback не вызывается;
-	//   - иначе блокирующий вызов callback с таймаутом a.timeout.
+//   - иначе блокирующий вызов callback с таймаутом a.timeout.
 //
 // Возвращает (approved, approvedBy, err): approvedBy — "auto" или "user".
 // Отклонение пользователем — (false, "user", nil); агент превращает его в

@@ -21,7 +21,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.23'
+          go-version-file: go.mod
           cache: true
 
       # Wails v2 (CGO на Linux): системные библиотеки для cmd/workplace-desktop.

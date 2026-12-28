@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/mvtataurov-tech/workplace/internal/app"
+	"github.com/mvtataurov-tech/workplace/internal/app/agent"
 	"github.com/mvtataurov-tech/workplace/internal/domain"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
@@ -214,6 +215,15 @@ func New(opts Options) (*Server, error) {
 		s.registerAgentRoutes()
 	}
 	return s, nil
+}
+
+// AgentProvider — действующий провайдер чата в роли провайдера агента
+// (nil, если он не поддерживает вызов инструментов).
+func (s *Server) AgentProvider() agent.LLMProvider {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, _ := s.provider.(agent.LLMProvider)
+	return p
 }
 
 // effectiveLocked — настройки, которые реально использует клиент: файл и

@@ -15,8 +15,8 @@ import (
 // этот расход.
 func DefaultTransport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.MaxIdleConns = 100          // общий пул idle-соединений
-	t.MaxIdleConnsPerHost = 32    // на хост: chat + stream + модели + ретраи
+	t.MaxIdleConns = 100       // общий пул idle-соединений
+	t.MaxIdleConnsPerHost = 32 // на хост: chat + stream + модели + ретраи
 	t.IdleConnTimeout = 90 * time.Second
 	t.TLSHandshakeTimeout = 10 * time.Second
 	t.ExpectContinueTimeout = time.Second

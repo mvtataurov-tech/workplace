@@ -38,8 +38,10 @@ func (f *scriptAgentLLM) ChatWithTools(_ context.Context, _ []llm.Message, _ []l
 // riskyAgentTool — неизвестный политике инструмент: RiskHigh, требует подтверждения.
 type riskyAgentTool struct{}
 
-func (riskyAgentTool) Name() string        { return "risky_write" }
-func (riskyAgentTool) Description() string { return "тестовый рискованный инструмент" }
+func (riskyAgentTool) Name() string { return "risky_write" }
+func (riskyAgentTool) Description() string {
+	return "тестовый рискованный инструмент"
+}
 func (riskyAgentTool) Parameters() agent.Schema {
 	return agent.Schema{Type: "object"}
 }

@@ -82,7 +82,9 @@ func (e *ContextTooLargeError) Unwrap() error { return ErrContextTooLarge }
 // UserCancelledError — отмена пользователем или через context.
 type UserCancelledError struct{}
 
-func (e *UserCancelledError) Error() string { return "agent: выполнение отменено пользователем" }
+func (e *UserCancelledError) Error() string {
+	return "agent: выполнение отменено пользователем"
+}
 
 // Unwrap — для errors.Is(err, ErrUserCancelled).
 func (e *UserCancelledError) Unwrap() error { return ErrUserCancelled }

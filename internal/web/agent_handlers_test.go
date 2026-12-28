@@ -60,8 +60,10 @@ func (b *blockingAgentLLM) ChatWithTools(ctx context.Context, _ []llm.Message, _
 // riskyAgentTool — неизвестный политике инструмент: RiskHigh → подтверждение.
 type riskyAgentTool struct{}
 
-func (riskyAgentTool) Name() string        { return "risky_write" }
-func (riskyAgentTool) Description() string { return "тестовый рискованный инструмент" }
+func (riskyAgentTool) Name() string { return "risky_write" }
+func (riskyAgentTool) Description() string {
+	return "тестовый рискованный инструмент"
+}
 func (riskyAgentTool) Parameters() agent.Schema {
 	return agent.Schema{Type: "object"}
 }

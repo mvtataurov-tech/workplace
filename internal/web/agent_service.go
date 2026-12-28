@@ -291,12 +291,14 @@ type AgentService struct {
 	mu       sync.Mutex
 	sessions map[string]*webAgentSession
 
-	llm      agent.LLMProvider
-	registry *agent.ToolRegistry
-	cfg      agent.AgentConfig
-	workDir  string
-	store    *agent.SessionStore
-	notifier *agent.Notifier
+	llm agent.LLMProvider
+	// llmSource — действующий провайдер из настроек (nil — используется llm).
+	llmSource func() agent.LLMProvider
+	registry  *agent.ToolRegistry
+	cfg       agent.AgentConfig
+	workDir   string
+	store     *agent.SessionStore
+	notifier  *agent.Notifier
 
 	// projectMode — режим активного проекта (nil — ModeProduction).
 	// В режиме «Сталкер» порог автоподтверждения опускается до RiskSafe:
@@ -325,6 +327,18 @@ func NewAgentService(llm agent.LLMProvider, registry *agent.ToolRegistry, cfg ag
 		log:             slog.New(slog.NewTextHandler(io.Discard, nil)),
 		streamKeepalive: agent.DefaultStreamKeepalive,
 	}
+}
+
+// SetLLMSource задаёт источник провайдера, читаемый при каждом запуске:
+// агент следует настройкам (endpoint, модель, ключ) без перезапуска.
+func (s *AgentService) SetLLMSource(f func() agent.LLMProvider) { s.llmSource = f }
+
+// provider — провайдер модели для нового запуска.
+func (s *AgentService) provider() agent.LLMProvider {
+	if s.llmSource != nil {
+		return s.llmSource()
+	}
+	return s.llm
 }
 
 // SetProjectModeProvider задаёт источник режима активного проекта
@@ -373,7 +387,8 @@ func (s *AgentService) Run(req AgentRunRequest) (*webAgentSession, error) {
 	if task == "" {
 		return nil, errors.New("agent: пустая задача")
 	}
-	if s.llm == nil {
+	provider := s.provider()
+	if provider == nil {
 		return nil, errors.New("agent: LLM-провайдер не настроен")
 	}
 
@@ -427,7 +442,7 @@ func (s *AgentService) Run(req AgentRunRequest) (*webAgentSession, error) {
 	}
 
 	deps := agent.AgentDeps{
-		LLM:       s.llm,
+		LLM:       provider,
 		Registry:  s.registry,
 		WorkDir:   s.workDir,
 		SessionID: id,

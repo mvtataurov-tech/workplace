@@ -135,8 +135,8 @@ func main() {
 		agent.AgentDeps{
 			LLM:       client,
 			Registry:  reg,
-			Security:  &policy,         // политика из примера
-			Approval:  stdinApproval(), // подтверждение рискованных операций
+			Security:  &policy,                                            // политика из примера
+			Approval:  stdinApproval(),                                    // подтверждение рискованных операций
 			Usage:     agent.NewUsageGuard(policy.MaxTokensPerSession, 0), // лимит токенов
 			SessionID: "example-policy",
 		},

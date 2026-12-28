@@ -54,6 +54,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"github.com/mvtataurov-tech/workplace/internal/app"
+	"github.com/mvtataurov-tech/workplace/internal/assembly"
 	"github.com/mvtataurov-tech/workplace/internal/desktop"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/git"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
@@ -172,6 +173,12 @@ func main() {
 	ciGen.SetOutputDir(*projectDir)
 	shellRunner := shell.NewShellRunner()
 
+	// Проекты и AI-агент — общая сборка с веб-версией.
+	projectMgr, agentSvc := assembly.ProjectsAndAgent(assembly.Deps{
+		ProjectDir: *projectDir, Project: project, Git: gitMgr,
+		Artifacts: artifactStore, Tasks: taskSvc, Shell: shellRunner,
+	})
+
 	// Сессии: persistence в .workplace/sessions/, TTL из конфигурации.
 	sessionsDir := webCfg.SessionsDir
 	if !filepath.IsAbs(sessionsDir) {
@@ -193,12 +200,17 @@ func main() {
 		Tasks:        taskSvc,
 		Shell:        shellRunner,
 		CI:           ciGen,
+		Projects:     projectMgr,
+		Agent:        agentSvc,
 		Updater:      upd,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ошибка настройки: %v\n", err)
 		os.Exit(1)
 	}
+
+	// Агент использует те же настройки LLM, что и чат.
+	agentSvc.SetLLMSource(srv.AgentProvider)
 
 	// Конфигурация прочитана, сервер создан — обновление подтверждено:
 	// маркер и резервный .old больше не нужны.

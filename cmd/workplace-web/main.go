@@ -22,7 +22,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -32,8 +31,7 @@ import (
 	"time"
 
 	"github.com/mvtataurov-tech/workplace/internal/app"
-	"github.com/mvtataurov-tech/workplace/internal/app/agent"
-	"github.com/mvtataurov-tech/workplace/internal/app/agent/tools"
+	"github.com/mvtataurov-tech/workplace/internal/assembly"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/crypto"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/git"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
@@ -128,50 +126,11 @@ func main() {
 	ciGen.SetOutputDir(*projectDir)
 	shellRunner := shell.NewShellRunner()
 
-	// Управление проектами: CRUD в .workplace/projects.json; select
-	// переключает рабочие директории ContextBuilder и CodeGenerator
-	// на репозиторий активного проекта.
-	projectMgr := app.NewProjectManager(storage.NewProjectStore(storeDir))
-	projectMgr.SetLogger(slog.New(slog.NewTextHandler(os.Stderr, nil)))
-	builder := app.NewContextBuilder(artifactStore)
-	llmClient, _ := project.NewClient(llm.Config{}) // ошибка config.yaml не мешает созданию клиента
-	codeGen := app.NewCodeGenerator(llmClient, artifactStore, gitMgr)
-	projectMgr.SetContextBuilder(builder)
-	projectMgr.SetCodeGenerator(codeGen)
-	if err := projectMgr.RestoreActive(); err != nil {
-		fmt.Fprintf(os.Stderr, "предупреждение: проекты: %v\n", err)
-	}
-
-	// AI-агент: набор инструментов с режимом активного проекта («Сталкер» —
-	// упрощённое одобрение и контекст без обязательных артефактов).
-	// Конфигурация — секция agent в .workplace/config.yaml (необязательна).
-	agentCfg, err := agent.LoadAgentConfig(filepath.Join(*projectDir, llm.DefaultProjectConfigPath))
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(os.Stderr, "предупреждение: конфигурация агента: %v\n", err)
-		}
-		agentCfg = &agent.AgentConfig{} // нет конфига — значения по умолчанию
-	}
-	registry := agent.NewToolRegistry()
-	if err := tools.RegisterAll(registry, tools.NewAdvancedTools(tools.AdvancedDeps{
-		RootDir:        *projectDir,
-		Shell:          shellRunner,
-		GitCLI:         shellRunner,
-		Git:            gitMgr,
-		Artifacts:      artifactStore,
-		ContextBuilder: builder,
-		Tasks:          taskSvc,
-		ProjectMode:    projectMgr.ActiveMode,
-	})...); err != nil {
-		fmt.Fprintf(os.Stderr, "предупреждение: инструменты агента: %v\n", err)
-	}
-	agentSvc := web.NewAgentService(llmClient, registry, *agentCfg)
-	agentSvc.SetWorkDir(*projectDir)
-	agentSvc.SetProjectModeProvider(projectMgr.ActiveMode)
-	agentSvc.SetLogger(slog.New(slog.NewTextHandler(os.Stderr, nil)))
-	// Изоляция workspace: stash изменений пользователя + ветка agent/wip-*
-	// на время сессии, ревью изменений после завершения.
-	agentSvc.SetGitManager(gitMgr)
+	// Проекты и AI-агент — общая сборка с десктопной версией.
+	projectMgr, agentSvc := assembly.ProjectsAndAgent(assembly.Deps{
+		ProjectDir: *projectDir, Project: project, Git: gitMgr,
+		Artifacts: artifactStore, Tasks: taskSvc, Shell: shellRunner,
+	})
 
 	// Сессии: persistence в .workplace/sessions/, TTL из конфигурации.
 	sessionsDir := webCfg.SessionsDir
@@ -206,6 +165,9 @@ func main() {
 		}
 		os.Exit(1)
 	}
+
+	// Агент использует те же настройки LLM, что и чат.
+	agentSvc.SetLLMSource(srv.AgentProvider)
 
 	// Конфигурация прочитана, сервер создан — обновление подтверждено:
 	// маркер и резервный .old больше не нужны.

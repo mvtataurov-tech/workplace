@@ -23,17 +23,17 @@ var _ TaskServiceAPI = (*app.TaskService)(nil)
 // --- JSON-представление дерева (структурированный вывод для LLM) --------------
 
 type treeStoryJSON struct {
-	ID     string           `json:"id"`
-	Title  string           `json:"title"`
+	ID     string            `json:"id"`
+	Title  string            `json:"title"`
 	Status domain.TaskStatus `json:"status"`
-	Branch string           `json:"branch,omitempty"`
+	Branch string            `json:"branch,omitempty"`
 }
 
 type treeFeatureJSON struct {
-	ID       string           `json:"id"`
-	Title    string           `json:"title"`
-	Status   domain.TaskStatus `json:"status"` // эффективный (выводится из историй)
-	Stories  []treeStoryJSON  `json:"stories,omitempty"`
+	ID      string            `json:"id"`
+	Title   string            `json:"title"`
+	Status  domain.TaskStatus `json:"status"` // эффективный (выводится из историй)
+	Stories []treeStoryJSON   `json:"stories,omitempty"`
 }
 
 type treeJSON struct {
