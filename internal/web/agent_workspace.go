@@ -58,6 +58,12 @@ func (s *AgentService) beginWorkspace(sess *webAgentSession) error {
 		s.log.Warn("agent: изоляция отключена — не удалось определить ветку", "error", err)
 		return nil
 	}
+	if original == "HEAD" {
+		// Detached HEAD: вернуться «на ветку HEAD» нельзя — пользователь
+		// остался бы на агентской ветке.
+		s.log.Warn("agent: изоляция отключена — HEAD не привязан к ветке")
+		return nil
+	}
 	if strings.HasPrefix(original, "agent/wip-") {
 		// Осиротевшая ветка прошлого сбоя: не плодим новые поверх неё.
 		s.log.Warn("agent: изоляция отключена — текущая ветка уже агентская", "branch", original)
@@ -114,10 +120,33 @@ func (s *AgentService) finalizeWorkspace(sess *webAgentSession, runErr error) {
 		s.emitWorkspaceError(sess, "не удалось вернуться на ветку "+ws.originalBranch+": "+err.Error())
 		return
 	}
+	if changed, err := s.git.HasNewCommits(ws.originalBranch, ws.branch); err == nil && !changed {
+		// Ревьюить нечего: не держим изменения пользователя в stash.
+		s.closeUnchangedWorkspace(sess, ws)
+		return
+	}
 	sess.mu.Lock()
 	ws.requiresReview = true
 	sess.mu.Unlock()
 	s.log.Info("agent: изменения готовы к ревью", "session", sess.id, "branch", ws.branch)
+}
+
+// closeUnchangedWorkspace убирает изоляцию после запуска без изменений:
+// удаляет пустую wip-ветку и сразу возвращает stash пользователя.
+func (s *AgentService) closeUnchangedWorkspace(sess *webAgentSession, ws *agentWorkspace) {
+	if err := s.git.DeleteBranch(ws.branch, false); err != nil {
+		s.log.Warn("agent: пустая ветка не удалена", "branch", ws.branch, "error", err)
+	}
+	if ws.stashRef != "" {
+		if err := s.git.StashPop(ws.stashRef); err != nil {
+			s.log.Error("agent: восстановление stash", "error", err)
+			s.emitWorkspaceError(sess, "изменения не восстановлены, они сохранены в git stash: "+err.Error())
+		}
+	}
+	sess.mu.Lock()
+	ws.reviewStatus = "no_changes"
+	sess.mu.Unlock()
+	s.releaseWorkspace(sess.id)
 }
 
 // rollbackWorkspace откатывает изоляцию: discard изменений агента, возврат

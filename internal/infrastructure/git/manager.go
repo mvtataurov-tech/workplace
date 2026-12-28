@@ -127,8 +127,13 @@ func (g *GitManager) HasCommits() bool {
 // stash/pop на них спотыкался бы о пересозданные во время работы файлы.
 const workplaceDir = ".workplace"
 
-// excludeWorkplace — pathspec-исключение служебного каталога.
-var excludeWorkplace = []string{".", ":(exclude)" + workplaceDir}
+// repoWithoutWorkplace — pathspec «весь репозиторий, кроме служебных каталогов».
+//
+// «:/» — от корня репозитория, а не от g.path: проект может лежать в
+// подкаталоге, а checkout/reset всегда действуют на всё дерево.
+// «.workplac[e]» — glob вместо буквального имени: на буквальное имя
+// игнорируемого каталога git add/stash отвечают ошибкой «paths are ignored».
+var repoWithoutWorkplace = []string{":/", ":(top,exclude,glob)**/" + workplaceDir[:len(workplaceDir)-1] + "[e]/**"}
 
 // StashPush сохраняет незакоммиченные изменения, включая untracked-файлы
 // (-u), в stash с сообщением. Возвращает OID созданного stash; пустая
@@ -140,14 +145,14 @@ func (g *GitManager) StashPush(message string) (string, error) {
 	}
 	// Проверка чистоты по porcelain не зависит от локали git
 	// («No local changes to save» различается по языкам).
-	out, err := g.run(append([]string{"status", "--porcelain", "--"}, excludeWorkplace...)...)
+	out, err := g.run(append([]string{"status", "--porcelain", "--"}, repoWithoutWorkplace...)...)
 	if err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(out) == "" {
 		return "", nil
 	}
-	args := append([]string{"stash", "push", "-u", "-m", message, "--"}, excludeWorkplace...)
+	args := append([]string{"stash", "push", "-u", "-m", message, "--"}, repoWithoutWorkplace...)
 	if _, err := g.run(args...); err != nil {
 		return "", err
 	}
@@ -216,22 +221,42 @@ func (g *GitManager) CommitAll(message string) error {
 	if err := g.ensureCommittable(); err != nil {
 		return err
 	}
-	args := append([]string{"add", "-A", "--"}, excludeWorkplace...)
+	// Заранее проиндексированные пользователем файлы .workplace не должны
+	// попасть в коммит агента (и пропасть при отмене вместе с его веткой).
+	if _, err := g.run("reset", "-q", "--", ":(top,glob)**/"+workplaceDir+"/**"); err != nil {
+		return err
+	}
+	args := append([]string{"add", "-A", "--"}, repoWithoutWorkplace...)
 	if _, err := g.run(args...); err != nil {
 		return err
 	}
 	return g.Commit(message, nil)
 }
 
-// DiscardAll сбрасывает изменения рабочего дерева: reset --hard и clean -fd
-// (untracked-файлы, кроме игнорируемых и .workplace). Применять только когда
-// изменения пользователя предварительно сохранены в stash.
+// DiscardAll возвращает отслеживаемые файлы к HEAD и удаляет untracked
+// (кроме игнорируемых). Каталоги .workplace не затрагиваются: артефакты и
+// настройки пользователя в них не сохраняются в stash, поэтому reset --hard
+// уничтожил бы их. Применять только когда остальные изменения пользователя
+// предварительно сохранены в stash.
 func (g *GitManager) DiscardAll() error {
-	if _, err := g.run("reset", "--hard"); err != nil {
-		return err
+	// git restore с пустым набором путей завершается ошибкой — сначала проверка.
+	if _, err := g.run(append([]string{"diff", "--quiet", "HEAD", "--"}, repoWithoutWorkplace...)...); err != nil {
+		args := append([]string{"restore", "--source=HEAD", "--staged", "--worktree", "--"}, repoWithoutWorkplace...)
+		if _, err := g.run(args...); err != nil {
+			return err
+		}
 	}
-	_, err := g.run("clean", "-fd", "-e", workplaceDir)
+	_, err := g.run(append([]string{"clean", "-fd", "-e", workplaceDir, "--"}, repoWithoutWorkplace...)...)
 	return err
+}
+
+// HasNewCommits сообщает, есть ли в branch коммиты, которых нет в base.
+func (g *GitManager) HasNewCommits(base, branch string) (bool, error) {
+	out, err := g.run("rev-list", "--count", base+".."+branch)
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(out) != "0", nil
 }
 
 // Commit добавляет файлы в индекс и создаёт коммит.
