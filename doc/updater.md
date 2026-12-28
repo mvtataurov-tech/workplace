@@ -13,8 +13,9 @@
    любого релиза.
 2. `ApplyUpdate(release)`:
    - выбирает ассет `<имя бинарника>-<os>-<arch>[.exe]`
-     (например `workplace-linux-amd64`, `workplace-windows-amd64.exe`)
-     и парную подпись `<ассет>.minisig`;
+     (например `workplace-web-linux-amd64`, `workplace-web-windows-amd64.exe`)
+     и парную подпись `<ассет>.minisig`. Переименовывать скачанный файл не
+     нужно: работают и `workplace-web`, и `workplace-web-linux-amd64`;
    - проверяет подпись через `github.com/jedisct1/go-minisign`
      встроенным публичным ключом — без валидной подписи бинарник не меняется;
    - заменяет бинарник через `github.com/inconshreveable/go-update`:
@@ -53,7 +54,7 @@
    go build -ldflags "\
      -X github.com/mvtataurov-tech/workplace/internal/version.Version=v1.2.3 \
      -X github.com/mvtataurov-tech/workplace/internal/updater.DefaultPublicKey=<строка ключа>" \
-     -o workplace-linux-amd64 ./cmd/workplace-web
+     -o workplace-web-linux-amd64 ./cmd/workplace-web
    ```
 
    Пустой ключ запрещает обновление (fail-closed): бинарник без ключа
@@ -62,7 +63,7 @@
 3. Подпишите каждый ассет и приложите `.minisig` к релизу:
 
    ```sh
-   minisign -Sm workplace-linux-amd64 -s workplace.key
+   minisign -Sm workplace-web-linux-amd64 -s workplace.key
    ```
 
    Имена ассетов: `workplace-<os>-<arch>[.exe]` и `<ассет>.minisig`
