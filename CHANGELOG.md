@@ -5,6 +5,27 @@
 
 ## [Unreleased]
 
+### Изменено — десктопное приложение переведено на Wails v2
+
+- `cmd/workplace-desktop` переписан с `webview_go` на Wails v2
+  (`github.com/wailsapp/wails/v2` v2.17.5): устранены мерцание при
+  ресайзе и конфликты хоткеев на Windows. Окно загружает интерфейс
+  напрямую по `http://127.0.0.1:<порт>` локального сервера
+  (`internal/web`) — SSE и WebSocket работают без изменений фронтенда.
+- Жизненный цикл сервера вынесен в `internal/desktop` (чистый Go,
+  тестируется с `-race`): запуск в `OnStartup`, graceful shutdown
+  (5 секунд) в `OnBeforeClose`, Ctrl+C/SIGTERM и падение сервера
+  закрывают окно через `runtime.Quit`.
+- DevTools отключены в релизной сборке (тег `production` — режим по
+  умолчанию `wails build`); флаг `-devtools` действует только в
+  отладочной сборке (`wails build -debug`).
+- Makefile: цели `build-desktop-wails-linux/windows/macos` через
+  `wails build -s -skipbindings` (фронтенд уже встроен в `internal/web`);
+  Windows собирается без CGO/mingw с любой ОС. CI и `run-desktop.sh`:
+  webkit2gtk-4.1 + тег `webkit2_41` (4.0 недоступен в Ubuntu 24.04+).
+- Исправлен скрытый вызов несуществующего `webCfg.Auth.configured()`
+  → экспортированный `Configured()` (не компилировался из package main).
+
 ### Добавлено — режимы работы проекта (Production / Stalker)
 
 - Доменная модель: enum `domain.ProjectMode` (`ModeProduction`,

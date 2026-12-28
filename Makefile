@@ -65,59 +65,67 @@ bench-llm:
 bench-agent:
 	$(GO) test -run='^$$' -bench=. -benchmem ./internal/app/agent/
 
-# --- Десктопное приложение (webview, CGO) ------------------------------------------
+# --- Десктопное приложение (Wails v2) ----------------------------------------------
 #
-# webview_go требует CGO_ENABLED=1 и системные WebView-библиотеки каждой ОС:
-#   Linux:   libgtk-3-dev + libwebkit2gtk-4.0-dev (pkg-config gtk+-3.0 webkit2gtk-4.0)
-#   macOS:   Xcode Command Line Tools (WKWebView — часть системы, ничего ставить не нужно)
-#   Windows: WebView2 Runtime (Win10/11); для сборки — gcc (MinGW-w64 / MSYS2 / tdm64)
+# Wails v2: WebView2 на Windows (чистый Go, CGO не нужен), WKWebView на macOS
+# (CGO, Xcode CLT), WebKitGTK на Linux (CGO, libgtk-3-dev + libwebkit2gtk).
 #
-# Особенности кросс-компиляции (CGO отключить нельзя — webview это C/C++):
-#   • linux/amd64 — нативно на Linux; кросс с других ОС требует тулчейна
-#     с pkg-config-файлами gtk+-3.0 и webkit2gtk-4.0 (PKG_CONFIG_PATH /
-#     PKG_CONFIG_SYSROOT_DIR) — на практике редкость, собирайте на целевой ОС.
-#   • darwin/arm64|amd64 — собирайте на macOS с Xcode CLT; кросс с Linux
-#     возможен только через osxcross + macOS SDK (framework WebKit).
-#   • windows/amd64 — кросс с Linux/macOS: CC=x86_64-w64-mingw32-gcc
-#     (пакет mingw-w64); на нативной Windows CC не нужен — Go сам найдёт gcc.
-#     webview_go статически линкует mswebview2, отдельная сборка не требуется.
+# Linux: webkit2gtk-4.0 (Debian 12 / Ubuntu 22.04) либо webkit2gtk-4.1
+# (Ubuntu 24.04+) — для 4.1 нужен тег сборки webkit2_41 (определяется ниже).
+# Релизная сборка — тег production: DevTools (F12/Ctrl+Shift+I) отключены.
+#
+# wails CLI: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.5
+# Фронтенд уже встроен в internal/web и обслуживается локальным HTTP-сервером,
+# поэтому npm-сборка не нужна: wails build -s (skip frontend) -skipbindings.
+# Результат wails build — в cmd/workplace-desktop/build/bin/.
+#
+# Кросс-сборка:
+#   • windows/amd64 — с любой ОС без CGO (go-webview2 — чистый Go);
+#   • darwin/arm64|amd64 — только на macOS с Xcode CLT (CGO + WebKit framework);
+#   • linux — нативно; кросс требует тулчейн с pkg-config целевой GTK/WebKit.
 DESKTOP_PKG := ./cmd/workplace-desktop
+DESKTOP_DIR := cmd/workplace-desktop
 BIN_DIR     := bin
+WAILS       ?= wails
 
 LINUX_ARCH   ?= amd64
 MACOS_ARCH   ?= arm64           # arm64 | amd64
 WINDOWS_ARCH ?= amd64
-CC_WINDOWS   ?=                 # кросс с Linux/macOS: x86_64-w64-mingw32-gcc
 
-.PHONY: build-desktop build-desktop-linux build-desktop-macos build-desktop-windows run-desktop clean-desktop
+# Теги нативной сборки: production отключает DevTools; webkit2_41 — если
+# в системе нет webkit2gtk-4.0 (Ubuntu 24.04+). На Windows/macOS тег безвреден.
+DESKTOP_TAGS := production $(shell pkg-config --exists webkit2gtk-4.0 2>/dev/null || echo webkit2_41)
 
-# Нативная десктопная сборка под текущую ОС — самый надёжный путь.
+.PHONY: build-desktop build-desktop-wails-linux build-desktop-wails-windows build-desktop-wails-macos run-desktop clean-desktop
+
+# Нативная релизная сборка под текущую ОС (быстрый путь, без wails CLI).
 build-desktop:
-	CGO_ENABLED=1 go build -trimpath -o $(BIN_DIR)/workplace-desktop $(DESKTOP_PKG)
+	CGO_ENABLED=1 go build -trimpath -tags "$(DESKTOP_TAGS)" -ldflags="-s -w" \
+		-o $(BIN_DIR)/workplace-desktop $(DESKTOP_PKG)
 
-# Linux. На нативном хосте CC не нужен; для кросса — тулчейн и pkg-config
-# целевой системы (gtk+-3.0, webkit2gtk-4.0).
-build-desktop-linux:
-	CGO_ENABLED=1 GOOS=linux GOARCH=$(LINUX_ARCH) \
-		go build -trimpath -ldflags="-s -w" \
-		-o $(BIN_DIR)/workplace-desktop-linux-$(LINUX_ARCH) $(DESKTOP_PKG)
+# Linux через wails build. На нативном хосте; для webkit2gtk-4.1 — тег webkit2_41.
+build-desktop-wails-linux:
+	cd $(DESKTOP_DIR) && $(WAILS) build -platform linux/$(LINUX_ARCH) \
+		-s -skipbindings -m -trimpath -tags "$(DESKTOP_TAGS)" \
+		-o workplace-desktop-linux-$(LINUX_ARCH)
 
-# macOS. Выполнять на Mac с Xcode CLT; архитектура — MACOS_ARCH=arm64|amd64.
-build-desktop-macos:
-	CGO_ENABLED=1 GOOS=darwin GOARCH=$(MACOS_ARCH) \
-		go build -trimpath -ldflags="-s -w" \
-		-o $(BIN_DIR)/workplace-desktop-darwin-$(MACOS_ARCH) $(DESKTOP_PKG)
+# Windows через wails build. Кросс с Linux/macOS не требует CGO/mingw;
+# на нативной Windows — WebView2 Runtime входит в Win10/11.
+build-desktop-wails-windows:
+	cd $(DESKTOP_DIR) && $(WAILS) build -platform windows/$(WINDOWS_ARCH) \
+		-s -skipbindings -m -trimpath \
+		-o workplace-desktop-windows-$(WINDOWS_ARCH).exe
 
-# Windows. Нативно — gcc в PATH (CC_WINDOWS пуст); кросс с Linux/macOS:
-#   make build-desktop-windows CC_WINDOWS=x86_64-w64-mingw32-gcc
-build-desktop-windows:
-	CGO_ENABLED=1 GOOS=windows GOARCH=$(WINDOWS_ARCH) $(if $(CC_WINDOWS),CC=$(CC_WINDOWS)) \
-		go build -trimpath -ldflags="-s -w" \
-		-o $(BIN_DIR)/workplace-desktop-windows-$(WINDOWS_ARCH).exe $(DESKTOP_PKG)
+# macOS через wails build. Выполнять на Mac с Xcode CLT; архитектура —
+# MACOS_ARCH=arm64|amd64 (универсальный бинарник: -platform darwin/universal).
+build-desktop-wails-macos:
+	cd $(DESKTOP_DIR) && $(WAILS) build -platform darwin/$(MACOS_ARCH) \
+		-s -skipbindings -m -trimpath \
+		-o workplace-desktop-darwin-$(MACOS_ARCH)
 
 # Сборка + запуск под текущую ОС (режим разработки).
 run-desktop:
 	./scripts/run-desktop.sh
 
 clean-desktop:
-	rm -rf $(BIN_DIR)
+	rm -rf $(BIN_DIR) $(DESKTOP_DIR)/build/bin

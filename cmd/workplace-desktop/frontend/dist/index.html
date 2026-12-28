@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workplace</title>
+<style>
+  /* Фон совпадает с --bg интерфейса (internal/web/static/style.css),
+     чтобы переадресация на локальный сервер проходила без вспышки. */
+  :root { color-scheme: light dark; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    background: #f6f7f9; color: #6a7280;
+    font: 14px/1.4 system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    body { background: #1f2124; color: #a0a6b0; }
+  }
+</style>
+</head>
+<body>Загрузка Workplace…</body>
+</html>

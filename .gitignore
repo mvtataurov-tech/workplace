@@ -10,3 +10,7 @@
 # Отчёты о покрытии
 coverage.out
 coverage.html
+
+# Артефакты сборки
+bin/
+cmd/workplace-desktop/build/bin/

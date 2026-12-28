@@ -18,18 +18,26 @@ if [ ! -f go.sum ]; then
 	go mod tidy
 fi
 
-# Проверка системных зависимостей webview_go (CGO) — предупреждаем заранее,
-# чтобы ошибка сборки не выглядела загадочной.
+# Проверка системных зависимостей Wails v2 (CGO на Linux/macOS) —
+# предупреждаем заранее, чтобы ошибка сборки не выглядела загадочной.
+TAGS="production"
 case "$(uname -s)" in
 	Linux)
 		if command -v pkg-config >/dev/null 2>&1; then
-			for pkg in gtk+-3.0 webkit2gtk-4.0; do
-				if ! pkg-config --exists "$pkg"; then
-					echo "==> предупреждение: $pkg не найден (pkg-config)"
-					echo "    Ubuntu/Debian: sudo apt install libgtk-3-dev libwebkit2gtk-4.0-dev"
-					echo "    Fedora:        sudo dnf install gtk3-devel webkit2gtk4.0-devel gcc-c++"
-				fi
-			done
+			if ! pkg-config --exists gtk+-3.0; then
+				echo "==> предупреждение: gtk+-3.0 не найден (pkg-config)"
+				echo "    Ubuntu/Debian: sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev"
+				echo "    Fedora:        sudo dnf install gtk3-devel webkit2gtk4.1-devel gcc-c++"
+			fi
+			if pkg-config --exists webkit2gtk-4.0; then
+				: # Debian 12 / Ubuntu 22.04 — тег не нужен
+			elif pkg-config --exists webkit2gtk-4.1; then
+				TAGS="$TAGS webkit2_41" # Ubuntu 24.04+
+			else
+				echo "==> предупреждение: webkit2gtk-4.0/4.1 не найден (pkg-config)"
+				echo "    Ubuntu/Debian: sudo apt install libwebkit2gtk-4.1-dev"
+				echo "    Fedora:        sudo dnf install webkit2gtk4.1-devel"
+			fi
 		else
 			echo "==> предупреждение: pkg-config не найден — CGO-сборка может упасть"
 		fi
@@ -41,9 +49,9 @@ case "$(uname -s)" in
 		;;
 esac
 
-echo "==> Сборка workplace-desktop (CGO_ENABLED=1)"
+echo "==> Сборка workplace-desktop (CGO_ENABLED=1, tags: $TAGS)"
 mkdir -p bin
-CGO_ENABLED=1 go build -trimpath -o bin/workplace-desktop ./cmd/workplace-desktop
+CGO_ENABLED=1 go build -trimpath -tags "$TAGS" -o bin/workplace-desktop ./cmd/workplace-desktop
 
 echo "==> Запуск (аргументы: $*)"
 # exec — процесс заменяет оболочку: сигналы терминала (Ctrl+C, SIGHUP)

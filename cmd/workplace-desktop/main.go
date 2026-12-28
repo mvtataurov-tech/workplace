@@ -1,15 +1,24 @@
-// Точка входа десктопного приложения workplace: запускает веб-сервер
-// из internal/web в фоновом режиме и открывает его в нативном окне
-// (github.com/webview/webview_go: GTK/WebKit2 на Linux, WKWebView на
-// macOS, WebView2 на Windows).
+// Точка входа десктопного приложения workplace на Wails v2: запускает
+// веб-сервер из internal/web в фоновом режиме и открывает его интерфейс
+// в нативном окне (WebView2 на Windows, WKWebView на macOS, WebKitGTK
+// на Linux).
+//
+// Окно загружает интерфейс напрямую по http://127.0.0.1:<порт>: SSE и
+// WebSocket работают как в браузере, фронтенд не требует изменений.
+// Встроенная страница-заглушка (frontend/dist) лишь переадресует окно
+// на локальный сервер в OnDomReady.
 //
 // Запуск:
 //
-//	go run ./cmd/workplace-desktop                       # окно 1200x800, порт — эфемерный
-//	go run ./cmd/workplace-desktop -width 1440 -height 900
-//	go run ./cmd/workplace-desktop -dir /path/to/project
-//	go run ./cmd/workplace-desktop -devtools             # панель разработчика webview
-//	go run ./cmd/workplace-desktop -debug-addr 127.0.0.1:6060   # pprof + /metrics
+//	go run -tags production ./cmd/workplace-desktop            # окно 1200x800, порт — эфемерный
+//	go run -tags production ./cmd/workplace-desktop -width 1440 -height 900
+//	go run -tags production ./cmd/workplace-desktop -dir /path/to/project
+//	go run -tags production ./cmd/workplace-desktop -debug-addr 127.0.0.1:6060   # pprof + /metrics
+//
+// DevTools: флаг -devtools действует только в отладочной сборке
+// (wails build -debug либо go build без -tags production). В релизной
+// сборке (тег production — режим по умолчанию у wails build)
+// F12/Ctrl+Shift+I отключены.
 //
 // Порт по умолчанию — 127.0.0.1:0: ОС выбирает свободный порт, поэтому
 // несколько окон и параллельный workplace-web не конфликтуют.
@@ -17,15 +26,16 @@
 // Завершение: закрытие окна или Ctrl+C/SIGTERM → graceful shutdown
 // HTTP-сервера (5 секунд на активные SSE-стримы и сборки).
 //
-// Системные требования (CGO):
+// Системные требования:
 //
-//	Linux:   libgtk-3-dev, libwebkit2gtk-4.0-dev (Debian/Ubuntu)
-//	Windows: WebView2 Runtime (входит в Win10/11)
-//	macOS:   нативный WKWebView (ничего ставить не нужно)
+//	Linux:   libgtk-3-dev + libwebkit2gtk-4.0-dev (или 4.1 + тег webkit2_41)
+//	Windows: WebView2 Runtime (входит в Win10/11); сборка без CGO
+//	macOS:   Xcode Command Line Tools (WKWebView — часть системы)
 package main
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -34,12 +44,17 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
-	"github.com/webview/webview_go"
+	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"github.com/mvtataurov-tech/workplace/internal/app"
+	"github.com/mvtataurov-tech/workplace/internal/desktop"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/git"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/llm"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/shell"
@@ -48,6 +63,11 @@ import (
 	"github.com/mvtataurov-tech/workplace/internal/web"
 )
 
+// assets — страница-заглушка до переадресации на локальный сервер.
+//
+//go:embed all:frontend/dist
+var assets embed.FS
+
 const (
 	// defaultConfigPath — файл настроек LLM по умолчанию.
 	defaultConfigPath = ".workplace/llm.json"
@@ -55,6 +75,8 @@ const (
 	defaultHistoryPath = ".workplace/chat-history.json"
 	// windowTitle — заголовок нативного окна.
 	windowTitle = "Workplace"
+	// shutdownTimeout — grace period активным SSE-стримам и сборкам.
+	shutdownTimeout = 5 * time.Second
 )
 
 func main() {
@@ -73,7 +95,7 @@ func main() {
 	winWidth := flag.Int("width", 1200, "ширина окна, px")
 	winHeight := flag.Int("height", 800, "высота окна, px")
 	devtools := flag.Bool("devtools", false,
-		"панель разработчика webview (DevTools)")
+		"панель разработчика при старте (только отладочная сборка; в релизе игнорируется)")
 	debugAddr := flag.String("debug-addr", os.Getenv(observability.EnvDebugAddr),
 		"адрес debug-сервера: /debug/pprof/* и /metrics (пусто — выключен; env WORKPLACE_DEBUG_ADDR)")
 	flag.Parse()
@@ -90,12 +112,12 @@ func main() {
 	}
 
 	// Защита от случайного наружного exposure (как в cmd/workplace-web).
-	if !web.IsLoopbackAddr(listenAddr) && !*allowRemote && !(webCfg.Auth.Enabled && webCfg.Auth.configured()) {
+	if !web.IsLoopbackAddr(listenAddr) && !*allowRemote && !(webCfg.Auth.Enabled && webCfg.Auth.Configured()) {
 		fmt.Fprintf(os.Stderr, "адрес %q доступен не только с этого компьютера, а авторизации нет.\n"+
 			"Используйте 127.0.0.1:порт, включите auth в %s или добавьте -allow-remote.\n", listenAddr, *webConfigPath)
 		os.Exit(2)
 	}
-	if webCfg.Auth.Enabled && !webCfg.Auth.configured() {
+	if webCfg.Auth.Enabled && !webCfg.Auth.Configured() {
 		fmt.Fprintf(os.Stderr, "предупреждение: auth включён, но ключ/пароль не задан — проверка пропускается\n")
 	}
 
@@ -162,89 +184,114 @@ func main() {
 	}
 
 	// Слушаем до создания окна: при порте 0 ОС сразу отдаёт свободный
-	// порт, и URL для webview известен заранее. Ошибку bind видим до окна.
+	// порт, и URL для окна известен заранее. Ошибку bind видим до окна.
 	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ошибка прослушивания %s: %v\n", listenAddr, err)
 		os.Exit(1)
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	appURL := fmt.Sprintf("http://127.0.0.1:%d/", port)
 
 	// Контекст запросов — производный от сигнального: по Ctrl+C/SIGTERM
 	// активные стримы и сборки отменяются, соединения закрываются.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	reqCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	httpSrv := &http.Server{
-		Addr:              ln.Addr().String(),
-		Handler:           srv,
-		ReadHeaderTimeout: 10 * time.Second,
-		// WriteTimeout не задаём: SSE-ответ живёт столько, сколько генерируется.
-	}
-	httpSrv.BaseContext = func(net.Listener) context.Context { return ctx }
-
-	serveErr := make(chan error, 1)
-	go func() { serveErr <- httpSrv.Serve(ln) }()
-
-	// Нативное окно. webview.New на Linux без GTK/WebKit2 паникует —
-	// превращаем панику в понятную ошибку.
-	w, err := newWindow(*devtools)
-	if err != nil {
-		_ = httpSrv.Close()
-		fmt.Fprintf(os.Stderr, "ошибка окна: %v\n", err)
-		os.Exit(1)
-	}
-	defer w.Destroy() // после выхода из Run обязательный destroy
-	w.SetTitle(windowTitle)
-	w.SetSize(*winWidth, *winHeight, webview.HintNone)
-	w.Navigate(appURL)
-
 	authLabel := "выкл"
-	if webCfg.Auth.Enabled && webCfg.Auth.configured() {
+	if webCfg.Auth.Enabled && webCfg.Auth.Configured() {
 		authLabel = string(webCfg.Auth.Type) + " " + maskSecretForLog(&webCfg)
 	}
-	fmt.Printf("workplace-desktop: %s  окно %dx%d  (настройки: %s, история: %s, сессии: %s, auth: %s)\n",
-		appURL, *winWidth, *winHeight, *configPath, historyLabel(*historyPath), sessionsDir, authLabel)
 
-	// Триггеры выхода: сигнал ОС или падение сервера — закрываем окно
-	// (Terminate безопасен из фоновой горутины).
-	go func() {
-		select {
-		case <-ctx.Done(): // Ctrl+C / SIGTERM
-			w.Terminate()
-		case err := <-serveErr:
-			if err != nil && !errors.Is(err, http.ErrServerClosed) {
-				fmt.Fprintf(os.Stderr, "workplace-desktop: сервер: %v\n", err)
-			}
-			w.Terminate()
-		}
-	}()
+	d := &desktopApp{
+		reqCtx:  reqCtx,
+		ln:      ln,
+		handler: srv,
+		logLine: fmt.Sprintf("окно %dx%d  (настройки: %s, история: %s, сессии: %s, auth: %s)",
+			*winWidth, *winHeight, *configPath, historyLabel(*historyPath), sessionsDir, authLabel),
+	}
 
-	// Блокируем main-поток до закрытия окна (требование GTK/Cocoa).
-	w.Run()
-
-	// Окно закрыто — graceful shutdown сервера: активные SSE и сборки
-	// получают 5 секунд, затем принудительное закрытие.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
-		_ = httpSrv.Close() // активные стримы не ждём
+	// wails.Run блокирует main-поток до закрытия окна (требование GTK/Cocoa).
+	// Запуск сервера — OnStartup, навигация на локальный URL — OnDomReady,
+	// graceful shutdown — OnBeforeClose (закрытие по крестику).
+	if err := wails.Run(&options.App{
+		Title:            windowTitle,
+		Width:            *winWidth,
+		Height:           *winHeight,
+		BackgroundColour: &options.RGBA{R: 246, G: 247, B: 249, A: 255},
+		AssetServer:      &assetserver.Options{Assets: assets},
+		OnStartup:        d.startup,
+		OnDomReady:       d.domReady,
+		OnBeforeClose:    d.beforeClose,
+		// Debug-опции игнорируются в релизной сборке (тег production):
+		// DevTools и хоткеи F12/Ctrl+Shift+I в ней отключены самим Wails.
+		Debug: options.Debug{OpenInspectorOnStartup: *devtools},
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "ошибка окна: %v\n", err)
+		os.Exit(1)
 	}
 	fmt.Fprintln(os.Stderr, "workplace-desktop: остановлен")
 }
 
-// newWindow создаёт нативное окно webview. На Linux без GTK3/WebKit2
-// библиотека паникует внутри webview.New — перехватываем и возвращаем
-// ошибку с подсказкой по зависимостям.
-func newWindow(devtools bool) (wv webview.WebView, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("webview: создание окна не удалось (%v); "+
-				"Linux: libgtk-3-dev + libwebkit2gtk-4.0-dev, Windows: WebView2 Runtime", r)
+// desktopApp связывает колбэки окна Wails с жизненным циклом HTTP-сервера.
+type desktopApp struct {
+	reqCtx  context.Context // базовый контекст запросов (сигнальный)
+	ln      net.Listener    // готовый listener (bind проверен до окна)
+	handler http.Handler    // веб-сервер internal/web
+	logLine string          // строка стартового лога
+
+	mu  sync.Mutex // защищает srv: колбэки окна и watchdog из разных горутин
+	srv *desktop.Server
+}
+
+// startup запускает HTTP-сервер и следит за триггерами выхода: сигнал ОС
+// или неожиданная остановка сервера закрывают окно (runtime.Quit безопасен
+// из фоновой горутины).
+func (d *desktopApp) startup(ctx context.Context) {
+	srv := desktop.Start(d.reqCtx, d.ln, d.handler)
+	d.mu.Lock()
+	d.srv = srv
+	d.mu.Unlock()
+
+	fmt.Printf("workplace-desktop: %s  %s\n", srv.URL(), d.logLine)
+
+	go func() {
+		select {
+		case <-d.reqCtx.Done(): // Ctrl+C / SIGTERM
+		case err := <-srv.Done():
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				fmt.Fprintf(os.Stderr, "workplace-desktop: сервер: %v\n", err)
+			}
 		}
+		runtime.Quit(ctx)
 	}()
-	return webview.New(devtools), nil
+	// Сигнал мог прийти ещё до старта окна — не оставляем его без реакции.
+	if d.reqCtx.Err() != nil {
+		runtime.Quit(ctx)
+	}
+}
+
+// domReady переадресует окно-заглушку на локальный сервер. Прямая
+// навигация (а не прокси через AssetServer) сохраняет origin http:// —
+// SSE и WebSocket фронтенда работают без изменений.
+func (d *desktopApp) domReady(ctx context.Context) {
+	d.mu.Lock()
+	url := d.srv.URL()
+	d.mu.Unlock()
+	runtime.WindowExecJS(ctx, fmt.Sprintf("window.location.replace(%q);", url))
+}
+
+// beforeClose завершает сервер при закрытии окна: активные SSE и сборки
+// получают 5 секунд, затем принудительное закрытие. Возврат false —
+// закрытие окна не предотвращается.
+func (d *desktopApp) beforeClose(context.Context) (prevent bool) {
+	d.mu.Lock()
+	srv := d.srv
+	d.mu.Unlock()
+	if srv != nil {
+		if err := srv.Shutdown(shutdownTimeout); err != nil {
+			fmt.Fprintf(os.Stderr, "workplace-desktop: остановка сервера: %v\n", err)
+		}
+	}
+	return false
 }
 
 func historyLabel(p string) string {

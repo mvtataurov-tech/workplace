@@ -2,7 +2,7 @@
 
 Десктопное приложение — рабочее место с навигацией по этапам жизненного цикла разработки, чат-панелью с LLM, хранилищем артефактов, git-менеджером, генерацией кода по историям, shell runner для сборки, **генерацией CI/CD workflow** и **AI-агентом** с инструментами.
 
-HTTP-сервер (`internal/web/`) запускается в фоновом режиме на `127.0.0.1` (эфемерный порт) и открывается в **нативном окне** через [webview](https://github.com/webview/webview_go): WebKitGTK на Linux, WKWebView на macOS, WebView2 на Windows. Тот же сервер доступен и в браузере (`cmd/workplace-web`).
+HTTP-сервер (`internal/web/`) запускается в фоновом режиме на `127.0.0.1` (эфемерный порт) и открывается в **нативном окне** через [Wails v2](https://wails.io): WebKitGTK на Linux, WKWebView на macOS, WebView2 на Windows. Окно загружает интерфейс напрямую по `http://127.0.0.1:<порт>` — SSE и WebSocket работают как в браузере. Тот же сервер доступен и в браузере (`cmd/workplace-web`).
 
 > 📋 **Полный перечень требований:** [doc/requirements.md](doc/requirements.md) · [doc/shell-runner.md](doc/shell-runner.md) · [doc/cicd.md](doc/cicd.md) · [doc/task-tracker.md](doc/task-tracker.md) · [doc/ui.md](doc/ui.md) · [doc/agent.md](doc/agent.md)
 
@@ -32,7 +32,7 @@ HTTP-сервер (`internal/web/`) запускается в фоновом р�
 |---|---|
 | Запуск | `./scripts/run-desktop.sh` или `make run-desktop` |
 | Размер окна | флаги `-width` / `-height` (по умолчанию 1200×800) |
-| DevTools | флаг `-devtools` (панель разработчика webview) |
+| DevTools | флаг `-devtools` — только отладочная сборка (`wails build -debug`); в релизе отключены |
 | Другой проект | флаг `-dir /path/to/project` |
 | Отладка | `-debug-addr 127.0.0.1:6060` → pprof + `/metrics` |
 | Закрытие | крестик окна — graceful shutdown сервера; Ctrl+C в терминале тоже корректно завершает |
@@ -57,8 +57,9 @@ HTTP-сервер (`internal/web/`) запускается в фоновом р�
 ## Структура проекта
 
 ```
-cmd/workplace-desktop/main.go     — точка входа десктопного приложения:
-                                    фоновый HTTP-сервер + нативное окно (webview)
+cmd/workplace-desktop/main.go     — точка входа десктопного приложения (Wails v2):
+                                    фоновый HTTP-сервер + нативное окно
+internal/desktop/                 — жизненный цикл HTTP-сервера окна (start/shutdown)
 cmd/workplace-web/main.go         — веб-режим в браузере (тот же сервер, без окна)
 cmd/llmdemo/main.go               — демо LLM-клиента (потоковый вывод)
 cmd/migrate-tasks/main.go         — миграция метаданных задач .md → SQLite
@@ -106,10 +107,10 @@ chmod +x scripts/*.sh             # один раз (или запускать �
 ./scripts/run-desktop.sh -config configs/llm-studio.example.json  # LM Studio / Ollama
 make build-desktop                # бинарник → bin/workplace-desktop
 
-# Кросс-сборка под ОС (CGO_ENABLED=1, см. комментарии в Makefile):
-make build-desktop-linux          # Linux:   libgtk-3-dev + libwebkit2gtk-4.0-dev
-make build-desktop-macos          # macOS:   Xcode Command Line Tools (на Mac)
-make build-desktop-windows CC_WINDOWS=x86_64-w64-mingw32-gcc   # Windows: WebView2 Runtime
+# Сборки через Wails v2 (wails CLI: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.5):
+make build-desktop-wails-linux    # Linux:   libgtk-3-dev + libwebkit2gtk-4.0/4.1-dev
+make build-desktop-wails-macos    # macOS:   Xcode Command Line Tools (на Mac)
+make build-desktop-wails-windows  # Windows: без CGO, кросс с любой ОС; WebView2 Runtime
 
 # Тесты
 ./scripts/test.sh
@@ -369,7 +370,7 @@ res, err := a.Run(ctx, "Создай файл hello.txt")
 
 ## Десктопное приложение и веб-режим
 
-**Десктоп** (`cmd/workplace-desktop`): `./scripts/run-desktop.sh` собирает бинарник и открывает нативное окно. HTTP-сервер слушает `127.0.0.1` на эфемерном порту (порт 0 — свободный выбирает ОС), поэтому несколько окон и параллельный веб-режим не конфликтуют. Закрытие окна или Ctrl+C — graceful shutdown сервера (5 секунд на активные SSE-стримы). Флаги: `-width`, `-height`, `-devtools`, `-dir`, `-config`, `-debug-addr`. Кросс-сборка: `make build-desktop-linux/macos/windows` (CGO; подробности и системные требования — в Makefile).
+**Десктоп** (`cmd/workplace-desktop`, Wails v2): `./scripts/run-desktop.sh` собирает бинарник и открывает нативное окно. HTTP-сервер слушает `127.0.0.1` на эфемерном порту (порт 0 — свободный выбирает ОС), поэтому несколько окон и параллельный веб-режим не конфликтуют; окно загружает интерфейс напрямую по `http://127.0.0.1:<порт>` (SSE и WebSocket без изменений фронтенда). Закрытие окна или Ctrl+C — graceful shutdown сервера (5 секунд на активные SSE-стримы). Флаги: `-width`, `-height`, `-devtools` (только отладочная сборка), `-dir`, `-config`, `-debug-addr`. Релизные сборки: `make build-desktop-wails-linux/macos/windows` (`wails build`, тег `production` отключает DevTools; подробности и системные требования — в Makefile).
 
 **Веб-режим** (`cmd/workplace-web`): `./scripts/run-web.sh` → `http://127.0.0.1:8080` — тот же интерфейс в браузере: чат со стримингом по SSE, прогресс-бар, отмена, повтор и окно «Настройки». Подробности и API — в [doc/web.md](doc/web.md).
 
