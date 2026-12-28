@@ -814,7 +814,11 @@ func wrapError(op string, err error) error {
 	// Ошибка самого API (неверный ключ, лимиты и т.п.).
 	var apiErr *openai.APIError
 	if errors.As(err, &apiErr) {
-		return fmt.Errorf("%s: ошибка API [%s]: %s", op, apiErr.Code, apiErr.Message)
+		// Code — any: бывает строкой, числом или отсутствует.
+		if apiErr.Code == nil {
+			return fmt.Errorf("%s: ошибка API (HTTP %d): %s", op, apiErr.HTTPStatusCode, apiErr.Message)
+		}
+		return fmt.Errorf("%s: ошибка API [%v]: %s", op, apiErr.Code, apiErr.Message)
 	}
 
 	// Сетевые ошибки (соединение отклонено, DNS и т.п.).
