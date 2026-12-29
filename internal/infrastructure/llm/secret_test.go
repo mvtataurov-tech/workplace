@@ -2,6 +2,7 @@ package llm
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -61,6 +62,26 @@ func TestLoadConfigEncryptedWrongPassword(t *testing.T) {
 	assert.ErrorIs(t, err, crypto.ErrDecryptionFailed)
 	_, err = LoadConfigOptional(path)
 	assert.ErrorIs(t, err, crypto.ErrDecryptionFailed)
+}
+
+// TestLoadConfigEnvAPIKeyBeatsBadPassword — ключ задан через окружение, а в
+// файле конверт с чужим мастер-паролем: окружение важнее файла, поэтому
+// LoadConfig не падает. ReadFileConfig (без знания об окружении) — падает.
+func TestLoadConfigEnvAPIKeyBeatsBadPassword(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "llm.json")
+
+	t.Setenv(EnvMasterPassword, "password-a")
+	require.NoError(t, SaveConfig(path, Config{Endpoint: "http://h/v1", APIKey: "sk-file", Model: "m"}))
+
+	t.Setenv(EnvMasterPassword, "password-b")
+	t.Setenv(EnvAPIKey, "env-key")
+
+	cfg, err := LoadConfig(path)
+	require.NoError(t, err, "нерасшифруемый ключ в файле не должен ронять загрузку")
+	assert.Equal(t, "env-key", cfg.APIKey)
+
+	_, err = ReadFileConfig(path)
+	assert.ErrorIs(t, err, crypto.ErrDecryptionFailed, "чтение только файла об ошибке знает")
 }
 
 // TestLoadConfigPlaintextKeyCompat — файлы с открытым ключом (созданные до
@@ -125,6 +146,22 @@ func TestMasterPasswordMachineIDFallback(t *testing.T) {
 	assert.Equal(t, "sk-x", cfg.APIKey)
 }
 
+// TestMachineIDPlatformFallback — файлов Linux нет, работает платформенный
+// источник (IOPlatformUUID на macOS, MachineGuid на Windows).
+func TestMachineIDPlatformFallback(t *testing.T) {
+	t.Setenv(EnvMasterPassword, "")
+	overrideMachineIDFiles(t, []string{filepath.Join(t.TempDir(), "none")})
+	platformMachineID = func() (string, error) { return "mac-platform-uuid", nil }
+
+	id, err := machineID()
+	require.NoError(t, err)
+	assert.Equal(t, "mac-platform-uuid", id)
+
+	password, err := masterPassword()
+	require.NoError(t, err)
+	assert.Equal(t, "mac-platform-uuid", password)
+}
+
 // TestMasterPasswordUnavailable — нет ни пароля, ни идентификатора машины:
 // понятная ошибка вместо шифрования пустым паролем.
 func TestMasterPasswordUnavailable(t *testing.T) {
@@ -163,10 +200,15 @@ func TestEncryptAPIKeyPassthrough(t *testing.T) {
 	assert.Equal(t, "plain-key", got, "открытый ключ проходит без расшифровки")
 }
 
-// overrideMachineIDFiles подменяет источники идентификатора машины на время теста.
+// overrideMachineIDFiles подменяет источники идентификатора машины на время теста:
+// и список файлов, и платформенный источник. Без второго подмаза fallback нашёл бы
+// настоящую машину (ioreg/reg query), и поведение теста зависело бы от ОС.
 func overrideMachineIDFiles(t *testing.T, files []string) {
 	t.Helper()
-	old := machineIDFiles
+	oldFiles, oldPlatform := machineIDFiles, platformMachineID
 	machineIDFiles = files
-	t.Cleanup(func() { machineIDFiles = old })
+	platformMachineID = func() (string, error) { return "", errors.New("платформенный источник недоступен (тест)") }
+	t.Cleanup(func() {
+		machineIDFiles, platformMachineID = oldFiles, oldPlatform
+	})
 }
