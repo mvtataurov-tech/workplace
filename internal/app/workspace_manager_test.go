@@ -4,6 +4,7 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -117,7 +118,7 @@ func TestWorkspaceSwitchWaitTimeout(t *testing.T) {
 	elapsed := time.Since(start)
 
 	assert.Less(t, elapsed, 300*time.Millisecond,
-		"переключение должно вернуться по таймауту, а не ждать operation")
+		"переключение должно вернуться по таймауту, а не ждать залипшую операцию")
 	assert.Equal(t, e.dirB, e.wm.Dir())
 }
 
@@ -128,10 +129,10 @@ func TestWorkspaceSwitchValidation(t *testing.T) {
 	require.NoError(t, os.WriteFile(file, []byte("x"), 0o644))
 
 	cases := map[string]string{
-		"пустой путь":        "",
-		"пробелы":            "   ",
-		"директория не найдена": filepath.Join(t.TempDir(), "нет-такого"),
-		"не директория":      file,
+		"пустой путь":              "",
+		"пробелы":                  "   ",
+		"директория не найдена":    filepath.Join(t.TempDir(), "нет-такого"),
+		"не директория":            file,
 	}
 	for name, path := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -156,13 +157,10 @@ func TestWorkspaceSwitchSameDirNoop(t *testing.T) {
 }
 
 // Многократные переключения не оставляют горутин (критерий приемки: отсутствие
-// утечек памяти/горутин; детальный heap-профиль — cmd/pprof, -debug-addr).
+// утечек; детальный heap-профиль — pprof через -debug-addr).
 func TestWorkspaceSwitchNoGoroutineLeaks(t *testing.T) {
 	e := newWSEnv(t)
-	for i := range 5 { // прогрев: фоновые горутины тестового рантайма
-		_ = i
-	}
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond) // прогрев фоновых горутин тестового рантайма
 	baseline := runtime.NumGoroutine()
 
 	for i := range 20 {
