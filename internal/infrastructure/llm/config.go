@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,9 @@ const (
 	EnvAPIKey   = "WORKPLACE_LLM_API_KEY"  // ключ API
 	EnvModel    = "WORKPLACE_LLM_MODEL"    // модель по умолчанию
 
+	// EnvProvider — метка провайдера: ollama, openai, lmstudio и т.п.
+	EnvProvider = "WORKPLACE_LLM_PROVIDER"
+
 	// EnvMaxTokens — лимит токенов ответа (положительное число).
 	EnvMaxTokens = "WORKPLACE_LLM_MAX_TOKENS"
 
@@ -32,25 +36,48 @@ const (
 )
 
 // Значения конфигурации по умолчанию.
+//
+// По умолчанию — локальный Ollama: начиная с версии 0.1.30 он отдаёт
+// OpenAI-совместимый эндпоинт http://127.0.0.1:11435/v1
+// (/v1/chat/completions, /v1/models), ключ API не требуется.
 const (
-	DefaultEndpoint = "https://api.openai.com/v1"
-	DefaultModel    = "gpt-3.5-turbo"
-	DefaultTimeout  = 60 * time.Second
+	// DefaultProvider — провайдер по умолчанию.
+	DefaultProvider = "ollama"
+
+	// DefaultEndpoint — базовый URL OpenAI-совместимого API (локальный Ollama).
+	// Другие примеры: https://api.openai.com/v1, http://localhost:1234/v1
+	// (LM Studio), http://localhost:11434/v1 (Ollama на дефолтном порту).
+	DefaultEndpoint = "http://127.0.0.1:11435/v1"
+
+	// DefaultModel — модель по умолчанию.
+	DefaultModel = "qwen2.5-coder:1.5b"
+
+	// DefaultTimeout — таймаут HTTP-запросов по умолчанию.
+	DefaultTimeout = 60 * time.Second
+
+	// DefaultLLMConfigPath — файл конфигурации LLM, создаваемый со значениями
+	// по умолчанию при первом запуске, если его нет (или он пуст).
+	DefaultLLMConfigPath = ".workplace/llm.json"
 )
 
 // Config — настройки LLM-клиента.
 type Config struct {
 	// Endpoint — базовый URL OpenAI-совместимого API.
 	// Примеры: https://api.openai.com/v1, http://localhost:1234/v1 (LM Studio),
-	// http://localhost:11434/v1 (Ollama).
+	// http://127.0.0.1:11435/v1 (Ollama, OpenAI-совместимый эндпоинт с 0.1.30).
 	Endpoint string `json:"endpoint"`
 
-	// APIKey — ключ API. Для локальных серверов можно указать любой
-	// непустой ключ или оставить пустым.
+	// APIKey — ключ API. Для локальных серверов (Ollama, LM Studio) можно
+	// оставить пустым.
 	APIKey string `json:"apiKey"`
 
 	// Model — модель по умолчанию для запросов.
 	Model string `json:"model"`
+
+	// Provider — метка провайдера: "ollama", "openai", "lmstudio" и т.п.
+	// Информационная: клиент работает с любым OpenAI-совместимым API по URL,
+	// поле заполняется автоматически созданным дефолтным конфигом.
+	Provider string `json:"provider,omitempty"`
 
 	// MaxTokens — лимит токенов ответа по умолчанию (0 — без ограничения).
 	// Используется как запрос к API и как «100 %» прогресс-бара стриминга.
@@ -83,11 +110,14 @@ type Config struct {
 	Timeout time.Duration `json:"-"`
 }
 
-// DefaultConfig возвращает конфигурацию со значениями по умолчанию (OpenAI).
+// DefaultConfig возвращает конфигурацию со значениями по умолчанию:
+// локальный Ollama (http://127.0.0.1:11435/v1, qwen2.5-coder:1.5b,
+// пустой ключ API, provider "ollama").
 func DefaultConfig() Config {
 	return Config{
 		Endpoint: DefaultEndpoint,
 		Model:    DefaultModel,
+		Provider: DefaultProvider,
 		Timeout:  DefaultTimeout,
 	}
 }
@@ -100,6 +130,9 @@ func (c Config) WithDefaults() Config {
 	}
 	if c.Model == "" {
 		c.Model = DefaultModel
+	}
+	if c.Provider == "" {
+		c.Provider = DefaultProvider
 	}
 	if c.Timeout <= 0 {
 		if c.TimeoutSeconds > 0 {
@@ -117,35 +150,21 @@ func (c Config) WithDefaults() Config {
 //
 // Приоритет источников: переменные окружения > JSON-файл > значения по умолчанию.
 //
+// Если файл отсутствует или пуст, он автоматически создаётся со значениями
+// по умолчанию (локальный Ollama: http://127.0.0.1:11435/v1,
+// qwen2.5-coder:1.5b, provider "ollama", пустой apiKey) — отсутствие файла
+// больше не ошибка. Некорректный JSON по-прежнему ошибка.
+//
 // Параметры:
 //   - path — путь к JSON-файлу; если пуст, читается только окружение.
 func LoadConfig(path string) (Config, error) {
 	cfg := DefaultConfig()
 
-	// 1. Читаем JSON-файл, если путь указан.
+	// 1. Читаем JSON-файл, если путь указан (отсутствующий/пустой создаётся).
 	if path != "" {
-		data, err := os.ReadFile(path)
+		fileCfg, apiKey, err := readConfigFile(path)
 		if err != nil {
-			return cfg, fmt.Errorf("llm: не удалось прочитать конфиг %q: %w", path, err)
-		}
-
-		var fileCfg Config
-		if err := json.Unmarshal(data, &fileCfg); err != nil {
-			return cfg, fmt.Errorf("llm: некорректный JSON в %q: %w", path, err)
-		}
-
-		// Ключ API в файле хранится зашифрованным; открытые значения
-		// (старые файлы) читаются как есть.
-		apiKey, err := decryptAPIKey(fileCfg.APIKey)
-		if err != nil {
-			// Окружение важнее файла: если ключ задан через WORKPLACE_LLM_API_KEY,
-			// нерасшифруемый apiKey в файле (чужой мастер-пароль) не должен ронять
-			// всю загрузку — предупреждаем и продолжаем.
-			if os.Getenv(EnvAPIKey) != "" && errors.Is(err, crypto.ErrDecryptionFailed) {
-				log.Printf("llm: apiKey из %q не расшифрован (%v), используем %s", path, err, EnvAPIKey)
-			} else {
-				return cfg, err
-			}
+			return cfg, err
 		}
 
 		// Непустые поля файла перекрывают значения по умолчанию.
@@ -157,6 +176,9 @@ func LoadConfig(path string) (Config, error) {
 		}
 		if fileCfg.Model != "" {
 			cfg.Model = fileCfg.Model
+		}
+		if fileCfg.Provider != "" {
+			cfg.Provider = fileCfg.Provider
 		}
 		if fileCfg.MaxTokens > 0 {
 			cfg.MaxTokens = fileCfg.MaxTokens
@@ -182,6 +204,9 @@ func LoadConfig(path string) (Config, error) {
 	if v := os.Getenv(EnvModel); v != "" {
 		cfg.Model = v
 	}
+	if v := os.Getenv(EnvProvider); v != "" {
+		cfg.Provider = strings.ToLower(strings.TrimSpace(v))
+	}
 
 	if v := os.Getenv(EnvStreamUsage); v != "" {
 		cfg.StreamUsage = parseBool(v)
@@ -196,6 +221,50 @@ func LoadConfig(path string) (Config, error) {
 	}
 
 	return cfg.WithDefaults(), nil
+}
+
+// readConfigFile читает JSON-файл конфигурации: endpoint, model, provider и
+// остальные поля + расшифрованный ключ API.
+//
+// Отсутствующий или пустой (состоящий только из пробелов) файл создаётся
+// со значениями по умолчанию (DefaultConfig) и используется как прочитанный;
+// ошибка записи на диск не фатальна — дефолты останутся в памяти.
+// Возвращает структуру файла и открытый ключ API.
+func readConfigFile(path string) (fileCfg Config, apiKey string, err error) {
+	data, readErr := os.ReadFile(path)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return fileCfg, apiKey, fmt.Errorf("llm: не удалось прочитать конфиг %q: %w", path, readErr)
+	}
+
+	if readErr != nil || len(bytes.TrimSpace(data)) == 0 {
+		// Файла нет или он пуст: создаём дефолтный и работаем с дефолтами.
+		if wErr := SaveConfig(path, DefaultConfig()); wErr != nil {
+			log.Printf("llm: не удалось создать конфиг %q со значениями по умолчанию: %v", path, wErr)
+		} else {
+			log.Printf("llm: конфиг %q создан со значениями по умолчанию (endpoint=%s, model=%s, provider=%s)",
+				path, DefaultEndpoint, DefaultModel, DefaultProvider)
+		}
+		return DefaultConfig(), "", nil
+	}
+
+	if err := json.Unmarshal(data, &fileCfg); err != nil {
+		return fileCfg, apiKey, fmt.Errorf("llm: некорректный JSON в %q: %w", path, err)
+	}
+
+	// Ключ API в файле хранится зашифрованным; открытые значения
+	// (старые файлы) читаются как есть.
+	apiKey, err = decryptAPIKey(fileCfg.APIKey)
+	if err != nil {
+		// Окружение важнее файла: если ключ задан через WORKPLACE_LLM_API_KEY,
+		// нерасшифруемый apiKey в файле (чужой мастер-пароль) не должен ронять
+		// всю загрузку — предупреждаем и продолжаем.
+		if os.Getenv(EnvAPIKey) != "" && errors.Is(err, crypto.ErrDecryptionFailed) {
+			log.Printf("llm: apiKey из %q не расшифрован (%v), используем %s", path, err, EnvAPIKey)
+		} else {
+			return fileCfg, apiKey, err
+		}
+	}
+	return fileCfg, apiKey, nil
 }
 
 // parseBool — «1», «true», «yes», «on» (без учёта регистра) дают true.
@@ -216,6 +285,7 @@ func EnvOverrides() []string {
 		EnvEndpoint:    "endpoint",
 		EnvAPIKey:      "apiKey",
 		EnvModel:       "model",
+		EnvProvider:    "provider",
 		EnvMaxTokens:   "maxTokens",
 		EnvStreamUsage: "streamUsage",
 	} {
@@ -296,14 +366,10 @@ func SaveConfig(path string, cfg Config) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// LoadConfigOptional работает как LoadConfig, но отсутствие файла — не
-// ошибка: тогда используются окружение и значения по умолчанию.
+// LoadConfigOptional работает как LoadConfig: отсутствие файла больше не
+// ошибка — файл создаётся со значениями по умолчанию (Ollama). Оставлена
+// для совместимости с вызывающим кодом.
 func LoadConfigOptional(path string) (Config, error) {
-	if path != "" {
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			path = ""
-		}
-	}
 	return LoadConfig(path)
 }
 

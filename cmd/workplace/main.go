@@ -11,6 +11,11 @@
 //	# Отладка: pprof + метрики Prometheus на 127.0.0.1:6060
 //	go run ./cmd/workplace -debug-addr 127.0.0.1:6060
 //
+// Конфигурация LLM: если файл .workplace/llm.json отсутствует или пуст,
+// он автоматически создаётся со значениями по умолчанию — локальный Ollama
+// (http://127.0.0.1:11435/v1, qwen2.5-coder:1.5b, provider "ollama",
+// пустой apiKey). Переменные окружения WORKPLACE_LLM_* перекрывают файл.
+//
 // Таск-трекер: метаданные задач хранятся в SQLite (.workplace/tasks.db);
 // стор выбирается при создании App (ui.NewAppWithConfig → app.InitTaskStore):
 // SQLite-first, при недоступной БД — fallback на файловое хранилище.
@@ -35,12 +40,15 @@ import (
 )
 
 func main() {
-	configPath := flag.String("config", "", "путь к JSON-конфигурации LLM (endpoint, apiKey, model)")
+	configPath := flag.String("config", llm.DefaultLLMConfigPath,
+		"путь к JSON-конфигурации LLM (endpoint, apiKey, model, provider); "+
+			"при отсутствии или пустоте файл создаётся со значениями по умолчанию (локальный Ollama)")
 	debugAddr := flag.String("debug-addr", os.Getenv(observability.EnvDebugAddr),
 		"адрес debug-сервера: /debug/pprof/* и /metrics (пусто — выключен; env WORKPLACE_DEBUG_ADDR)")
 	flag.Parse()
 
 	// Загружаем конфигурацию LLM: JSON-файл + переменные окружения.
+	// Отсутствующий файл создаётся со значениями по умолчанию.
 	cfg, err := llm.LoadConfig(*configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ошибка загрузки конфига LLM: %v\n", err)
