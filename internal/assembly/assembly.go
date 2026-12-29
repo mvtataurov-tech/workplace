@@ -3,6 +3,7 @@
 package assembly
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -31,6 +32,11 @@ type Deps struct {
 	// выключено): файловые инструменты агента регистрируются для перепривязки
 	// корня при переключении проекта.
 	Workspace *app.WorkspaceManager
+	// Ctx — корневой сигнальный контекст приложения (SIGINT/SIGTERM из
+	// точки входа): передаётся сервису агента, чтобы при остановке активные
+	// сессии и их shell-процессы получали отмену и не выживали после
+	// завершения сервера (nil — context.Background()).
+	Ctx context.Context
 }
 
 // ProjectsAndAgent создаёт менеджер проектов и сервис AI-агента. Провайдер
@@ -101,6 +107,13 @@ func ProjectsAndAgent(d Deps) (*app.ProjectManager, *web.AgentService) {
 		for _, t := range []tools.RootSetter{fileRead, fileWrite, fileList, fileSearch} {
 			svc.RegisterFileTool(t)
 		}
+	}
+	// Сквозной сигнальный контекст: SIGINT/SIGTERM отменяет корневой контекст
+	// точки входа, и активные сессии агента (горутины ReAct-цикла и shell-
+	// процессы внутри инструментов) получают отмену при остановке — см.
+	// cmd/workplace-desktop/main.go.
+	if d.Ctx != nil {
+		svc.SetRootContext(d.Ctx)
 	}
 	return projects, svc
 }

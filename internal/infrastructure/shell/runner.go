@@ -156,7 +156,7 @@ var suspiciousPatterns = []struct {
 //     «echo cm0… | base64 -d | sh»;
 //   - длинный base64-подобный blob, скормленный shell (напрямую или через
 //     декодер);
-//   - вложенный вызов интерпретатора с флагом -c: «sh -c "…"», «bash -lc»;
+//   - вложенный вызов интерпретатора с флагом -c: «sh -c \"…\"», «bash -lc»;
 //   - heredoc, скормленный shell-интерпретатору: «bash <<EOF … EOF»;
 //   - загрузка и выполнение через альтернативные операторы («;», «&&», «||»)
 //     или редирект во временный файл: «curl … > /tmp/x && bash /tmp/x».
@@ -167,7 +167,7 @@ var guardPatterns = []struct {
 	{regexp.MustCompile(`(?i)\b(?:base64|uudecode|xxd(?:\s+-r)?|openssl\s+(?:enc|base64|dec)\b)[^|;&\n]*\|\s*(?:sudo\s+)?(?:ba|z|k|da)?sh\b`), "конвейер декодера в shell (base64/xxd/openssl → sh)"},
 	{regexp.MustCompile(`(?i)[A-Za-z0-9+/]{24,}={0,2}[^|;&\n]*(?:\|\s*(?:base64|uudecode)[^|;&\n]*)?\|\s*(?:sudo\s+)?(?:ba|z|k|da)?sh\b`), "base64-подобный blob, скормленный shell"},
 	{regexp.MustCompile(`(?i)(?:^|[\s;&|(])(?:(?:/[\w.@-]+)+/)?(?:ba|z|k|da)?sh\s+(?:-{1,2}[a-zA-Z]+\s+)*-{1,2}[a-zA-Z]*c[a-zA-Z]*\b`), "вложенный вызов интерпретатора (sh/bash … -c)"},
-	{regexp.MustCompile(`(?i)(?:^|[\s;&|])(?:ba|z|k|da)?sh\s+<<-?\s*['"]?\w`), "heredoc, скормленный shell-интерпретатору"},
+	{regexp.MustCompile(`(?i)(?:^|[\s;&|])(?:ba|z|k|da)?sh\s+<<-?\s*['\"]?\w`), "heredoc, скормленный shell-интерпретатору"},
 	{regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^;&\n]*?(?:&&|\|\||;)\s*(?:sudo\s+)?(?:ba|z|k|da)?sh\b`), "загрузка и выполнение через оператор (curl/wget … && … sh)"},
 }
 
@@ -253,6 +253,18 @@ func WithAllowedPrefixes(prefixes []string) Option {
 	}
 }
 
+// WithBaseContext задаёт базовый контекст раннера. Команды, запущенные с
+// «голым» context.Background() — без отмены (вызовы из фоновых сервисов:
+// агент, планировщик, — у которых нет контекста запроса), наследуют отмену
+// базового контекста: например, сигнального контекста приложения
+// (SIGINT/SIGTERM), чтобы shell-процессы не выживали после остановки
+// сервера. Явный контекст вызывающего сохраняется без изменений.
+// По умолчанию выключена (nil → context.Background(), обратная
+// совместимость).
+func WithBaseContext(ctx context.Context) Option {
+	return func(r *Runner) { r.baseCtx = ctx }
+}
+
 // --- Runner ---------------------------------------------------------------
 
 // Runner — реализация ShellRunner на базе os/exec:
@@ -265,6 +277,7 @@ type Runner struct {
 	timeout         time.Duration
 	noGuard         bool     // guard отключён опцией WithoutCommandGuard
 	allowedPrefixes []string // строгий whitelist (опция WithAllowedPrefixes)
+	baseCtx         context.Context // базовый контекст (опция WithBaseContext; nil — Background)
 }
 
 var _ ErrorShellRunner = (*Runner)(nil)
@@ -276,6 +289,18 @@ func NewShellRunner(opts ...Option) *Runner {
 		opt(r)
 	}
 	return r
+}
+
+// withBase подменяет «голый» context.Background() базовым контекстом
+// раннера (опция WithBaseContext): вызовы фоновых сервисов без контекста
+// запроса наследуют отмену приложения (SIGINT/SIGTERM). context.Background
+// — singleton, сравнение интерфейсов корректно; любой явный контекст
+// вызывающего сохраняется как есть.
+func (r *Runner) withBase(ctx context.Context) context.Context {
+	if r.baseCtx != nil && ctx == context.Background() {
+		return r.baseCtx
+	}
+	return ctx
 }
 
 // newCmd создаёт команду с shell, рабочей директорией и таймаутом.
@@ -353,7 +378,7 @@ func (r *Runner) strictWhitelistReason(command string) string {
 }
 
 // prefixAllowed — разрешён ли первый токен сегмента. Префикс совпадает, если
-// равен токену («go») или является именем бинарника по пути («/usr/bin/go»).
+// равен токену («go») или является именем бинарника по пути («/usr/bin/go»).  
 func (r *Runner) prefixAllowed(word string) bool {
 	for _, p := range r.allowedPrefixes {
 		p = strings.TrimSpace(p)
@@ -457,6 +482,10 @@ func (r *Runner) RunConfirmed(ctx context.Context, command, workDir string) (*Sh
 }
 
 func (r *Runner) run(ctx context.Context, command, workDir string, guarded bool) (*ShellResult, error) {
+	// «Голый» Background заменяется базовым контекстом раннера
+	// (WithBaseContext): отмена приложения доходит до shell-процесса.
+	ctx = r.withBase(ctx)
+
 	if err := r.checkGuard(command, guarded); err != nil {
 		return nil, err
 	}
@@ -519,6 +548,10 @@ func (r *Runner) Stream(ctx context.Context, command, workDir string) (<-chan st
 // сканеры получают EOF и завершаются — утечки горутин нет; cmd.Wait()
 // вызывается строго после readers.Wait().
 func (r *Runner) StreamEx(ctx context.Context, command, workDir string) (<-chan string, <-chan string, <-chan error, error) {
+	// «Голый» Background заменяется базовым контекстом раннера
+	// (WithBaseContext): отмена приложения доходит до shell-процесса.
+	ctx = r.withBase(ctx)
+
 	if err := r.checkGuard(command, true); err != nil {
 		return nil, nil, nil, err
 	}
