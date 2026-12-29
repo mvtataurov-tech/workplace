@@ -27,6 +27,10 @@ type Deps struct {
 	Artifacts  *storage.FileStore
 	Tasks      *app.TaskService
 	Shell      *shell.Runner
+	// Workspace — менеджер воркспейсов (nil — переключение на лету
+	// выключено): файловые инструменты агента регистрируются для перепривязки
+	// корня при переключении проекта.
+	Workspace *app.WorkspaceManager
 }
 
 // ProjectsAndAgent создаёт менеджер проектов и сервис AI-агента. Провайдер
@@ -61,12 +65,14 @@ func ProjectsAndAgent(d Deps) (*app.ProjectManager, *web.AgentService) {
 		cfg = &agent.AgentConfig{}
 	}
 	registry := agent.NewToolRegistry()
-	// Файловые инструменты не входят в NewAdvancedTools.
+	// Файловые инструменты не входят в NewAdvancedTools. Инстансы сохраняются:
+	// при переключении воркспейса их корень перепривязывается (RebindDir).
+	fileRead := tools.NewFileReadTool(d.ProjectDir)
+	fileWrite := tools.NewFileWriteTool(d.ProjectDir)
+	fileList := tools.NewFileListTool(d.ProjectDir)
+	fileSearch := tools.NewFileSearchTool(d.ProjectDir, d.Shell)
 	if err := tools.RegisterAll(registry,
-		tools.NewFileReadTool(d.ProjectDir),
-		tools.NewFileWriteTool(d.ProjectDir),
-		tools.NewFileListTool(d.ProjectDir),
-		tools.NewFileSearchTool(d.ProjectDir, d.Shell),
+		fileRead, fileWrite, fileList, fileSearch,
 	); err != nil {
 		fmt.Fprintf(os.Stderr, "предупреждение: инструменты агента: %v\n", err)
 	}
@@ -88,5 +94,13 @@ func ProjectsAndAgent(d Deps) (*app.ProjectManager, *web.AgentService) {
 	svc.SetLogger(log)
 	// Изоляция workspace: stash изменений пользователя + ветка agent/wip-*.
 	svc.SetGitManager(d.Git)
+	// Менеджер воркспейсов: поколенческий контекст сессий, ожидание при
+	// переключении и перепривязка корней файловых инструментов.
+	if d.Workspace != nil {
+		svc.SetWorkspace(d.Workspace)
+		for _, t := range []tools.RootSetter{fileRead, fileWrite, fileList, fileSearch} {
+			svc.RegisterFileTool(t)
+		}
+	}
 	return projects, svc
 }

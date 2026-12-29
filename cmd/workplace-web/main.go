@@ -51,7 +51,7 @@ const defaultHistoryPath = ".workplace/chat-history.json"
 
 func main() {
 	addr := flag.String("addr", "", "адрес прослушивания (host:port; по умолчанию из web-конфига)")
-	configPath := flag.String("config", defaultConfigPath, "JSON-файл настроек LLM (его редактирует окно «Настройки")
+	configPath := flag.String("config", defaultConfigPath, "JSON-файл настроек LLM (его редактирует окно «Настройки»)")
 	historyPath := flag.String("history", defaultHistoryPath, "файл истории чата (пустая строка — не сохранять между запусками)")
 	projectDir := flag.String("dir", ".", "корень проекта (.workplace/, git-репозиторий, сборка)")
 	webConfigPath := flag.String("web-config", web.DefaultWebConfigPath, "YAML-конфигурация веб-сервера (секция web)")
@@ -108,7 +108,8 @@ func main() {
 			fmt.Fprintf(os.Stderr, "предупреждение: debug-сервер %s: %v\n", *debugAddr, dErr)
 		} else {
 			defer func() { _ = srv.Shutdown(context.Background()) }()
-			fmt.Printf("workplace-web: pprof — http://%s/debug/pprof/ , метрики — http://%s/metrics\n", *debugAddr, *debugAddr)
+			fmt.Printf("workplace-web: pprof — http://%s/debug/pprof/ , метрики — http://%s/metrics\n",
+				*debugAddr, *debugAddr)
 		}
 	}
 
@@ -117,6 +118,17 @@ func main() {
 	artifactStore := storage.NewFileStore(storeDir)
 	taskStore := storage.NewTaskStore(storeDir)
 	gitMgr := git.NewGitManager(*projectDir)
+
+	// Менеджер воркспейсов: переключение контекста приложения на лету
+	// (POST /api/v1/workspace/switch, выбор проекта в UI). Хранит активные
+	// инстансы сервисов; SwitchWorkspace отменяет фоновые задачи, ждёт их
+	// завершения (5 секунд) и перепривязывает GitManager/хранилища к новому
+	// пути — StageManager и TaskService следуют за перепривязкой.
+	workspace := app.NewWorkspaceManager(*projectDir, app.WorkspaceDeps{
+		Git:       gitMgr,
+		Artifacts: artifactStore,
+		TaskStore: taskStore,
+	})
 
 	// Прикладной слой.
 	stageMgr := app.NewStageManager(artifactStore, gitMgr)
@@ -130,6 +142,7 @@ func main() {
 	projectMgr, agentSvc := assembly.ProjectsAndAgent(assembly.Deps{
 		ProjectDir: *projectDir, Project: project, Git: gitMgr,
 		Artifacts: artifactStore, Tasks: taskSvc, Shell: shellRunner,
+		Workspace: workspace,
 	})
 
 	// Сессии: persistence в .workplace/sessions/, TTL из конфигурации.
@@ -156,6 +169,7 @@ func main() {
 		CI:           ciGen,
 		Agent:        agentSvc,
 		Updater:      upd,
+		Workspace:    workspace,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ошибка настройки: %v\n", err)
