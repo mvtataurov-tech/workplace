@@ -62,8 +62,8 @@ func loadHistory(path string) []llm.Message {
 	}
 	msgs := make([]llm.Message, 0, len(f.Messages))
 	for _, m := range f.Messages {
-		if (m.Role == "user" || m.Role == "assistant") && m.Content != "" {
-			msgs = append(msgs, llm.Message{Role: m.Role, Content: m.Content})
+		if (m.Role == "user" || m.Role == "assistant") && m.Text != "" {
+			msgs = append(msgs, llm.Message{Role: m.Role, Content: m.Text})
 		}
 	}
 	return trimHistory(msgs)
@@ -83,7 +83,7 @@ func saveHistory(path string, h []llm.Message) error {
 	}
 	f := historyFile{Version: historyVersion, Messages: make([]messageDTO, 0, len(h))}
 	for _, m := range h {
-		f.Messages = append(f.Messages, messageDTO{Role: m.Role, Content: m.Content})
+		f.Messages = append(f.Messages, messageDTO{Role: m.Role, Text: m.Content})
 	}
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {

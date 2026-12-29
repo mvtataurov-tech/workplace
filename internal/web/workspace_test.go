@@ -103,7 +103,7 @@ func TestWorkspaceCurrentAndSwitch(t *testing.T) {
 // Критерий приемки: данные UI (дерево задач) после переключения — из нового
 // проекта; кэш дерева инвалидирован слушателем OnSwitch.
 func TestWorkspaceSwitchShowsNewProjectData(t *testing.T) {
-	e, wm, dirA, dirB := newWorkspaceEnv(t, true)
+	e, wm, _, dirB := newWorkspaceEnv(t, true)
 	taskStore := wm.TaskStore()
 
 	wsSeedFeature(t, taskStore, "feat-a", "Фича проекта A")

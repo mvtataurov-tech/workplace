@@ -285,7 +285,8 @@ func main() {
 			*winWidth, *winHeight, *configPath, historyLabel(*historyPath), sessionsDir, authLabel),
 		Quit: runtime.Quit,
 		Navigate: func(ctx context.Context, url string) error {
-			return runtime.WindowExecJS(ctx, fmt.Sprintf("window.location.replace(%q);", url))
+			runtime.WindowExecJS(ctx, fmt.Sprintf("window.location.replace(%q);", url))
+			return nil
 		},
 	})
 

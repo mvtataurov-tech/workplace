@@ -462,7 +462,7 @@ func (s *AgentService) Run(req AgentRunRequest) (*webAgentSession, error) {
 		// Наблюдатель освобождается при завершении сессии, чтобы не держать
 		// контекст воркспейса (context.AfterFunc — Go 1.21+).
 		stopWatch := context.AfterFunc(s.workspace.BackgroundContext(), cancel)
-		_ = context.AfterFunc(ctx, stopWatch)
+		_ = context.AfterFunc(ctx, func() { stopWatch() })
 	}
 	usage := agent.NewUsageGuard(sec.MaxTokensPerSession, sec.MaxCostUSD)
 

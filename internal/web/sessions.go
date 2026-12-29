@@ -87,7 +87,7 @@ func (s *Server) handleSessionState(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	chat := make([]messageDTO, 0, len(s.history))
 	for _, m := range s.history {
-		chat = append(chat, messageDTO{Role: m.Role, Content: m.Content})
+		chat = append(chat, messageDTO{Role: m.Role, Text: m.Content})
 	}
 	s.mu.Unlock()
 

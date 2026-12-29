@@ -236,7 +236,7 @@ func TestProvisionerEnsureModelPulls(t *testing.T) {
 	defer srv.Close()
 
 	prog := &progressCollector{}
-	prov := NewOllamaProvisioner(OllamaOptions{
+	prov := NewOllamaProvisioner(ProvisionOptions{
 		Host:       strings.TrimPrefix(srv.URL, "http://"),
 		Model:      DefaultOllamaModel,
 		OnProgress: prog.fn(),
@@ -269,7 +269,7 @@ func TestProvisionerEnsureModelSkipsWhenPresent(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	prov := NewOllamaProvisioner(OllamaOptions{
+	prov := NewOllamaProvisioner(ProvisionOptions{
 		Host:  strings.TrimPrefix(srv.URL, "http://"),
 		Model: DefaultOllamaModel,
 	})
@@ -317,7 +317,7 @@ func TestProvisionerEnsureBinaryDownloads(t *testing.T) {
 	defer srv.Close()
 
 	prog := &progressCollector{}
-	prov := NewOllamaProvisioner(OllamaOptions{
+	prov := NewOllamaProvisioner(ProvisionOptions{
 		APIURL:     srv.URL + "/manifest",
 		Retries:    3,
 		OnProgress: prog.fn(),
@@ -352,7 +352,7 @@ func TestProvisionerEnsureBinarySkipsWhenPresent(t *testing.T) {
 	require.NoError(t, os.WriteFile(binPath, []byte("#!/bin/sh\n"), 0o755))
 
 	prog := &progressCollector{}
-	prov := NewOllamaProvisioner(OllamaOptions{
+	prov := NewOllamaProvisioner(ProvisionOptions{
 		// APIURL — заведомо мёртвый: если до сети дойдёт, тест упадёт по ошибке.
 		APIURL:     "http://127.0.0.1:1/manifest",
 		OnProgress: prog.fn(),

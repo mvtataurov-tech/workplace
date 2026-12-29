@@ -472,7 +472,11 @@ func extractZip(src, root string) error {
 	}
 	defer f.Close()
 
-	zr, err := zip.NewReader(f, f.Size())
+	stat, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("статус архива: %w", err)
+	}
+	zr, err := zip.NewReader(f, stat.Size())
 	if err != nil {
 		return fmt.Errorf("чтение zip: %w", err)
 	}
@@ -749,7 +753,8 @@ func humanBytes(n int64) string {
 	const unit = 1024
 	units := []string{"B", "KB", "MB", "GB"}
 	v := float64(n)
-	for i := 1; i < len(units) && v >= unit; i++ {
+	var i int
+	for i = 1; i < len(units) && v >= unit; i++ {
 		v /= unit
 	}
 	return fmt.Sprintf("%.1f %s", v, units[i])
