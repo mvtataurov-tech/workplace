@@ -387,7 +387,7 @@ func ensureLocalLLM(appCtxCh <-chan context.Context, provCtx context.Context,
 	// видит установленным и пропускает скачивание ~1 GB с GitHub. В сборке
 	// без цели make (go build / go run) встроенного бинарника нет — это
 	// no-op, и провижинер скачает его сам. Ошибка распаковки тоже не фатальна:
-	// провижинер повторит установку下载-путём.
+	// провижинер повторит установку скачиванием с GitHub.
 	if _, err := extractBundledOllama(workDir); err != nil {
 		fmt.Fprintf(os.Stderr,
 			"workplace-desktop: распаковка встроенной Ollama: %v (скачаю с GitHub)\n", err)
