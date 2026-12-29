@@ -53,9 +53,9 @@ func newWorkspaceEnv(t *testing.T, withManager bool) (*env, *app.WorkspaceManage
 	return &env{srv: s, ts: ts, llm: f}, wm, dirA, dirB
 }
 
-// seedFeature — фича в хранилище задач проекта (данные для проверки
+// wsSeedFeature — фича в хранилище задач проекта (данные для проверки
 // переключения дерева).
-func seedFeature(t *testing.T, store *storage.TaskStore, id, title string) {
+func wsSeedFeature(t *testing.T, store *storage.TaskStore, id, title string) {
 	t.Helper()
 	require.NoError(t, store.SaveFeature(&domain.Feature{
 		ID:       id,
@@ -106,10 +106,10 @@ func TestWorkspaceSwitchShowsNewProjectData(t *testing.T) {
 	e, wm, dirA, dirB := newWorkspaceEnv(t, true)
 	taskStore := wm.TaskStore()
 
-	seedFeature(t, taskStore, "feat-a", "Фича проекта A")
+	wsSeedFeature(t, taskStore, "feat-a", "Фича проекта A")
 	// Фичи проекта B: отдельное хранилище пишет в .workplace директории B;
 	// после переключения общее хранилище читает оттуда же.
-	seedFeature(t, storage.NewTaskStore(filepath.Join(dirB, storage.DefaultDir)), "feat-b", "Фича проекта B")
+	wsSeedFeature(t, storage.NewTaskStore(filepath.Join(dirB, storage.DefaultDir)), "feat-b", "Фича проекта B")
 
 	_, body := e.do(t, "GET", "/api/tasks/tree", "")
 	assert.Contains(t, body, "feat-a")

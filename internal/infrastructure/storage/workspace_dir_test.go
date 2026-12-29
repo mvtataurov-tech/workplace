@@ -10,8 +10,9 @@ import (
 	"github.com/mvtataurov-tech/workplace/internal/domain"
 )
 
-// SetDir перепривязывает хранилище к другому каталогу (переключение
-// воркспейса): Dir() обновлён, чтение и запись идут в новый каталог.
+// SetDir перепривязывает FileStore к другому каталогу (переключение
+// воркспейса): Dir() обновлён, пути файлов — в новом каталоге, индекс
+// пересоздан.
 func TestFileStoreSetDir(t *testing.T) {
 	dirA, dirB := t.TempDir(), t.TempDir()
 	s := NewFileStore(filepath.Join(dirA, DefaultDir))
@@ -20,11 +21,14 @@ func TestFileStoreSetDir(t *testing.T) {
 	s.SetDir(filepath.Join(dirB, DefaultDir))
 	assert.Equal(t, filepath.Join(dirB, DefaultDir), s.Dir())
 	assert.NotNil(t, s.index, "индекс пересоздан при перепривязке")
+	assert.Equal(t,
+		filepath.Join(dirB, DefaultDir, "x.md"),
+		s.path("x"), "пути артефактов — в новом каталоге")
 
-	// Пустое хранилище нового каталога — пустой список без ошибок.
-	list, err := s.ListByStage("epic")
-	require.NoError(t, err)
-	assert.Empty(t, list)
+	// Пустое хранилище нового каталога: чтение несуществующего артефакта —
+	// ErrNotFound, а не данные старого каталога.
+	_, err := s.Load("x")
+	assert.ErrorIs(t, err, ErrNotFound)
 }
 
 func TestTaskStoreSetDir(t *testing.T) {
