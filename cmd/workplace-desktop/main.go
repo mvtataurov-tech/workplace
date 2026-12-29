@@ -49,6 +49,13 @@
 // активные SSE-стримы и сборки отменяются сигнальным контекстом сразу),
 // затем остановка Ollama (SIGINT/Kill с grace-периодом).
 //
+// Сигнальный контекст — корневой для всего приложения: signal.NotifyContext
+// создаётся до сборки зависимостей и передаётся в shell-runner
+// (shell.WithBaseContext), AI-агент (assembly.ProjectsAndAgent → Deps.Ctx),
+// desktop.App (Options.ReqCtx) и провижининг Ollama, поэтому горутины агента
+// и shell-процессы не выживают после остановки сервера (завершаются в течение
+// desktop.DefaultShutdownTimeout — см. TestMain_GracefulShutdown_*).
+//
 // Системные требования:
 //
 //	Linux:   libgtk-3-dev + libwebkit2gtk-4.0-dev (или 4.1 + тег webkit2_41)
@@ -103,7 +110,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:0",
 		"адрес прослушивания (host:port; порт 0 — свободный выбирает ОС)")
 	configPath := flag.String("config", defaultConfigPath,
-		"JSON-файл настроек LLM (его редактирует окно «Настройки\")")
+		"JSON-файл настроек LLM (его редактирует окно «Настройки»)")
 	historyPath := flag.String("history", defaultHistoryPath,
 		"файл истории чата (пустая строка — не сохранять между запусками)")
 	projectDir := flag.String("dir", ".",
@@ -119,6 +126,14 @@ func main() {
 	debugAddr := flag.String("debug-addr", os.Getenv(observability.EnvDebugAddr),
 		"адрес debug-сервера: /debug/pprof/* и /metrics (пусто — выключен; env WORKPLACE_DEBUG_ADDR)")
 	flag.Parse()
+
+	// Корневой сигнальный контекст приложения. Создаётся до сборки
+	// зависимостей и передаётся всем долгоживущим сервисам — shell-runner,
+	// AI-агенту (assembly.ProjectsAndAgent), HTTP-серверу (desktop.App) и
+	// провижинингу Ollama: по SIGINT/SIGTERM (Ctrl+C) активные горутины и
+	// shell-процессы получают отмену и не выживают после остановки сервера.
+	rootCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
 
 	// Автообновление: до чтения конфигурации проверяем, не сорвалось ли
 	// предыдущее обновление (маркер + .old), и откатываемся при необходимости.
@@ -188,12 +203,17 @@ func main() {
 	taskSvc := app.NewTaskService(taskStore, gitMgr)
 	ciGen := app.NewCICDGenerator(gitMgr)
 	ciGen.SetOutputDir(*projectDir)
-	shellRunner := shell.NewShellRunner()
+	// Базовый контекст раннера — корневой сигнальный: shell-команды, запущенные
+	// с context.Background() (агент и фоновые инструменты), наследуют отмену
+	// SIGINT/SIGTERM и не переживают остановку сервера.
+	shellRunner := shell.NewShellRunner(shell.WithBaseContext(rootCtx))
 
-	// Проекты и AI-агент — общая сборка с веб-версией.
+	// Проекты и AI-агент — общая сборка с веб-версией. Ctx — корневой
+	// сигнальный контекст: сервис отменяет активные сессии при остановке.
 	projectMgr, agentSvc := assembly.ProjectsAndAgent(assembly.Deps{
 		ProjectDir: *projectDir, Project: project, Git: gitMgr,
 		Artifacts: artifactStore, Tasks: taskSvc, Shell: shellRunner,
+		Ctx: rootCtx,
 	})
 
 	// Сессии: persistence в .workplace/sessions/, TTL из конфигурации.
@@ -243,11 +263,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Контекст запросов — производный от сигнального: по Ctrl+C/SIGTERM
-	// активные стримы и сборки отменяются, соединения закрываются.
-	reqCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	authLabel := "выкл"
 	if webCfg.Auth.Enabled && webCfg.Auth.Configured() {
 		authLabel = string(webCfg.Auth.Type) + " " + maskSecretForLog(&webCfg)
@@ -260,8 +275,10 @@ func main() {
 	}
 
 	// Колбэки окна и graceful shutdown — в desktop.App (тестируется под -race).
+	// ReqCtx — корневой сигнальный контекст: по Ctrl+C/SIGTERM активные стримы
+	// и сборки отменяются, соединения закрываются.
 	d := desktop.NewApp(desktop.Options{
-		ReqCtx:   reqCtx,
+		ReqCtx:   rootCtx,
 		Listener: ln,
 		Handler:  srv,
 		LogLine: fmt.Sprintf("окно %dx%d  (настройки: %s, история: %s, сессии: %s, auth: %s)",
@@ -284,10 +301,11 @@ func main() {
 
 	// provCtx управляет только провижинингом (polling готовности, pull модели,
 	// ретраи): его отмена прерывает ожидание, но не убивает движок — жизненным
-	// циклом процесса владеет менеджер (Stop). Контекст создан здесь, а не в
-	// OnStartup, чтобы последовательность остановки была детерминированной,
-	// даже если окно умрёт раньше колбэка.
-	ollamaCtx, cancelOllama := context.WithCancel(context.Background())
+	// циклом процесса владеет менеджер (Stop). Производный от корневого
+	// сигнального контекста: Ctrl+C/SIGTERM прерывает и провижининг. Контекст
+	// создан здесь, а не в OnStartup, чтобы последовательность остановки была
+	// детерминированной, даже если окно умрёт раньше колбэка.
+	ollamaCtx, cancelOllama := context.WithCancel(rootCtx)
 	defer cancelOllama()
 
 	// appCtxCh доставляет Wails-контекст из OnStartup в горутину провижининга:
