@@ -8,6 +8,11 @@
 // Встроенная страница-заглушка (frontend/dist) лишь переадресует окно
 // на локальный сервер в OnDomReady.
 //
+// Жизненным циклом окна управляет desktop.App (internal/desktop): там
+// колбэки, watchdog выхода и graceful shutdown — без зависимости от GUI,
+// поэтому проверяется go test -race. Здесь остаётся только сборка зависимостей
+// и обвязка к runtime.Quit / runtime.WindowExecJS.
+//
 // Запуск:
 //
 //	go run -tags production ./cmd/workplace-desktop            # окно 1200x800, порт — эфемерный
@@ -17,14 +22,16 @@
 //
 // DevTools: флаг -devtools действует только в отладочной сборке
 // (wails build -debug либо go build без -tags production). В релизной
-// сборке (тег production — режим по умолчанию у wails build)
-// F12/Ctrl+Shift+I отключены.
+// сборке (тег production — режим по умолчанию у wails build) F12/Ctrl+Shift+I
+// отключены; теги production проставлены во всех целях Makefile явно, а не
+// расчитаны на дефолт CLI.
 //
 // Порт по умолчанию — 127.0.0.1:0: ОС выбирает свободный порт, поэтому
 // несколько окон и параллельный workplace-web не конфликтуют.
 //
 // Завершение: закрытие окна или Ctrl+C/SIGTERM → graceful shutdown
-// HTTP-сервера (5 секунд на активные SSE-стримы и сборки).
+// HTTP-сервера (окно — до 2 секунд, чтобы не подвисать в GUI-потоке;
+// активные SSE-стримы и сборки отменяются сигнальным контекстом сразу).
 //
 // Системные требования:
 //
@@ -36,17 +43,13 @@ package main
 import (
 	"context"
 	"embed"
-	"errors"
 	"flag"
 	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sync"
 	"syscall"
-	"time"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -78,8 +81,6 @@ const (
 	defaultHistoryPath = ".workplace/chat-history.json"
 	// windowTitle — заголовок нативного окна.
 	windowTitle = "Workplace"
-	// shutdownTimeout — grace period активным SSE-стримам и сборкам.
-	shutdownTimeout = 5 * time.Second
 )
 
 func main() {
@@ -218,8 +219,8 @@ func main() {
 		fmt.Fprintf(os.Stderr, "предупреждение: подтверждение обновления: %v\n", err)
 	}
 
-	// Слушаем до создания окна: при порте 0 ОС сразу отдаёт свободный
-	// порт, и URL для окна известен заранее. Ошибку bind видим до окна.
+	// Слушаем до создания окна: при порте 0 ОС сразу отдаёт свободный порт,
+	// и URL для окна известен заранее. Ошибку bind видим до окна.
 	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ошибка прослушивания %s: %v\n", listenAddr, err)
@@ -236,26 +237,35 @@ func main() {
 		authLabel = string(webCfg.Auth.Type) + " " + maskSecretForLog(&webCfg)
 	}
 
-	d := &desktopApp{
-		reqCtx:  reqCtx,
-		ln:      ln,
-		handler: srv,
-		logLine: fmt.Sprintf("окно %dx%d  (настройки: %s, история: %s, сессии: %s, auth: %s)",
-			*winWidth, *winHeight, *configPath, historyLabel(*historyPath), sessionsDir, authLabel),
+	// Фон окна — цвет заглушки, чтобы переадресация не давала вспышку.
+	bgR, bgG, bgB, err := desktop.ParseHexColor(desktop.StubBackgroundLight)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "предупреждение: %v\n", err)
 	}
 
+	// Колбэки окна и graceful shutdown — в desktop.App (тестируется под -race).
+	d := desktop.NewApp(desktop.Options{
+		ReqCtx:   reqCtx,
+		Listener: ln,
+		Handler:  srv,
+		LogLine: fmt.Sprintf("окно %dx%d  (настройки: %s, история: %s, сессии: %s, auth: %s)",
+			*winWidth, *winHeight, *configPath, historyLabel(*historyPath), sessionsDir, authLabel),
+		Quit: runtime.Quit,
+		Navigate: func(ctx context.Context, url string) error {
+			return runtime.WindowExecJS(ctx, fmt.Sprintf("window.location.replace(%q);", url))
+		},
+	})
+
 	// wails.Run блокирует main-поток до закрытия окна (требование GTK/Cocoa).
-	// Запуск сервера — OnStartup, навигация на локальный URL — OnDomReady,
-	// graceful shutdown — OnBeforeClose (закрытие по крестику).
 	if err := wails.Run(&options.App{
 		Title:            windowTitle,
 		Width:            *winWidth,
 		Height:           *winHeight,
-		BackgroundColour: &options.RGBA{R: 246, G: 247, B: 249, A: 255},
+		BackgroundColour: &options.RGBA{R: bgR, G: bgG, B: bgB, A: 255},
 		AssetServer:      &assetserver.Options{Assets: assets},
-		OnStartup:        d.startup,
-		OnDomReady:       d.domReady,
-		OnBeforeClose:    d.beforeClose,
+		OnStartup:        d.Startup,
+		OnDomReady:       func(ctx context.Context) { d.DomReady(ctx) },
+		OnBeforeClose:    d.BeforeClose,
 		// Debug-опции игнорируются в релизной сборке (тег production):
 		// DevTools и хоткеи F12/Ctrl+Shift+I в ней отключены самим Wails.
 		Debug: options.Debug{OpenInspectorOnStartup: *devtools},
@@ -264,69 +274,6 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Fprintln(os.Stderr, "workplace-desktop: остановлен")
-}
-
-// desktopApp связывает колбэки окна Wails с жизненным циклом HTTP-сервера.
-type desktopApp struct {
-	reqCtx  context.Context // базовый контекст запросов (сигнальный)
-	ln      net.Listener    // готовый listener (bind проверен до окна)
-	handler http.Handler    // веб-сервер internal/web
-	logLine string          // строка стартового лога
-
-	mu  sync.Mutex // защищает srv: колбэки окна и watchdog из разных горутин
-	srv *desktop.Server
-}
-
-// startup запускает HTTP-сервер и следит за триггерами выхода: сигнал ОС
-// или неожиданная остановка сервера закрывают окно (runtime.Quit безопасен
-// из фоновой горутины).
-func (d *desktopApp) startup(ctx context.Context) {
-	srv := desktop.Start(d.reqCtx, d.ln, d.handler)
-	d.mu.Lock()
-	d.srv = srv
-	d.mu.Unlock()
-
-	fmt.Printf("workplace-desktop: %s  %s\n", srv.URL(), d.logLine)
-
-	go func() {
-		select {
-		case <-d.reqCtx.Done(): // Ctrl+C / SIGTERM
-		case err := <-srv.Done():
-			if err != nil && !errors.Is(err, http.ErrServerClosed) {
-				fmt.Fprintf(os.Stderr, "workplace-desktop: сервер: %v\n", err)
-			}
-		}
-		runtime.Quit(ctx)
-	}()
-	// Сигнал мог прийти ещё до старта окна — не оставляем его без реакции.
-	if d.reqCtx.Err() != nil {
-		runtime.Quit(ctx)
-	}
-}
-
-// domReady переадресует окно-заглушку на локальный сервер. Прямая
-// навигация (а не прокси через AssetServer) сохраняет origin http:// —
-// SSE и WebSocket фронтенда работают без изменений.
-func (d *desktopApp) domReady(ctx context.Context) {
-	d.mu.Lock()
-	url := d.srv.URL()
-	d.mu.Unlock()
-	runtime.WindowExecJS(ctx, fmt.Sprintf("window.location.replace(%q);", url))
-}
-
-// beforeClose завершает сервер при закрытии окна: активные SSE и сборки
-// получают 5 секунд, затем принудительное закрытие. Возврат false —
-// закрытие окна не предотвращается.
-func (d *desktopApp) beforeClose(context.Context) (prevent bool) {
-	d.mu.Lock()
-	srv := d.srv
-	d.mu.Unlock()
-	if srv != nil {
-		if err := srv.Shutdown(shutdownTimeout); err != nil {
-			fmt.Fprintf(os.Stderr, "workplace-desktop: остановка сервера: %v\n", err)
-		}
-	}
-	return false
 }
 
 func historyLabel(p string) string {

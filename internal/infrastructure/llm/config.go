@@ -2,7 +2,9 @@ package llm
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -11,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mvtataurov-tech/workplace/internal/infrastructure/crypto"
 )
 
 // Имена переменных окружения для конфигурации.
@@ -134,7 +138,14 @@ func LoadConfig(path string) (Config, error) {
 		// (старые файлы) читаются как есть.
 		apiKey, err := decryptAPIKey(fileCfg.APIKey)
 		if err != nil {
-			return cfg, err
+			// Окружение важнее файла: если ключ задан через WORKPLACE_LLM_API_KEY,
+			// нерасшифруемый apiKey в файле (чужой мастер-пароль) не должен ронять
+			// всю загрузку — предупреждаем и продолжаем.
+			if os.Getenv(EnvAPIKey) != "" && errors.Is(err, crypto.ErrDecryptionFailed) {
+				log.Printf("llm: apiKey из %q не расшифрован (%v), используем %s", path, err, EnvAPIKey)
+			} else {
+				return cfg, err
+			}
 		}
 
 		// Непустые поля файла перекрывают значения по умолчанию.
