@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -328,10 +329,14 @@ func extractFilenameDirective(line string) (string, bool) {
 var ErrPathTraversal = errors.New("app: path traversal: путь выходит за пределы директории")
 
 // safeJoin объединяет директорию и имя файла, защищая от path traversal
-// в именах файлов, присланных LLM. Два уровня защиты:
+// в именах файлов, присланных LLM. Три уровня защиты:
 //
 //  1. Лексический: абсолютные пути и «..» запрещены (filepath.Clean + Join).
-//  2. Symlink-уровень: ближайший существующий предок результата резолвится
+//  2. OS-уровень: зарезервированные имена устройств Win32 (CON, PRN, AUX,
+//     NUL, COM1–COM9, LPT1–LPT9) и недопустимые символы имени — иначе
+//     запись падает или «уходит в устройство» непредсказуемо (см.
+//     validateFileName).
+//  3. Symlink-уровень: ближайший существующий предок результата резолвится
 //     через filepath.EvalSymlinks, и вычисленный путь проверяется на
 //     containment в dir — файл или подкаталог, оказавшийся symlink'ом на
 //     цель ВНЕ dir (созданный злоумышленником/промптом до генерации),
@@ -343,6 +348,13 @@ func safeJoin(dir, filename string) (string, error) {
 	if clean == "" || clean == "." || filepath.IsAbs(clean) ||
 		clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("app: небезопасное имя файла %q: %w", filename, ErrPathTraversal)
+	}
+
+	// OS-уровень: зарезервированные имена устройств и недопустимые
+	// символы — до Join/WriteFile, ошибка та же (ErrPathTraversal),
+	// поэтому GenerateCode обрабатывает её как обычно.
+	if err := validateFileName(clean, runtime.GOOS); err != nil {
+		return "", err
 	}
 
 	joined := filepath.Join(dir, clean)
@@ -359,6 +371,80 @@ func safeJoin(dir, filename string) (string, error) {
 	}
 
 	return joined, nil
+}
+
+// windowsReservedNames — зарезервированные имена устройств Win32: файл
+// с таким базовым именем (до ПЕРВОЙ точки, регистронезависимо) открылся
+// бы как устройство, а не как файл на диске (NUL — «пустотное» устройство,
+// COM1–COM9 / LPT1–LPT9 — порты). COM10/LPT10 и более длинные имена
+// не зарезервированы.
+var windowsReservedNames = buildWindowsReservedNames()
+
+func buildWindowsReservedNames() map[string]bool {
+	m := make(map[string]bool, 22)
+	for _, n := range []string{"CON", "PRN", "AUX", "NUL"} {
+		m[n] = true
+	}
+	for i := 1; i <= 9; i++ {
+		m[fmt.Sprintf("COM%d", i)] = true
+		m[fmt.Sprintf("LPT%d", i)] = true
+	}
+	return m
+}
+
+// validateFileName проверяет имя файла (относительный путь, уже
+// Clean'нутый) на уровне ОС целевой платформы goos:
+//
+//   - управляющие символы (0x00–0x1F, 0x7F) — запрещены на любой ОС
+//     (NUL-байт, ANSI-эскапы, переводы строк в имени);
+//   - goos == "windows": дополнительно символы < > : " | ? * (разделители
+//     к этому моменту отсечены Clean'ом, перечислены для полноты) и
+//     хвостовая точка/пробел в сегменте пути — Win32 молча отбрасывает
+//     их, и файл «записался бы под другим именем»;
+//   - goos == "windows": зарезервированные имена устройств (CON, PRN,
+//     AUX, NUL, COM1–COM9, LPT1–LPT9) в базовом имени КАЖДОГО сегмента
+//     пути (до первой точки, регистронезависимо) — запись такого «файла»
+//     ушла бы в устройство.
+//
+// При провале возвращается та же ошибка, что и на лексическом уровне
+// safeJoin, — вызывающий код (GenerateCode) обрабатывает её как обычно.
+// goos — параметр (а не зашитый runtime.GOOS), чтобы правила можно было
+// тестировать детерминированно на любой хост-ОС; safeJoin передаёт
+// runtime.GOOS.
+func validateFileName(path, goos string) error {
+	unsafe := fmt.Errorf("app: небезопасное имя файла %q: %w", path, ErrPathTraversal)
+
+	for _, r := range path {
+		if r < 0x20 || r == 0x7f {
+			return unsafe
+		}
+		if goos == "windows" {
+			switch r {
+			case '<', '>', ':', '"', '|', '?', '*':
+				return unsafe
+			}
+		}
+	}
+	if goos != "windows" {
+		return nil
+	}
+
+	for _, seg := range strings.Split(filepath.ToSlash(path), "/") {
+		if seg == "" {
+			continue
+		}
+		if last := seg[len(seg)-1]; last == ' ' || last == '.' {
+			return unsafe // Win32 отбрасывает хвостовые точку/пробел
+		}
+		stem := seg
+		if i := strings.IndexByte(stem, '.'); i >= 0 {
+			stem = stem[:i] // до первой точки — семантика Win32
+		}
+		if windowsReservedNames[strings.ToUpper(stem)] {
+			return unsafe
+		}
+	}
+	return nil
 }
 
 // resolveExisting возвращает абсолютный путь с разрешёнными symlink'ами:
