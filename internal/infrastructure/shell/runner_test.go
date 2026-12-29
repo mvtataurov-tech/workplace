@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -291,9 +292,9 @@ func TestShellRunner_GuardBypassAttempts(t *testing.T) {
 }
 
 // TestShellRunner_StrictWhitelist — опционаальный строгий whitelist
-// (WithAllowedPrefixes): разрешены только команды, начинающиеся с
-// разрешённых префиксов; blocklist игнорируется; по умолчанию опция
-// выключена (только blocklist — обратная совместимость).
+// (WithAllowedPrefixes): разрешены только команды, начинающиеся с разрешённых
+// префиксов; blocklist игнорируется; по умолчанию опция выключена (работает
+// только blocklist — обратная совместимость).
 func TestShellRunner_StrictWhitelist(t *testing.T) {
 	ctx := context.Background()
 	runner := NewShellRunner(WithAllowedPrefixes([]string{"go", "make", "npm"}))
@@ -309,7 +310,7 @@ func TestShellRunner_StrictWhitelist(t *testing.T) {
 	require.NoError(t, err, "cd-сегмент + разрешённый префикс должны проходить")
 
 	// Сегменты с чужой командой блокируются (whitelist строже blocklist'а:
-// ловит и «echo ok; rm -rf /», где echo — не префикс).
+	// ловит и «echo ok; rm -rf /», где echo — не разрешённый префикс).
 	for _, blocked := range []string{
 		"go build ./... && rm -rf /tmp/workplace-guard-z",
 		"echo ok; rm -rf /",
@@ -350,8 +351,8 @@ func TestShellRunner_StrictWhitelist(t *testing.T) {
 }
 
 // TestShellRunner_SplitSegments — разбиение команды на сегменты для строгого
-// whitelist'а: операторы ; && || | () и перевод строки, кавычки и экранирование
-// не разрывают сегмент.
+// whitelist'а: операторы ; && || | () и перевод строки; кавычки и
+// экранирование не разрывают сегмент.
 func TestShellRunner_SplitSegments(t *testing.T) {
 	segs := splitSegments("cd dir && make build ; (go test || npm test) | grep x\necho done; echo 'a ; b'")
 
@@ -362,7 +363,7 @@ func TestShellRunner_SplitSegments(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []string{
-		"cd dir", "make build", "(go test"[:0] + "go test",
+		"cd dir", "make build", "go test",
 		"npm test", "grep x", "echo done", "echo 'a ; b'",
 	}, nonEmpty)
 
