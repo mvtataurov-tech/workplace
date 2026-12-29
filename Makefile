@@ -44,7 +44,7 @@ test-ci: fmt vet test-race test-cover
 	@echo "Все проверки пройдены"
 
 # --- Бенчмарки производительности -------------------------------------------------
-
+#
 # Все бенчмарки критических путей (ListByStage, ContextBuilder, TaskSync, LLM Stream).
 bench:
 	$(GO) test -run='^$$' -bench=. -benchmem $(PKGS)
@@ -72,12 +72,16 @@ bench-agent:
 #
 # Linux: webkit2gtk-4.0 (Debian 12 / Ubuntu 22.04) либо webkit2gtk-4.1
 # (Ubuntu 24.04+) — для 4.1 нужен тег сборки webkit2_41 (определяется ниже).
-# Релизная сборка — тег production: DevTools (F12/Ctrl+Shift+I) отключены.
+#
+# Тег production отключает DevTools (F12/Ctrl+Shift+I) и проставляется явно во
+# ВСЕХ целях ниже, а не полагается на дефолт wails CLI: иначе для Windows/macOS
+# критерий «DevTools закрыты в релизе» держался бы на поведении инструмента.
 #
 # wails CLI: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.5
 # Фронтенд уже встроен в internal/web и обслуживается локальным HTTP-сервером,
 # поэтому npm-сборка не нужна: wails build -s (skip frontend) -skipbindings.
-# Результат wails build — в cmd/workplace-desktop/build/bin/.
+# В wails.json пустые frontend:install/frontend:build, поэтому -s обязателен —
+# без него CLI попытается собрать фронтенд. Результат — в cmd/workplace-desktop/build/bin/.
 #
 # Кросс-сборка:
 #   • windows/amd64 — с любой ОС без CGO (go-webview2 — чистый Go);
@@ -89,11 +93,11 @@ BIN_DIR     := bin
 WAILS       ?= wails
 
 LINUX_ARCH   ?= amd64
-MACOS_ARCH   ?= arm64           # arm64 | amd64
+MACOS_ARCH   ?= arm64           # arm64 | amd64 (универсальный: MACOS_ARCH=universal)
 WINDOWS_ARCH ?= amd64
 
 # Теги нативной сборки: production отключает DevTools; webkit2_41 — если
-# в системе нет webkit2gtk-4.0 (Ubuntu 24.04+). На Windows/macOS тег безвреден.
+# в системе нет webkit2gtk-4.0 (Ubuntu 24.04+).
 DESKTOP_TAGS := production $(shell pkg-config --exists webkit2gtk-4.0 2>/dev/null || echo webkit2_41)
 
 .PHONY: build-desktop build-desktop-wails-linux build-desktop-wails-windows build-desktop-wails-macos run-desktop clean-desktop
@@ -113,17 +117,17 @@ build-desktop-wails-linux:
 # на нативной Windows — WebView2 Runtime входит в Win10/11.
 build-desktop-wails-windows:
 	cd $(DESKTOP_DIR) && $(WAILS) build -platform windows/$(WINDOWS_ARCH) \
-		-s -skipbindings -m -trimpath \
+		-s -skipbindings -m -trimpath -tags "production" \
 		-o workplace-desktop-windows-$(WINDOWS_ARCH).exe
 
 # macOS через wails build. Выполнять на Mac с Xcode CLT; архитектура —
 # MACOS_ARCH=arm64|amd64 (универсальный бинарник: -platform darwin/universal).
 build-desktop-wails-macos:
 	cd $(DESKTOP_DIR) && $(WAILS) build -platform darwin/$(MACOS_ARCH) \
-		-s -skipbindings -m -trimpath \
+		-s -skipbindings -m -trimpath -tags "production" \
 		-o workplace-desktop-darwin-$(MACOS_ARCH)
 
-# Сборка + запуск под текущую ОС (режим разработки).
+# Сборка + запуск под текущей ОС (режим разработки).
 run-desktop:
 	./scripts/run-desktop.sh
 
