@@ -90,8 +90,8 @@ func inferArchiveKind(name string) archiveKind {
 	return kindZip
 }
 
-// ProvisionOptions — зависимости провижинера. Всё опционально: нулевая структура
-// даёт дефолтный сценарий (последний релиз GitHub, qwen2.5-coder:1.5b,
+// ProvisionOptions — зависимости провижинера. Всё опционально: нулевая
+// структура даёт дефолтный сценарий (последний релиз GitHub, qwen2.5-coder:1.5b,
 // порт 11435, лог в stdout).
 type ProvisionOptions struct {
 	// Model — имя модели для /api/pull (0 — DefaultOllamaModel).
@@ -456,10 +456,10 @@ func writeExtracted(root, rel string, r io.Reader, mode os.FileMode) error {
 	_, cerr := io.Copy(f, r)
 	cloerr := f.Close()
 	if cerr != nil {
-		return cerr
+		return fmt.Errorf("запись %s: %w", dest, cerr)
 	}
 	if cloerr != nil {
-		return cloerr
+		return fmt.Errorf("закрытие %s: %w", dest, cloerr)
 	}
 	// Режим применяется явно: OpenFile не меняет perms у существующего файла.
 	return os.Chmod(dest, mode)
@@ -483,7 +483,7 @@ func extractZip(src, root string) error {
 		}
 		rc, err := zf.Open()
 		if err != nil {
-			return fmt.Errorf("открытие %s: %w", zf.Name, err)
+			return fmt.Errorf("чтение %s: %w", zf.Name, err)
 		}
 		cerr := writeExtracted(root, rel, rc, modeFor(isBin))
 		rc.Close()
