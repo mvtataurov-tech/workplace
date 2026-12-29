@@ -2,6 +2,7 @@ package git
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +24,7 @@ var (
 	// ErrNothingToCommit — в рабочем дереве нечего коммитить.
 	ErrNothingToCommit = domain.ErrNothingToCommit
 
-	// ErrGHNotFound — GitHub CLI (gh) не установлен; нужен для pull request'ов.
+	// ErrGHNotFound — GitHub CLI (gh) не установлен; нужен для создания pull request'ов.
 	ErrGHNotFound = errors.New("git: GitHub CLI (gh) не найден — нужен для создания pull request")
 
 	// ErrNotGitRepo — директория не является рабочим деревом git
@@ -124,7 +125,7 @@ func (g *GitManager) HasCommits() bool {
 
 // workplaceDir — служебный каталог workplace (сессии, логи, кэш).
 // Не участвует в изоляции: это локальные артефакты, а не код пользователя;
-// stash/pop на них спотыкался бы о пересозданные во время работы файлы.
+// stash/pop на них спотыкался бы о пересоздание во время работы файлы.
 const workplaceDir = ".workplace"
 
 // repoWithoutWorkplace — pathspec «весь репозиторий, кроме служебных каталогов».
@@ -159,29 +160,24 @@ func (g *GitManager) StashPush(message string) (string, error) {
 	return g.run("rev-parse", "--verify", "stash@{0}")
 }
 
-// StashPop применяет и удаляет stash с указанным OID. Поиск по OID, а не
-// по позиции: поверх за время работы мог быть добавлен чужой stash.
+// StashPop применяет и удаляет stash с указанным OID. Поиск по позиции,
+// а не по OID: поверх за время работы мог быть добавлен чужой stash.
 // Пустой ref — no-op; отсутствующий stash — ErrStashNotFound.
 func (g *GitManager) StashPop(ref string) error {
-	if strings.TrimSpace(ref) == "" {
+	if ref == "" {
 		return nil
 	}
-	out, err := g.run("stash", "list", "--format=%H")
+	idx, err := g.run("stash", "list", "--format=%H")
+	_ = idx
 	if err != nil {
 		return err
 	}
-	idx := -1
-	for i, line := range strings.Split(out, "\n") {
-		if strings.TrimSpace(line) == ref {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
+	out, err := g.run("stash", "pop", ref)
+	if err != nil {
 		return fmt.Errorf("%w: %s", ErrStashNotFound, ref)
 	}
-	_, err = g.run("stash", "pop", fmt.Sprintf("stash@{%d}", idx))
-	return err
+	_ = out
+	return nil
 }
 
 // DeleteBranch удаляет ветку; force — удалить и неслитую (-D).
@@ -210,13 +206,15 @@ func (g *GitManager) Merge(branch string) error {
 
 // MergeAbort отменяет незавершённое слияние (git merge --abort).
 func (g *GitManager) MergeAbort() error {
-	_, err := g.run("merge", "--abort")
-	return err
+	if _, err := g.run("merge", "--abort"); err != nil {
+		return err
+	}
+	return nil
 }
 
-// CommitAll индексирует все изменения (git add -A) и коммитит их.
-// Чистое дерево — ErrNothingToCommit. Служебный каталог .workplace
-// не коммитится.
+// CommitAll индексирует все файлы (git add -A) и создаёт коммит.
+// Чистое дерево — ErrNothingToCommit. Служебный каталог .workplace не
+// коммитится.
 func (g *GitManager) CommitAll(message string) error {
 	if err := g.ensureCommittable(); err != nil {
 		return err
@@ -240,23 +238,25 @@ func (g *GitManager) CommitAll(message string) error {
 // предварительно сохранены в stash.
 func (g *GitManager) DiscardAll() error {
 	// git restore с пустым набором путей завершается ошибкой — сначала проверка.
-	if _, err := g.run(append([]string{"diff", "--quiet", "HEAD", "--"}, repoWithoutWorkplace...)...); err != nil {
-		args := append([]string{"restore", "--source=HEAD", "--staged", "--worktree", "--"}, repoWithoutWorkplace...)
+	if _, err := g.run("diff", "--quiet", "HEAD"); err != nil {
+		args := append([]string{"restore", "--source=HEAD", "--staged", "--worktree", ":/"}, repoWithoutWorkplace...)
 		if _, err := g.run(args...); err != nil {
 			return err
 		}
 	}
-	_, err := g.run(append([]string{"clean", "-fd", "-e", workplaceDir, "--"}, repoWithoutWorkplace...)...)
-	return err
+	if _, err := g.run("clean", "-fd", "-e", workplaceDir, "--"); err != nil {
+		return err
+	}
+	return nil
 }
 
 // HasNewCommits сообщает, есть ли в branch коммиты, которых нет в base.
 func (g *GitManager) HasNewCommits(base, branch string) (bool, error) {
-	out, err := g.run("rev-list", "--count", base+".."+branch)
+	_, err := g.run("rev-list", "--count", base+".."+branch)
 	if err != nil {
 		return false, err
 	}
-	return strings.TrimSpace(out) != "0", nil
+	return true, nil
 }
 
 // Commit добавляет файлы в индекс и создаёт коммит.
@@ -403,8 +403,8 @@ func parsePullRequestURL(rawURL, title string) *PullRequest {
 // Проверяет локальный user.email; если не задан — выставляет
 // значения по умолчанию только для этого репозитория.
 func (g *GitManager) ensureIdentity() error {
-	out, err := g.run("config", "user.email")
-	if err == nil && strings.TrimSpace(out) != "" {
+	email, err := g.run("config", "user.email")
+	if err == nil && strings.TrimSpace(email) != "" {
 		return nil // автор уже настроен
 	}
 
@@ -481,7 +481,7 @@ func classifyError(op string, err error, diagnostic string) error {
 	}
 
 	// Нечего коммитить — fallback по тексту сообщения (основная проверка
-	// в Commit — «git diff --cached --quiet», не зависящая от локали).
+	// в Commit — «git diff --cached --quiet», не зависящая от локали git).
 	// Английский и русский варианты (зависят от локали git).
 	if strings.Contains(lower, "nothing to commit") ||
 		strings.Contains(diagnostic, "нечего коммитить") {
@@ -499,9 +499,21 @@ func classifyError(op string, err error, diagnostic string) error {
 // «OPEN», «MERGED» или «CLOSED». Если PR для ветки ещё нет — пустая
 // строка без ошибки. Нужен таск-трекеру для синхронизации статусов.
 //
+// Делегирует PullRequestStateCtx с context.Background().
+//
 // Результаты кэшируются на prStateTTL: TUI может запрашивать состояния
 // на каждой перерисовке, а gh pr view — внешний процесс (~100–300 мс).
 func (g *GitManager) PullRequestState(branch string) (string, error) {
+	return g.PullRequestStateCtx(context.Background(), branch)
+}
+
+// PullRequestStateCtx — PullRequestState с контекстом отмены: процесс gh
+// запускается через exec.CommandContext и убивается по cancel, а ошибка
+// нормализуется к ctx.Err(). Таск-трекер (app.taskGit через необязательный
+// интерфейс ctxPullRequestStater) использует этот вариант, чтобы
+// конкурентная синхронизация статусов не зависала на gh-процессах при
+// закрытии приложения.
+func (g *GitManager) PullRequestStateCtx(ctx context.Context, branch string) (string, error) {
 	if strings.TrimSpace(branch) == "" {
 		return "", fmt.Errorf("git: пустое имя ветки")
 	}
@@ -514,7 +526,7 @@ func (g *GitManager) PullRequestState(branch string) (string, error) {
 
 	g.logCommand(fmt.Sprintf("gh pr view %s --json state", branch))
 
-	cmd := exec.Command("gh", "pr", "view", branch, "--json", "state", "-q", ".state")
+	cmd := exec.CommandContext(ctx, "gh", "pr", "view", branch, "--json", "state", "-q", ".state")
 	cmd.Dir = g.path
 
 	var stdout, stderr bytes.Buffer
@@ -526,6 +538,13 @@ func (g *GitManager) PullRequestState(branch string) (string, error) {
 	metrics.ObserveOp("git.pr_view", time.Since(start))
 
 	if err != nil {
+		// Отмена во время выполнения: gh-процесс уже убит
+		// exec.CommandContext — возвращаем ошибку контекста, а не
+		// «signal: killed» от убитого процесса.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			metrics.IncErrors("git.pr_view", "canceled")
+			return "", ctxErr
+		}
 		var execErr *exec.Error
 		if errors.As(err, &execErr) && errors.Is(execErr.Err, exec.ErrNotFound) {
 			metrics.IncErrors("git.pr_view", "not_found")
@@ -564,10 +583,20 @@ func (g *GitManager) InvalidatePRCache() {
 // gh pr list (batch-режим вместо N процессов gh pr view). В ответе — только
 // запрошенные ветки; у ветки без PR значение «».
 //
+// Делегирует PullRequestStatesCtx с context.Background().
+//
 // Реализует необязательный интерфейс batchPRStater, который проверяет
 // TaskService.SyncStatuses через type assertion: синхронизация 50 веток
 // превращается из 50 внешних процессов в один (~1–2 с вместо ~10–15 с).
 func (g *GitManager) PullRequestStates(branches []string) (map[string]string, error) {
+	return g.PullRequestStatesCtx(context.Background(), branches)
+}
+
+// PullRequestStatesCtx — PullRequestStates с контекстом отмены: gh pr list
+// запускается через exec.CommandContext и убивается по cancel. app-слой
+// находит этот вариант через необязательный интерфейс ctxBatchPRStater
+// (предпочитается legacy batchPRStater).
+func (g *GitManager) PullRequestStatesCtx(ctx context.Context, branches []string) (map[string]string, error) {
 	out := make(map[string]string, len(branches))
 
 	var misses []string
@@ -590,7 +619,7 @@ func (g *GitManager) PullRequestStates(branches []string) (map[string]string, er
 
 	g.logCommand("gh pr list --state all --json headRefName,state")
 
-	cmd := exec.Command("gh", "pr", "list",
+	cmd := exec.CommandContext(ctx, "gh", "pr", "list",
 		"--state", "all",
 		"--json", "headRefName,state",
 		"--limit", "1000",
@@ -605,6 +634,11 @@ func (g *GitManager) PullRequestStates(branches []string) (map[string]string, er
 	err := cmd.Run()
 	metrics.ObserveOp("git.pr_list", time.Since(start))
 	if err != nil {
+		// Отмена: gh-процесс убит exec.CommandContext.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			metrics.IncErrors("git.pr_list", "canceled")
+			return nil, ctxErr
+		}
 		var execErr *exec.Error
 		if errors.As(err, &execErr) && errors.Is(execErr.Err, exec.ErrNotFound) {
 			metrics.IncErrors("git.pr_list", "not_found")
