@@ -90,8 +90,8 @@ func inferArchiveKind(name string) archiveKind {
 	return kindZip
 }
 
-// ProvisionOptions — зависимости провижинера. Всё опционально: нулевая
-// структура даёт дефолтный сценарий (последний релиз GitHub, qwen2.5-coder:1.5b,
+// ProvisionOptions — зависимости провижинера. Всё опционально: нулевая структура
+// даёт дефолтный сценарий (последний релиз GitHub, qwen2.5-coder:1.5b,
 // порт 11435, лог в stdout).
 type ProvisionOptions struct {
 	// Model — имя модели для /api/pull (0 — DefaultOllamaModel).
@@ -186,7 +186,7 @@ func (p *OllamaProvisioner) EnsureOllamaReady(ctx context.Context, workDir strin
 // EnsureOllamaReady — пакетная обёртка с дефолтами для тонкой точки входа.
 // Метод на провижинере предпочтительнее: даёт доступ к Manager() для Stop().
 func EnsureOllamaReady(ctx context.Context, workDir string) error {
-	return NewOllamaProvisioner(OllamaOptions{}).EnsureOllamaReady(ctx, workDir)
+	return NewOllamaProvisioner(ProvisionOptions{}).EnsureOllamaReady(ctx, workDir)
 }
 
 // Manager — менеджер движка (переданный через Options или запущенный
@@ -456,10 +456,10 @@ func writeExtracted(root, rel string, r io.Reader, mode os.FileMode) error {
 	_, cerr := io.Copy(f, r)
 	cloerr := f.Close()
 	if cerr != nil {
-		return fmt.Errorf("запись %s: %w", dest, cerr)
+		return cerr
 	}
 	if cloerr != nil {
-		return fmt.Errorf("закрытие %s: %w", dest, cloerr)
+		return cloerr
 	}
 	// Режим применяется явно: OpenFile не меняет perms у существующего файла.
 	return os.Chmod(dest, mode)
@@ -468,13 +468,13 @@ func writeExtracted(root, rel string, r io.Reader, mode os.FileMode) error {
 func extractZip(src, root string) error {
 	f, err := os.Open(src)
 	if err != nil {
-		return fmt.Errorf("открытие архива: %w", err)
+		return err
 	}
 	defer f.Close()
 
 	zr, err := zip.NewReader(f, f.Size())
 	if err != nil {
-		return fmt.Errorf("чтение zip: %w", err)
+		return fmt.Errorf("открытие zip: %w", err)
 	}
 	for _, zf := range zr.File {
 		rel, isBin, ok := installTarget(zf.Name)
@@ -483,7 +483,7 @@ func extractZip(src, root string) error {
 		}
 		rc, err := zf.Open()
 		if err != nil {
-			return fmt.Errorf("чтение %s: %w", zf.Name, err)
+			return fmt.Errorf("открытие %s: %w", zf.Name, err)
 		}
 		cerr := writeExtracted(root, rel, rc, modeFor(isBin))
 		rc.Close()
@@ -497,13 +497,13 @@ func extractZip(src, root string) error {
 func extractTgz(src, root string) error {
 	f, err := os.Open(src)
 	if err != nil {
-		return fmt.Errorf("открытие архива: %w", err)
+		return err
 	}
 	defer f.Close()
 
 	gr, err := gzip.NewReader(f)
 	if err != nil {
-		return fmt.Errorf("чтение gzip: %w", err)
+		return fmt.Errorf("открытие gzip: %w", err)
 	}
 	defer gr.Close()
 
@@ -638,7 +638,7 @@ func (p *OllamaProvisioner) pullModel(ctx context.Context, base, model string) e
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 4096), 1<<20) // строки со слоями бывают длинными
 
-	lastPct, lastStatus := -1.0, ""
+	lastPct, lastStatus := -1, ""
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -654,10 +654,10 @@ func (p *OllamaProvisioner) pullModel(ctx context.Context, base, model string) e
 
 		pct := lastPct // события верификации приходят без total
 		if ev.Total > 0 {
-			pct = float64(ev.Completed) / float64(ev.Total) * 100
+			pct = int(ev.Completed * 100 / ev.Total)
 		}
 		if ev.Status != lastStatus || pct-lastPct >= 1 {
-			p.report(pct, ev.Status)
+			p.report(float64(pct), ev.Status)
 			lastPct, lastStatus = pct, ev.Status
 		}
 	}
@@ -743,14 +743,14 @@ func (p *OllamaProvisioner) logf(format string, args ...any) {
 
 // humanBytes — человекочитаемый размер для сообщений прогресса.
 func humanBytes(n int64) string {
-	if n <= 0 {
-		return "?"
-	}
 	const unit = 1024
-	units := []string{"B", "KB", "MB", "GB"}
-	v := float64(n)
-	for i := 1; i < len(units) && v >= unit; i++ {
-		v /= unit
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
 	}
-	return fmt.Sprintf("%.1f %s", v, units[i])
+	div, exp := int64(unit), 0
+	for v := n / unit; v >= unit; v /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMGTPE"[exp])
 }
