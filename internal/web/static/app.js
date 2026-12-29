@@ -53,7 +53,7 @@ function setTheme(t) {
   applyTheme(t);
 }
 let savedTheme = null;
-try { savedTheme = localStorage.getItem('workplace-theme'); } catch (_) { /* недоступно */ }
+try { savedTheme = localStorage.getItem('workplace-theme'); } catch (_) { /* нет доступа */ }
 applyTheme(THEMES.includes(savedTheme) ? savedTheme : 'system');
 els.themeSeg.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-theme-value]');
@@ -71,14 +71,10 @@ function addMessage(role, text, cls) {
   who.textContent = role === 'user' ? 'Вы' : 'AI';
   const body = document.createElement('div');
   body.className = 'body';
-  box.append(who, body);
-
   const bubble = { box, body, raw: '', md: role === 'assistant', think: null, frame: 0 };
   if (bubble.md) {
     body.classList.add('md'); // ответ модели отрисовывается как Markdown (без HTML)
-    if (!(cls || '').includes('cmd')) {
-      who.append(copyButton(() => bubble.raw)); // копирует исходный текст ответа целиком
-    }
+    if (!(cls || '').includes('cmd')) { who.append(copyButton(() => bubble.raw)); }
   }
   els.messages.append(box);
   setBubbleText(bubble, text);
@@ -101,37 +97,32 @@ function setBubbleText(bubble, text) {
 
 function appendBubbleText(bubble, text) { setBubbleText(bubble, bubble.raw + text); }
 
-// Блок рассуждений модели: сворачиваемый, не входит в ответ и историю.
+// Блок рассуждений модели: сворачиваемый, не попадает в ответ и историю.
 function thinkBlock(bubble) {
-  if (!bubble.think) {
-    const d = document.createElement('details');
-    d.className = 'think';
-    d.open = true; // пока модель только рассуждает — показываем ход мыслей
-    const sum = document.createElement('summary');
-    const pre = document.createElement('div');
-    pre.className = 'think-body';
-    d.append(sum, pre);
-    sum.addEventListener('click', () => { bubble.thinkTouched = true; });
-    bubble.box.insertBefore(d, bubble.body);
-    bubble.think = { d, sum, pre, chars: 0 };
-  }
+  if (bubble.think) return bubble.think;
+  const d = document.createElement('details');
+  d.className = 'think';
+  d.open = true; // пока модель ещё рассуждает, показываем ход мыслей
+  const pre = document.createElement('pre');
+  pre.className = 'think-body';
+  pre.textContent += '';
+  bubble.think = { d, pre };
+  bubble.box.insertBefore(d, bubble.body);
+  d.append(pre);
   return bubble.think;
 }
 
 function addReasoning(bubble, text) {
   const t = thinkBlock(bubble);
   t.pre.textContent += text;
-  t.chars += text.length;
-  t.sum.textContent = `Рассуждения (${t.chars} симв.) — идут…`;
-  t.pre.scrollTop = t.pre.scrollHeight;
+  t.d.open = true;
+  scrollDown();
 }
 
 // Начался ответ или поток закончился: сворачиваем рассуждения.
 function closeReasoning(bubble) {
-  const t = bubble.think;
-  if (!t) return;
-  t.sum.textContent = `Рассуждения (${t.chars} симв.)`;
-  if (!bubble.thinkTouched) t.d.open = false;
+  if (!bubble.think) return;
+  bubble.think.d.open = false;
 }
 
 function scrollDown() {
@@ -163,17 +154,17 @@ function statusText(now) {
       if (stream.reasoning > 0) {
         return SPINNER[Math.floor(elapsed / 100) % SPINNER.length] + ` Рассуждаю… (${stream.reasoning} симв., ${formatSeconds(elapsed)})`;
       }
-      return SPINNER[Math.floor(elapsed / 100) % SPINNER.length] + ' Думаю… (' + formatSeconds(elapsed) + ')';
+      return SPINNER[Math.floor(elapsed / 100) % SPINNER.length] + ` Думаю… (${formatSeconds(elapsed)})`;
     case 'generating':
       return sp > 0
-        ? `Генерирую… (${stream.tokens} токенов, ${Math.round(sp)} ток/сек)`
+        ? `Генерирую… (${stream.tokens} токенов, ${sp.toFixed(1)} ток/сек)`
         : `Генерирую… (${stream.tokens} токенов)`;
     case 'done':
       return `Завершено (${stream.tokens} токенов за ${formatSeconds(elapsed)})`;
     case 'cancelled':
       return `Отменено (${stream.tokens} токенов за ${formatSeconds(elapsed)}) — можно повторить`;
     case 'failed':
-      return `Стриминг прерван (${stream.tokens} токенов за ${formatSeconds(elapsed)}) — можно повторить`;
+      return `Прервано (${stream.tokens} токенов за ${formatSeconds(elapsed)}) — можно повторить`;
   }
   return '';
 }
@@ -183,32 +174,31 @@ function renderProgress() {
   const now = Date.now();
   els.progress.hidden = false;
   els.status.textContent = statusText(now) + (stream.notice ? ' · ' + stream.notice : '');
-  els.status.className = 'status' + (stream.state === 'done' ? ' done'
-    : stream.state === 'cancelled' || stream.state === 'failed' ? ' fail' : '');
+  els.status.className = 'status' + (stream.state === 'done' ? ' done' :
+    stream.state === 'cancelled' || stream.state === 'failed' ? ' fail' : '');
 
   const showBar = stream.state === 'generating';
   els.bar.parentElement.hidden = !showBar;
   if (!showBar) return;
 
-  const sp = speed(now);
-  let text = '';
-  if (stream.max > 0) {
-    const frac = Math.min(1, stream.tokens / stream.max);
-    els.bar.classList.remove('indeterminate');
-    els.barFill.style.width = (frac * 100).toFixed(1) + '%';
-    els.bar.setAttribute('aria-valuenow', String(Math.round(frac * 100)));
+  let frac = 0, text = '';
+  if (stream.exact && stream.max > 0) {
+    frac = Math.min(1, stream.tokens / stream.max);
     text = `${stream.tokens}/${stream.max} токенов`;
-    if (sp > 0) {
-      const eta = Math.max(0, stream.max - stream.tokens) / sp * 1000;
-      text += ` (${Math.round(sp)} ток/сек)` + (eta > 0 ? ` · ещё ~${formatSeconds(eta)}` : '');
-    }
-  } else {
-    els.bar.classList.add('indeterminate');
-    els.barFill.style.width = '';
-    els.bar.removeAttribute('aria-valuenow');
-    text = `${stream.tokens} токенов` + (sp > 0 ? ` (${Math.round(sp)} ток/сек)` : '');
+  } else if (stream.max > 0) {
+    // Приблизительная оценка: ~4 символа на токен.
+    const approx = Math.ceil(stream.bubble ? stream.bubble.raw.length / 4 : 0);
+    frac = Math.min(0.95, approx / stream.max);
+    text = `~${approx}/${stream.max} токенов (оценка)`;
   }
-  els.barText.textContent = text;
+  if (text) {
+    els.barFill.style.width = (frac * 100).toFixed(1) + '%';
+    els.barText.textContent = text;
+    els.bar.setAttribute('aria-valuenow', String(Math.round(frac * 100)));
+  } else {
+    els.barFill.style.width = '40%';
+    els.barText.textContent = 'генерация…';
+  }
 }
 
 function setBusy(busy) {
@@ -303,9 +293,8 @@ async function startChat(payload, userText) {
       } else if (event === 'token') {
         if (!stream.firstToken) closeReasoning(stream.bubble);
         appendBubbleText(stream.bubble, data.t);
-        if (!stream.firstToken) stream.firstToken = Date.now();
-        stream.state = 'generating';
-        if (!stream.exact) stream.tokens++; // один фрагмент ≈ один токен
+        if (!stream.firstToken) { stream.firstToken = Date.now(); stream.state = 'generating'; }
+        if (!stream.exact) stream.tokens++;
         scrollDown();
         renderProgress();
       } else if (event === 'reasoning') {
@@ -325,7 +314,7 @@ async function startChat(payload, userText) {
       } else if (event === 'error') {
         stream.tokens = data.tokens;
         stream.bubble.box.classList.add('error');
-        appendBubbleText(stream.bubble, (stream.bubble.raw ? '\n' : '') + (stream.bubble.raw ? '⚠ Стриминг прерван: ' : '⚠ Ошибка: ') + data.message);
+        appendBubbleText(stream.bubble, '\n⚠ Стриминг прерван: ' + data.message);
         outcome = 'failed';
       }
     }
@@ -335,7 +324,7 @@ async function startChat(payload, userText) {
     } else {
       outcome = 'failed';
       stream.bubble.box.classList.add('error');
-      appendBubbleText(stream.bubble, (stream.bubble.raw ? '\n' : '') + '⚠ Ошибка: ' + err.message);
+      appendBubbleText(stream.bubble, '\n⚠ Ошибка: ' + err.message);
     }
   }
   closeReasoning(stream.bubble);
@@ -345,7 +334,7 @@ async function startChat(payload, userText) {
   if (outcome === 'done' && truncated) showNotice('Ответ обрезан лимитом токенов. Нажмите «Продолжить» или увеличьте лимит в настройках.');
 }
 
-// Повтор: убираем из ленты частичный ответ после последнего вопроса
+// Повтор: убирает из ленты частичный ответ после последнего вопроса
 // (сервер так же обрезает историю); сам вопрос остаётся.
 function removeLastExchange() {
   const msgs = els.messages.querySelectorAll('.msg');
@@ -385,10 +374,10 @@ els.cont.addEventListener('click', () => {
   startChat({ message: text, retry: false }, text);
 });
 
-// Поле ввода растёт вместе с текстом (до 200 px).
+// Поле ввода растёт от пустого до 200 px.
 function autosize() {
   els.input.style.height = 'auto';
-  els.input.style.height = Math.min(els.input.scrollHeight + 2, 200) + 'px';
+  els.input.style.height = Math.min(els.input.scrollHeight, 200) + 'px';
 }
 els.input.addEventListener('input', autosize);
 
@@ -412,6 +401,29 @@ els.clear.addEventListener('click', async () => {
   } catch (err) { showNotice(err.message); }
 });
 window.addEventListener('beforeunload', () => { if (stream.controller) stream.controller.abort(); });
+
+// ---- Переключение воркспейса -------------------------------------------------
+// projects.js диспатчит workplace:workspace-switched после успешного
+// POST /api/v1/workspace/switch (или выбора проекта в диалоге): чат
+// перезагружает состояние — историю, модель и активный проект нового
+// воркспейса.
+window.addEventListener('workplace:workspace-switched', async () => {
+  if (stream.active) stop();
+  els.messages.querySelectorAll('.msg').forEach((m) => m.remove());
+  stream.state = 'idle';
+  els.retry.hidden = true;
+  els.cont.hidden = true;
+  renderProgress();
+  showNotice('');
+  try {
+    const st = await api('GET', '/api/state');
+    applyServerSettings({ model: st.model, maxTokens: st.maxTokens });
+    for (const m of st.history) addMessage(m.role, m.content);
+    els.empty.hidden = (st.history || []).length > 0;
+  } catch (err) {
+    showNotice('Не удалось перезагрузить состояние после переключения: ' + err.message);
+  }
+});
 
 // ---- Настройки ------------------------------------------------------------
 
@@ -456,12 +468,12 @@ function fillSettings(s) {
   f.model.value = s.model;
   f.apiKey.value = '';
   f.clearApiKey.checked = false;
-  f.maxTokens.value = s.maxTokens || 0;
+  f.maxTokens.value = s.maxTokens == null ? '' : s.maxTokens;
   f.timeoutSeconds.value = s.timeoutSeconds;
   f.temperature.value = s.temperature == null ? '' : s.temperature;
   f.systemPrompt.value = s.systemPrompt || '';
   f.streamUsage.checked = !!s.streamUsage;
-  $('key-hint').textContent = s.apiKeySet ? 'Ключ задан. Оставьте поле пустым, чтобы не менять.' : 'Ключ не задан.';
+  $('key-hint').textContent = s.apiKeySet ? 'Ключ задан. Оставьте пустым, чтобы не менять.' : 'Ключ не задан.';
   $('settings-path').textContent = 'Файл настроек: ' + s.configPath;
 
   const env = s.envOverrides || [];
@@ -470,24 +482,25 @@ function fillSettings(s) {
   for (const name of LOCKABLE) form.elements[name].disabled = locked.includes(name);
   if (locked.includes('apiKey')) f.clearApiKey.disabled = true;
   const parts = [];
-  if (env.length) parts.push('Заданы переменными окружения WORKPLACE_LLM_* и не редактируются здесь: ' + env.join(', ') + '.');
+  if (env.length) parts.push('Заданы переменными окружения WORKPLACE_LLM_* и не редактируются здесь: ' + env.join(', '));
   if (proj.includes('model')) parts.push('Модель задана в .workplace/config.yaml (llm.model); чтобы изменить её, отредактируйте этот файл.');
   if (s.fallbackModel) parts.push('Запасная модель: ' + s.fallbackModel + ' (llm.fallback_model).');
   const note = $('env-note');
-  note.hidden = parts.length === 0;
-  note.textContent = parts.join(' ');
+  note.textContent = parts.join('. ') + (parts.length ? '.' : '');
+  note.hidden = !parts.length;
   $('models-btn').disabled = locked.includes('model');
 }
 
 function collectSettings() {
   const f = form.elements;
-  const t = f.temperature.value.trim();
   return {
-    endpoint: f.endpoint.value, model: f.model.value, apiKey: f.apiKey.value,
+    endpoint: f.endpoint.value.trim(),
+    model: f.model.value.trim(),
+    apiKey: f.apiKey.value,
     clearApiKey: f.clearApiKey.checked,
-    maxTokens: parseInt(f.maxTokens.value || '0', 10) || 0,
-    timeoutSeconds: parseInt(f.timeoutSeconds.value || '0', 10) || 0,
-    temperature: t === '' ? null : Number(t),
+    maxTokens: parseInt(f.maxTokens.value, 10) || 0,
+    timeoutSeconds: parseInt(f.timeoutSeconds.value, 10) || 0,
+    temperature: f.temperature.value.trim() === '' ? null : parseFloat(f.temperature.value),
     systemPrompt: f.systemPrompt.value,
     streamUsage: f.streamUsage.checked,
   };
@@ -505,14 +518,19 @@ $('settings-cancel').addEventListener('click', () => dlg.close());
 
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
-  settingsMsg('');
+  const s = collectSettings();
+  els.settingsSave.disabled = true;
   try {
-    const s = await api('PUT', '/api/settings', collectSettings());
-    applyServerSettings(s);
+    const saved = await api('PUT', '/api/settings', s);
+    applyServerSettings(saved);
     dlg.close();
     showNotice('Настройки сохранены', true);
     setTimeout(() => { if (els.notice.classList.contains('ok')) showNotice(''); }, 3000);
-  } catch (err) { settingsMsg(err.message); }
+  } catch (err) {
+    settingsMsg(err.message);
+  } finally {
+    els.settingsSave.disabled = false;
+  }
 });
 
 $('test-btn').addEventListener('click', async () => {
@@ -521,9 +539,12 @@ $('test-btn').addEventListener('click', async () => {
   settingsMsg('Проверяю…', true);
   try {
     const r = await api('POST', '/api/settings/test', collectSettings());
-    settingsMsg(r.ok ? `Соединение работает (${r.model || 'модель'}, ${r.ms} мс)` : 'Ошибка соединения: ' + r.error, r.ok);
-  } catch (err) { settingsMsg(err.message); }
-  btn.disabled = false;
+    settingsMsg(r.ok ? `Соединение работает (${r.model || '?'}, ${r.ms} мс)` : 'Ошибка соединения: ' + (r.error || '?'), r.ok);
+  } catch (err) {
+    settingsMsg('Ошибка: ' + err.message);
+  } finally {
+    btn.disabled = false;
+  }
 });
 
 function applyServerSettings(s) {

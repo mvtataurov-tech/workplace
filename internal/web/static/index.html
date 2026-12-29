@@ -14,29 +14,34 @@
       <button type="button" data-view="tasks" aria-pressed="false" data-production-only>Задачи</button>
       <button type="button" data-view="agent" aria-pressed="false">Агент</button>
     </div>
+    <label id="project-switch" title="Активный проект: переключение контекста на лету (POST /api/v1/workspace/switch)">
+      <span>Проект</span>
+      <select id="project-select"><option>—</option></select>
+    </label>
+    <span id="project-loader" class="chip" hidden>⟳ Переключение…</span>
     <span id="model" class="chip" title="Модель LLM"></span>
     <button id="projects-btn" class="ghost" type="button" title="Управление проектами">Проекты</button>
     <span id="project-chip" class="chip" title="Активный проект"></span>
     <span class="spacer"></span>
     <button id="clear-btn" class="ghost" type="button">Очистить</button>
     <div id="theme-seg" class="seg" role="group" aria-label="Тема оформления">
-      <button type="button" data-theme-value="system" title="Как в системе">Авто</button>
-      <button type="button" data-theme-value="light">Светлая</button>
-      <button type="button" data-theme-value="dark">Тёмная</button>
+      <button type="button" data-theme-value="system" aria-pressed="true">Авто</button>
+      <button type="button" data-theme-value="light" aria-pressed="false">Светлая</button>
+      <button type="button" data-theme-value="dark" aria-pressed="false">Тёмная</button>
     </div>
     <button id="settings-btn" class="ghost" type="button">Настройки</button>
   </header>
 
   <main class="chat">
     <div id="messages" class="messages" aria-live="polite">
-      <p id="empty" class="hint">Введите сообщение и нажмите Enter. Shift+Enter — новая строка, Esc — остановить ответ. Команды: <code>/cache-stats</code> — статистика кэша, <code>/clear-cache</code> — очистить кэш.</p>
+      <p id="empty" class="hint">Введите сообщение и нажмите Enter. Shift+Enter — новая строка, Esc — остановить ответ. Команды: <code>/cache-stats</code> — статистика кэша ответов, <code>/clear-cache</code> — очистить кэш.</p>
     </div>
 
     <section id="progress" class="progress" hidden>
       <div id="status" class="status" role="status"></div>
       <div class="bar-row">
         <span class="bar-label">Стриминг</span>
-        <div id="bar" class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100">
+        <div id="bar" class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <div id="bar-fill" class="bar-fill"></div>
         </div>
         <span id="bar-text" class="bar-text"></span>
@@ -46,17 +51,18 @@
     <div id="notice" class="notice" role="alert" hidden></div>
 
     <form id="composer" class="composer">
-      <textarea id="input" rows="2" placeholder="Сообщение…" autofocus></textarea>
+      <textarea id="input" placeholder="Сообщение…" autofocus></textarea>
       <div class="buttons">
-        <button id="send-btn" type="submit" class="primary">Отправить</button>
-        <button id="stop-btn" type="button" class="danger" hidden>Стоп</button>
-        <button id="retry-btn" type="button" hidden>Повторить</button>
-        <button id="continue-btn" type="button" hidden title="Попросить модель продолжить оборванный ответ">Продолжить</button>
+        <button type="submit" id="send-btn" class="primary">Отправить</button>
+        <button type="button" id="stop-btn" class="danger" hidden>Стоп</button>
+        <button type="button" id="retry-btn" hidden>Повторить</button>
+        <button type="button" id="continue-btn" hidden>Продолжить</button>
       </div>
     </form>
-    <p class="hint cmds">Команды:
-      <button type="button" class="chip-btn" data-cmd="/cache-stats" title="Показать статистику кэша ответов">/cache-stats</button>
-      <button type="button" class="chip-btn" data-cmd="/clear-cache" title="Очистить кэш ответов LLM">/clear-cache</button>
+    <p class="hint cmds">
+      Команды:
+      <button type="button" class="chip-btn" data-cmd="/cache-stats" title="Статистика кэша ответов LLM">/cache-stats</button>
+      <button type="button" class="chip-btn" data-cmd="/clear-cache" title="Очистка кэша ответов LLM">/clear-cache</button>
     </p>
   </main>
 
@@ -65,18 +71,18 @@
     <div class="tt-toolbar">
       <h2 id="tt-title">Дерево задач</h2>
       <span class="spacer"></span>
-      <input id="tt-search" type="text" placeholder="Поиск по названию…" aria-label="Поиск по задачам">
-      <select id="tt-filter" aria-label="Фильтр по статусу">
+      <input type="search" id="tt-search" placeholder="Поиск по названию…">
+      <select id="tt-filter">
         <option value="all">Все статусы</option>
         <option value="draft">Черновики</option>
         <option value="in_progress">В работе</option>
         <option value="done">Выполнено</option>
       </select>
-      <button id="tt-add-feature" type="button" title="Создать фичу в эпике">＋ Фича</button>
-      <button id="tt-sync" class="primary" type="button" title="Сверить статусы с pull request'ами (POST /api/tasks/sync)">⟳ Синхронизировать</button>
+      <button type="button" id="tt-add-feature" class="primary">＋ Фича</button>
+      <button type="button" id="tt-sync" title="Сверить статусы с pull request'ами (POST /api/tasks/sync)">⟳ Синхронизировать</button>
+      <span id="tt-sync-info" class="hint"></span>
       <span id="tt-conn" class="chip" title="WebSocket: соединение с сервером">○ ws</span>
     </div>
-    <p id="tt-sync-info" class="hint"></p>
     <div id="tt-tree" class="tt-tree" aria-live="polite"><p class="hint">Загрузка дерева…</p></div>
     <div id="tt-notice" class="notice" role="alert" hidden></div>
   </main>
@@ -89,28 +95,31 @@
       <span class="hint">Изменения выполняются в отдельной ветке; после завершения — ревью.</span>
     </div>
     <form id="agent-form" class="composer agent-composer">
-      <textarea id="agent-task" rows="2" placeholder="Задача для агента…"></textarea>
+      <textarea id="agent-task" placeholder="Задача для агента…"></textarea>
     </form>
     <div id="agent-controls" class="agent-controls"></div>
-    <div id="agent-progress"></div>
-    <div id="agent-review"></div>
+    <div id="agent-progress" class="agent-progress"></div>
+    <div id="agent-review" class="agent-review"></div>
     <div id="agent-chat" class="agent-chat-wrap"></div>
     <h3 class="agent-history-title">История сессий</h3>
-    <div id="agent-history"></div>
+    <div id="agent-history" class="agent-history"></div>
   </main>
 
+  <!-- Детали задачи -->
   <dialog id="tt-details" class="settings tt-dialog">
-      <h2 id="tt-d-title"></h2>
-      <p class="hint" id="tt-d-meta"></p>
+      <h2 id="tt-d-title">Задача</h2>
+      <p id="tt-d-meta" class="hint"></p>
       <div id="tt-d-content" class="tt-content"></div>
       <label>Статус
-        <span class="row" id="tt-d-statuses"></span>
+        <span id="tt-d-statuses" class="seg"></span>
       </label>
-      <label id="tt-d-branch-row">Git-ветка / PR
-        <span class="row"><code id="tt-d-branch"></code><a id="tt-d-pr" href="#" target="_blank" rel="noopener" hidden>Открыть PR ↗</a></span>
-      </label>
+      <div id="tt-d-branch-row">
+        <span class="bar-label">Ветка</span>
+        <code id="tt-d-branch"></code>
+        <a id="tt-d-pr" target="_blank" rel="noopener" hidden>PR ↗</a>
+      </div>
       <label>Базовый URL репозитория (для ссылок на PR)
-        <input id="tt-d-repo" type="text" placeholder="https://github.com/org/repo" autocomplete="off">
+        <input id="tt-d-repo" type="url" placeholder="https://github.com/org/repo" autocomplete="off">
         <small>Сохраняется в браузере; используется кнопкой «Создать PR» и ссылками.</small>
       </label>
       <div class="buttons end">
@@ -121,23 +130,21 @@
 
   <!-- Создание истории / фичи -->
   <dialog id="tt-create" class="settings tt-dialog">
-    <form id="tt-create-form">
+    <form id="tt-create-form" method="dialog">
       <h2 id="tt-c-title">Создать историю</h2>
-      <p class="hint" id="tt-c-parent"></p>
-      <label>ID<input name="id" type="text" required autocomplete="off" placeholder="story_login"></label>
+      <label>ID<input name="id" type="text" required placeholder="story_login"></label>
       <label>Заголовок<input name="title" type="text" required></label>
       <label>Приоритет
         <select name="priority">
-          <option value="">—</option>
-          <option value="low">низкий</option>
-          <option value="medium">средний</option>
-          <option value="high">высокий</option>
+          <option value="high">Высокий</option>
+          <option value="medium" selected>Средний</option>
+          <option value="low">Низкий</option>
         </select>
       </label>
-      <div id="tt-create-msg" class="notice" hidden></div>
+      <p id="tt-c-msg" class="hint"></p>
       <div class="buttons end">
-        <button type="button" id="tt-create-cancel">Отмена</button>
         <button type="submit" class="primary">Создать</button>
+        <button type="button" id="tt-create-cancel">Отмена</button>
       </div>
     </form>
   </dialog>
@@ -150,52 +157,37 @@
 
       <fieldset>
         <legend>Подключение к LLM</legend>
-        <label>Endpoint
-          <input name="endpoint" type="url" placeholder="https://api.openai.com/v1" autocomplete="off">
+        <label>Endpoint<input name="endpoint" type="url" placeholder="https://api.openai.com/v1" autocomplete="off">
           <small>OpenAI, LM Studio (http://localhost:1234/v1), Ollama (http://localhost:11434/v1)</small>
         </label>
-        <label>Модель
-          <span class="row">
-            <input name="model" type="text" autocomplete="off" list="models-list">
-            <button id="models-btn" type="button" title="Запросить список моделей у сервера (GET /v1/models)">Список моделей</button>
-          </span>
+        <label>Модель<input name="model" type="text" required list="models-list" autocomplete="off">
           <datalist id="models-list"></datalist>
-          <small>Для LM Studio и Ollama нажмите «Список моделей» — выберите загруженную модель.</small>
+          <button type="button" id="models-btn">Список моделей</button>
         </label>
-        <label>Ключ API
-          <input name="apiKey" type="password" autocomplete="new-password" placeholder="">
+        <label>API-ключ<input name="apiKey" type="password" autocomplete="off" placeholder="(без изменений)">
           <small id="key-hint"></small>
+          <label class="inline"><input name="clearApiKey" type="checkbox"> Очистить сохранённый ключ</label>
         </label>
-        <label class="inline"><input name="clearApiKey" type="checkbox"> Удалить сохранённый ключ</label>
+        <label>Файл конфигурации<span id="settings-path-note" class="hint"></span></label>
       </fieldset>
 
       <fieldset>
         <legend>Генерация</legend>
         <div class="grid">
-          <label>Лимит токенов ответа
-            <input name="maxTokens" type="number" min="0" step="1">
-            <small>0 — без лимита; он же «100 %» полосы прогресса</small>
-          </label>
-          <label>Таймаут, сек
-            <input name="timeoutSeconds" type="number" min="0" max="3600" step="1">
-          </label>
-          <label>Температура
-            <input name="temperature" type="number" min="0" max="2" step="0.1" placeholder="по умолчанию">
-          </label>
+          <label>Лимит токенов ответа<input name="maxTokens" type="number" min="0" step="1"></label>
+          <label>Таймаут, сек<input name="timeoutSeconds" type="number" min="1" step="1"></label>
+          <label>Температура<input name="temperature" type="number" min="0" max="2" step="0.1"></label>
+          <label class="inline"><input name="streamUsage" type="checkbox"> Точный подсчёт токенов (include_usage)</label>
         </div>
-        <label>Системная инструкция
-          <textarea name="systemPrompt" rows="3"></textarea>
-        </label>
-        <label class="inline"><input name="streamUsage" type="checkbox"> Точный подсчёт токенов от сервера (include_usage)</label>
       </fieldset>
 
-      <p id="env-note" class="hint" hidden></p>
-      <div id="settings-msg" class="notice" hidden></div>
+      <p id="env-note" class="hint"></p>
+      <p id="settings-msg" class="notice" role="alert" hidden></p>
 
       <div class="buttons end">
-        <button id="test-btn" type="button">Проверить соединение</button>
-        <button id="settings-cancel" type="button">Закрыть</button>
-        <button id="settings-save" type="submit" class="primary">Сохранить</button>
+        <button type="button" id="test-btn">Проверить соединение</button>
+        <button type="button" id="settings-cancel">Отмена</button>
+        <button type="submit" id="settings-save" class="primary">Сохранить</button>
       </div>
     </form>
   </dialog>
@@ -208,7 +200,7 @@
     <h2>Проекты</h2>
     <p class="hint">Активный проект задаёт рабочий каталог приложения (исходники и генерация кода).</p>
     <div id="projects-list" class="projects-list" aria-live="polite"></div>
-    <div id="projects-msg" class="notice" hidden></div>
+    <div id="projects-msg" class="notice" role="alert" hidden></div>
     <div class="buttons end">
       <button type="button" id="projects-add" class="primary">＋ Новый проект</button>
       <button type="button" id="projects-close">Закрыть</button>
@@ -217,21 +209,21 @@
 
   <!-- Создание / редактирование проекта -->
   <dialog id="project-form-dlg" class="settings tt-dialog">
-    <form id="project-form">
+    <form id="project-form" method="dialog">
       <h2 id="project-form-title">Новый проект</h2>
-      <label>Название<input name="name" type="text" required autocomplete="off"></label>
-      <label>Путь к репозиторию<input name="repository_path" type="text" required autocomplete="off" placeholder="/path/to/repo"></label>
-      <label>Описание<textarea name="description" rows="2"></textarea></label>
+      <label>Название<input name="name" type="text" required></label>
+      <label>Путь к репозиторию<input name="repository_path" type="text" required placeholder="/path/to/repo"></label>
+      <label>Описание<textarea name="description" rows="3"></textarea></label>
       <div class="mode-field">
         <span>Режим работы</span>
         <label class="inline"><input type="radio" name="mode" value="production" checked> Производственный процесс</label>
         <label class="inline"><input type="radio" name="mode" value="stalker"> Сталкер</label>
         <small>«Сталкер» — лёгкий чат без обязательных задач и этапов; агент подтверждает только запись файлов и shell-команды.</small>
       </div>
-      <div id="project-form-msg" class="notice" hidden></div>
+      <p id="project-form-msg" class="hint"></p>
       <div class="buttons end">
         <button type="button" id="project-form-cancel">Отмена</button>
-        <button type="submit" class="primary" id="project-form-save">Создать</button>
+        <button type="submit" id="project-form-save" class="primary">Сохранить</button>
       </div>
     </form>
   </dialog>

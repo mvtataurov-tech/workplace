@@ -25,7 +25,7 @@
     dBranchRow: $('tt-d-branch-row'), dBranch: $('tt-d-branch'), dPR: $('tt-d-pr'),
     dRepo: $('tt-d-repo'), dClose: $('tt-details-close'), dCreatePR: $('tt-d-createpr'),
     create: $('tt-create'), cForm: $('tt-create-form'), cTitle: $('tt-c-title'),
-    cParent: $('tt-c-parent'), cMsg: $('tt-create-msg'), cCancel: $('tt-create-cancel'),
+    cParent: $('tt-c-parent'), cMsg: $('tt-c-msg'), cCancel: $('tt-create-cancel'),
   };
 
   const STATUS_LABEL = { draft: 'черновик', in_progress: 'в работе', done: 'выполнено' };
@@ -43,9 +43,11 @@
     try { const v = JSON.parse(localStorage.getItem(key)); return v == null ? dflt : v; }
     catch (_) { return dflt; }
   }
-  function saveJSON(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch (_) {} }
-  function loadStr(key) { try { return localStorage.getItem(key) || ''; } catch (_) { return ''; } }
-  function saveStr(key, v) { try { localStorage.setItem(key, v); } catch (_) {} }
+  function saveJSON(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (_) {} }
+  function loadStr(key) {
+    try { return localStorage.getItem(key) || ''; } catch (_) { return ''; }
+  }
+  function saveStr(key, val) { try { localStorage.setItem(key, val); } catch (_) {} }
 
   async function api(method, url, body) {
     const resp = await fetch(url, {
@@ -76,9 +78,9 @@
   // findNode — поиск истории/фичи по ID: {kind, node, parent}.
   function findNode(id) {
     if (!tt.tree || !id) return null;
-    for (const fn of tt.tree.Features || []) {
+    for (const fn of (tt.tree.Features || [])) {
       if (fn.ID === id) return { kind: 'feature', node: fn, parent: null };
-      for (const st of fn.Stories || []) {
+      for (const st of (fn.Stories || [])) {
         if (st.ID === id) return { kind: 'story', node: st, parent: fn };
       }
     }
@@ -91,9 +93,9 @@
     const stories = node.Stories || [];
     if (!stories.length) return node.Status || 'draft';
     let done = 0, active = 0;
-    for (const s of stories) {
-      if (s.Status === 'done') done++;
-      else if (s.Status === 'in_progress') active++;
+    for (const st of stories) {
+      if (st.Status === 'done') done++;
+      else if (st.Status === 'in_progress') active++;
     }
     if (done === stories.length) return 'done';
     if (done + active > 0) return 'in_progress';
@@ -128,10 +130,9 @@
     return matchText(st.Title) || matchText(st.ID);
   }
   function featureVisible(fn) {
-    const own = (tt.filter === 'all' || effectiveStatus(fn) === tt.filter)
-      && (matchText(fn.Title) || matchText(fn.ID));
-    if (own) return true;
-    return (fn.Stories || []).some(storyVisible);
+    const own = (tt.filter === 'all' || effectiveStatus(fn) === tt.filter) &&
+      (matchText(fn.Title) || matchText(fn.ID));
+    return own || (fn.Stories || []).some((st) => storyVisible(st));
   }
 
   // TaskTree — корневой компонент.
@@ -143,7 +144,7 @@
 
     const features = (tt.tree.Features || []).filter(featureVisible);
     if (!features.length) {
-      root.append(el('p', 'hint', 'Задач нет' + (tt.search ? ' по запросу «' + tt.search + '»' : '') + '.'));
+      root.append(el('p', 'hint', 'Задач нет' + (tt.search ? ` по запросу «${tt.search}»` : '')));
       return;
     }
     for (const fn of features) root.append(renderFeature(fn));
@@ -159,14 +160,14 @@
 
     const kids = el('div', 'tt-kids');
     if (!isCollapsed(fn.ID)) {
-      for (const st of (fn.Stories || []).filter(storyVisible)) kids.append(renderStory(fn, st));
+      for (const st of (fn.Stories || []).filter(storyVisible)) kids.append(renderStory(st, fn));
     }
     wrap.append(kids);
     return wrap;
   }
 
   // StoryNode — лист дерева: статус, ветка, ссылка на PR.
-  function renderStory(fn, st) {
+  function renderStory(st, fn) {
     const row = nodeRow({ kind: 'story', id: st.ID, title: st.Title, status: st.Status || 'draft' });
     if (st.Branch) {
       row.append(el('code', 'tt-branch', st.Branch));
@@ -219,8 +220,8 @@
       m.append(li);
     }
     m.hidden = false;
-    m.style.left = Math.max(4, Math.min(x, window.innerWidth - 230)) + 'px';
-    m.style.top = Math.max(4, Math.min(y, window.innerHeight - items.length * 36 - 12)) + 'px';
+    m.style.left = Math.min(x, window.innerWidth - 230) + 'px';
+    m.style.top = Math.min(y, window.innerHeight - items.length * 36 - 12) + 'px';
   }
   function closeMenu() { els.menu.hidden = true; }
   document.addEventListener('click', (e) => { if (!els.menu.contains(e.target)) closeMenu(); });
@@ -233,8 +234,10 @@
     createCtx = { kind, parentId };
     els.cForm.reset();
     els.cMsg.hidden = true;
-    els.cTitle.textContent = kind === 'story' ? 'Создать историю' : 'Создать фичу';
-    els.cParent.textContent = 'Родитель: ' + (parentId || '(эпик)') + (kind === 'story' ? ' · будет создана ветка feature/<id>' : '');
+    els.cTitle.textContent = kind === 'feature' ? 'Создать фичу' : 'Создать историю';
+    els.cParent.textContent = kind === 'story'
+      ? `Родитель: ${parentId || '(эпик)'} — будет создана ветка feature/<id>`
+      : 'Фича создаётся под корнем эпика';
     els.create.showModal();
   }
   els.cForm.addEventListener('submit', async (e) => {
@@ -270,8 +273,8 @@
     const n = ref.node;
     const eff = ref.kind === 'feature' ? effectiveStatus(n) : (n.Status || 'draft');
     els.dTitle.textContent = n.Title;
-    els.dMeta.textContent = (ref.kind === 'story' ? 'История · ' : 'Фича · ') + n.ID
-      + (n.Priority ? ' · приоритет: ' + n.Priority : '');
+    els.dMeta.textContent = `${ref.kind === 'feature' ? 'Фича' : 'История'} · ${n.ID}` +
+      (n.Priority ? ` · приоритет: ${n.Priority}` : '');
 
     els.dContent.textContent = '';
     if (n.Content) {
@@ -288,7 +291,7 @@
       b.type = 'button';
       const allowed = s === eff || (NEXT_STATUS[eff] || []).includes(s);
       b.disabled = !allowed;
-      if (!allowed) b.title = 'Недопустимый переход из «' + STATUS_LABEL[eff] + '»';
+      if (!allowed) b.title = 'Недопустимый переход из «' + (STATUS_LABEL[eff] || eff) + '»';
       b.addEventListener('click', () => changeStatus(ref, s));
       els.dStatuses.append(b);
     }
@@ -299,7 +302,7 @@
       els.dBranch.textContent = branch;
       const url = n.PRNumber > 0 && tt.repoBase ? prURL(n.PRNumber) : createPRURL(branch);
       els.dPR.hidden = !url;
-      if (url) els.dPR.href = url;
+      if (url) { els.dPR.href = url; els.dPR.textContent = `PR #${n.PRNumber} ↗`; }
     }
     els.dRepo.value = tt.repoBase;
     els.details.showModal();
@@ -314,22 +317,21 @@
   els.dCreatePR.addEventListener('click', () => {
     const ref = tt.current;
     if (!ref) return;
-    const branch = (ref.node.Branch || '') || ('feature/' + ref.node.ID);
+    const branch = (ref.kind === 'story' ? (ref.node.Branch || '') : '') || ('feature/' + ref.node.ID);
     if (!tt.repoBase) { notice('Укажите базовый URL репозитория в окне задачи.'); return; }
     window.open(createPRURL(branch), '_blank', 'noopener');
   });
 
   // Оптимистичное обновление статуса: UI сразу, потом подтверждение сервера.
   async function changeStatus(ref, next) {
-    const cur = ref.node.Status || 'draft';
+    const cur = ref.node.Status;
     if (next === cur) return;
-    const prev = ref.node.Status;
     ref.node.Status = next;
     render();
     try {
       await api('PATCH', '/api/tasks/' + encodeURIComponent(ref.node.ID) + '/status', { status: next });
     } catch (err) {
-      ref.node.Status = prev; // откат оптимистичного обновления
+      ref.node.Status = cur; // откат оптимистичного обновления
       render();
       notice('Статус не изменён: ' + err.message);
     }
@@ -345,7 +347,7 @@
     try {
       const r = await api('POST', '/api/tasks/sync', {});
       const changed = (r.changed || []).length;
-      els.syncInfo.textContent = 'Синхронизировано: ' + changed + ' · ' + new Date().toLocaleTimeString();
+      els.syncInfo.textContent = `Синхронизировано: ${changed} · ${new Date().toLocaleTimeString()}`;
       if (r.warnings) notice(r.warnings.join('; '));
       await refreshTree();
     } catch (err) {
@@ -377,7 +379,7 @@
       let msg;
       try { msg = JSON.parse(e.data); } catch (_) { return; }
       if (msg.type === 'snapshot') { tt.tree = msg.data; render(); }
-      else if (msg.type === 'batch') { for (const ev of msg.events || []) applyEvent(ev); }
+      else if (msg.type === 'batch') { for (const ev of (msg.events || [])) applyEvent(ev); }
     };
     ws.onclose = () => { setConn(false); scheduleReconnect(); };
   }
@@ -460,4 +462,13 @@
       mountAgent();
     }
   }
+
+  // ---- Переключение воркспейса ---------------------------------------------------------
+  // Дерево задач принадлежит проекту: после успешного переключения
+  // (событие из projects.js) перечитываем его из нового хранилища.
+  window.addEventListener('workplace:workspace-switched', () => {
+    tt.tree = null;
+    render();
+    if (tt.inited) refreshTree();
+  });
 })();

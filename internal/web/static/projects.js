@@ -6,12 +6,20 @@
 // (POST /api/projects, PUT /api/projects/{id}), удаление (DELETE).
 // Если папки репозитория нет, сервер отвечает needs_init — предлагаем
 // создать её и выполнить git init (POST /api/projects/{id}/init).
+//
+// Выпадающий список «Проект» в шапке переключает воркспейс на лету:
+// POST /api/v1/workspace/switch {"path": ...} — сервер отменяет фоновые
+// задачи (сборки, сессии агента), ждёт их завершения и перепривязывает
+// сервисы к новому пути. На время переключения показывается лоадер; после
+// успеха диспатчится событие workplace:workspace-switched, по которому
+// чат (app.js) и дерево задач (tasks.js) перезагружают данные.
 
 (() => {
   const $ = (id) => document.getElementById(id);
 
   const els = {
     btn: $('projects-btn'), chip: $('project-chip'),
+    select: $('project-select'), loader: $('project-loader'),
     dlg: $('projects'), list: $('projects-list'), msg: $('projects-msg'),
     add: $('projects-add'), close: $('projects-close'),
     formDlg: $('project-form-dlg'), form: $('project-form'),
@@ -22,7 +30,7 @@
 
   const MODE_LABEL = { production: 'производство', stalker: 'сталкер' };
 
-  const state = { projects: [], editing: null }; // editing — ID или null (создание)
+  const state = { projects: [], editing: null, switching: false }; // editing — ID или null (создание)
 
   async function api(method, url, body) {
     const resp = await fetch(url, {
@@ -74,6 +82,22 @@
       : 'Активный проект не выбран';
   }
 
+  // renderSelect — выпадающий список переключения воркспейса в шапке.
+  function renderSelect() {
+    els.select.textContent = '';
+    if (!state.projects.length) {
+      els.select.append(el('option', null, '—'));
+      return;
+    }
+    for (const p of state.projects) {
+      const o = el('option', null, p.name);
+      o.value = p.repository_path;
+      o.title = p.repository_path;
+      if (p.is_active) o.selected = true;
+      els.select.append(o);
+    }
+  }
+
   // applyMode — режим «Сталкер» скрывает производственные панели:
   // раздел «Задачи» (дерево Feature/Story) и всё, помеченное
   // data-production-only (панели этапов). Остаётся чат.
@@ -90,6 +114,7 @@
 
   function render() {
     renderChip();
+    renderSelect();
     applyMode();
     els.list.textContent = '';
     if (!state.projects.length) {
@@ -141,9 +166,41 @@
         await api('POST', `/api/projects/${encodeURIComponent(p.id)}/init`, {});
       }
       await loadProjects();
-      msg(`Активный проект: ${p.name}`, true);
+      let text = `Активный проект: ${p.name}`;
+      if (r.workspace_warning) text += ' · ' + r.workspace_warning;
+      msg(text, true);
+      // Сервер переключил воркспейс — чат и дерево задач перезагружают данные.
+      window.dispatchEvent(new CustomEvent('workplace:workspace-switched', { detail: r }));
     } catch (err) { msg('Не удалось переключить проект: ' + err.message); }
   }
+
+  // switchWorkspace — переключение воркспейса через выпадающий список:
+  // POST /api/v1/workspace/switch с лоадером на время операции.
+  async function switchWorkspace(path) {
+    if (state.switching || !path) return;
+    state.switching = true;
+    els.select.disabled = true;
+    els.loader.hidden = false;
+    msg('Переключаю воркспейс: ' + path + '…');
+    try {
+      const r = await api('POST', '/api/v1/workspace/switch', { path });
+      await loadProjects();
+      msg('Воркспейс переключён: ' + (r.dir || path), true);
+      window.dispatchEvent(new CustomEvent('workplace:workspace-switched', { detail: r }));
+    } catch (err) {
+      msg('Не удалось переключить воркспейс: ' + err.message);
+      renderSelect(); // вернуть список в актуальное состояние
+    } finally {
+      els.loader.hidden = true;
+      els.select.disabled = false;
+      state.switching = false;
+    }
+  }
+
+  els.select.addEventListener('change', () => {
+    const p = state.projects.find((x) => x.repository_path === els.select.value);
+    if (p && !p.is_active) switchWorkspace(p.repository_path);
+  });
 
   async function deleteProject(p) {
     if (!confirm(`Удалить проект «${p.name}»?\nФайлы репозитория не затрагиваются.`)) return;
@@ -164,7 +221,7 @@
     const f = els.form.elements;
     f.name.value = p ? p.name : '';
     f.repository_path.value = p ? p.repository_path : '';
-    f.description.value = p ? p.description : '';
+    f.description.value = p ? (p.description || '') : '';
     f.mode.value = p && p.mode === 'stalker' ? 'stalker' : 'production';
     formMsg('');
     els.formDlg.showModal();
@@ -173,7 +230,6 @@
 
   els.form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    formMsg('');
     const f = els.form.elements;
     const body = {
       name: f.name.value.trim(),
