@@ -15,7 +15,7 @@ coverage.html
 bin/
 cmd/workplace-desktop/build/bin/
 
-# Bинарник Ollama, впекаемый в десктопную сборку (качается целями
+# Бинарник Ollama, впекаемый в десктопную сборку (качается целями
 # make ollama-linux / ollama-darwin / ollama-windows перед wails build).
 # Placeholder .gitkeep в каталоге остаётся в git: без него //go:embed
 # не компилируется в чистом клоне.
