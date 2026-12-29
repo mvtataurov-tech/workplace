@@ -113,8 +113,8 @@ type Server struct {
 	taskCache *treeCache // кэш дерева задач (инвалидация при изменениях)
 	build     *BuildService
 	ci        *app.CICDGenerator
-	agents    *AgentService       // сервис сессий AI-агента (nil — выключен)
-	updater   *updater.Updater    // автообновление бинарника (nil — выключено)
+	agents    *AgentService         // сервис сессий AI-агента (nil — выключен)
+	updater   *updater.Updater      // автообновление бинарника (nil — выключено)
 	workspace *app.WorkspaceManager // менеджер воркспейсов (nil — выключен)
 	hub       *Hub
 	webCfg    WebConfig
@@ -275,10 +275,7 @@ func (s *Server) effectiveLocked() llm.Config {
 // не редактируются в окне настроек. Вызывать под s.mu.
 func (s *Server) projectOverridesLocked() []string {
 	eff := s.effectiveLocked()
-	locked := []string{}
-	for _, name := range []string{"model", "maxTokens"} {
-		_ = name
-	}
+	var locked []string
 	if eff.Model != s.cfg.Model {
 		locked = append(locked, "model")
 	}
@@ -286,7 +283,8 @@ func (s *Server) projectOverridesLocked() []string {
 }
 
 // route регистрирует обработчик для метода и пути (несколько методов на один
-// путь допустимы). Шаблоны вида «GET /path» не используем: go 1.21.
+// путь допустимы). Шаблоны вида «GET /path» не используем: go.mod объявляет
+// go 1.21, где они не работают.
 func (s *Server) route(method, path string, h http.HandlerFunc) {
 	if s.routes == nil {
 		s.routes = map[string]map[string]http.HandlerFunc{}
@@ -374,7 +372,7 @@ func isLoopbackHost(hostport string) bool {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	host = strings.Trim(host, "[]")
 	if strings.EqualFold(host, "localhost") {
 		return true
 	}
@@ -444,15 +442,15 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := map[string]any{
-		"model":           s.effectiveLocked().Model,
-		"maxTokens":       s.cfg.MaxTokens,
-		"busy":            s.busy,
-		"history":         hist,
-		"session_id":      sid,
-		"current_stage":   sess.CurrentStage,
-		"stage_statuses":  sess.StageStatuses,
-		"build":           sess.Build,
-		"active_project":  activeProject,
+		"model":          s.effectiveLocked().Model,
+		"maxTokens":      s.cfg.MaxTokens,
+		"busy":           s.busy,
+		"history":        hist,
+		"session_id":     sid,
+		"current_stage":  sess.CurrentStage,
+		"stage_statuses": sess.StageStatuses,
+		"build":          sess.Build,
+		"active_project": activeProject,
 	}
 	if s.workspace != nil {
 		out["workspace_dir"] = s.workspace.Dir()

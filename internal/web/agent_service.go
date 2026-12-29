@@ -6,6 +6,12 @@
 // буферизуются для опоздавших подписчиков и реплея при переподключении.
 // Подтверждение рискованных операций: SSE-событие approval_required +
 // REST POST /api/agent/session/{id}/approve.
+//
+// Интеграция с воркспейсами (app.WorkspaceManager): контекст сессии
+// производный от поколения фоновых задач менеджера — переключение проекта
+// отменяет активные сессии (context canceled); каждая сессия регистрируется
+// через Track, чтобы SwitchWorkspace дождал её завершения; RebindDir
+// перепривязывает рабочую директорию и корни файловых инструментов.
 package web
 
 import (
@@ -18,7 +24,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mvtataurov-tech/workplace/internal/app"
 	"github.com/mvtataurov-tech/workplace/internal/app/agent"
+	"github.com/mvtataurov-tech/workplace/internal/app/agent/tools"
 	"github.com/mvtataurov-tech/workplace/internal/domain"
 	"github.com/mvtataurov-tech/workplace/internal/infrastructure/git"
 )
@@ -117,6 +125,7 @@ func (s *webAgentSession) emit(ev AgentStreamEvent) {
 func (s *webAgentSession) subscribe() (<-chan AgentStreamEvent, func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	s.nextSub++
 	id := s.nextSub
 	ch := make(chan AgentStreamEvent, agentSubBuffer)
@@ -291,14 +300,14 @@ type AgentService struct {
 	mu       sync.Mutex
 	sessions map[string]*webAgentSession
 
-	llm agent.LLMProvider
-	// llmSource — действующий провайдер из настроек (nil — используется llm).
-	llmSource func() agent.LLMProvider
-	registry  *agent.ToolRegistry
-	cfg       agent.AgentConfig
-	workDir   string
-	store     *agent.SessionStore
-	notifier  *agent.Notifier
+	llm        agent.LLMProvider
+	llmSource  func() agent.LLMProvider // источник провайдера, читаемый при каждом запуске (nil — используется llm)
+	registry   *agent.ToolRegistry
+	cfg        agent.AgentConfig
+	workDir    string
+	store      *agent.SessionStore
+	notifier   *agent.Notifier
+	fileTools  []tools.RootSetter // файловые инструменты для перепривязки корня (RebindDir)
 
 	// projectMode — режим активного проекта (nil — ModeProduction).
 	// В режиме «Сталкер» порог автоподтверждения опускается до RiskSafe:
@@ -312,6 +321,12 @@ type AgentService struct {
 	git      *git.GitManager
 	wsMu     sync.Mutex // сериализует операции с workspace
 	activeWS string     // сессия, владеющая workspace ("" — свободен)
+
+	// workspace — менеджер воркспейсов (nil — выключен): контекст сессии
+	// производный от его поколения фоновых задач (переключение проекта
+	// отменяет активные сессии с context canceled), а сама сессия
+	// регистрируется через Track, чтобы SwitchWorkspace дождал её завершения.
+	workspace *app.WorkspaceManager
 
 	streamKeepalive time.Duration // период ping'ов SSE-потока
 }
@@ -373,7 +388,9 @@ func (s *AgentService) SetStreamKeepalive(d time.Duration) {
 }
 
 // StreamKeepalive — текущий период keepalive.
-func (s *AgentService) StreamKeepalive() time.Duration { return s.streamKeepalive }
+func (s *AgentService) StreamKeepalive() time.Duration {
+	return s.streamKeepalive
+}
 
 // AgentRunRequest — тело POST /api/agent/run.
 type AgentRunRequest struct {
@@ -413,7 +430,13 @@ func (s *AgentService) Run(req AgentRunRequest) (*webAgentSession, error) {
 	id := newSessionID()
 	s.log.Info("agent: запуск сессии", "session", id, "mode", string(mode))
 	sess := newWebAgentSession(id, task)
-	ctx, cancel := context.WithCancel(context.Background())
+	// Контекст сессии производный от поколения фоновых задач воркспейса:
+	// переключение проекта отменяет активные сессии (context canceled).
+	baseCtx := context.Background()
+	if s.workspace != nil {
+		baseCtx = s.workspace.BackgroundContext()
+	}
+	ctx, cancel := context.WithCancel(baseCtx)
 	sess.cancel = cancel
 	usage := agent.NewUsageGuard(sec.MaxTokensPerSession, sec.MaxCostUSD)
 
@@ -536,7 +559,17 @@ func (s *AgentService) Run(req AgentRunRequest) (*webAgentSession, error) {
 	s.sessions[id] = sess
 	s.mu.Unlock()
 
+	// Сессия регистрируется в менеджере воркспейсов: SwitchWorkspace ждёт
+	// её завершения (откат workspace и фиксацию статуса), прежде чем
+	// перепривязывать сервисы к новому проекту.
+	var bgDone func()
+	if s.workspace != nil {
+		bgDone = s.workspace.Track()
+	}
 	go func() {
+		if bgDone != nil {
+			defer bgDone()
+		}
 		res, err := a.Run(ctx, task)
 		// Пост-условия git до фиксации статуса: к моменту completed/cancelled
 		// рабочее пространство уже приведено в итоговое состояние.
