@@ -559,7 +559,11 @@ func (p *OllamaProvisioner) EnsureModel(ctx context.Context) error {
 
 	var names []string
 	if err := p.retry(ctx, "чтение /api/tags", func(ctx context.Context) error {
-		resp, err := p.client.Do(mustRequest(ctx, http.MethodGet, base+"/api/tags", nil))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/tags", nil)
+		if err != nil {
+			return fmt.Errorf("/api/tags: запрос: %w", err)
+		}
+		resp, err := p.client.Do(req)
 		if err != nil {
 			return fmt.Errorf("%s/api/tags: %w", base, err)
 		}
@@ -607,7 +611,8 @@ type pullEvent struct {
 	Error     string `json:"error"`
 }
 
-// pullModel тянет модель, репортя прогресс при смене статуса или разе в процент.
+// pullModel тянет модель, репортя прогресс при смене статуса или на каждом
+// целом проценте.
 func (p *OllamaProvisioner) pullModel(ctx context.Context, base, model string) error {
 	body, err := json.Marshal(map[string]any{"model": model, "stream": true})
 	if err != nil {
@@ -715,23 +720,6 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-// mustRequest — запрос с контекстом и JSON-телом (nil body — GET).
-func mustRequest(ctx context.Context, method, url string, body []byte) *http.Request {
-	var r io.Reader
-	if body != nil {
-		r = strings.NewReader(string(body))
-	}
-	req, err := http.NewRequestWithContext(ctx, method, url, r)
-	if err != nil {
-		// URL собран из доверенных частей — ошибка невозможна без programação bug'а.
-		panic(fmt.Sprintf("desktop: запрос %s %s: %v", method, url, err))
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	return req
 }
 
 // report — прогресс в UI с зажимом 0..100.
