@@ -24,7 +24,7 @@ var (
 	// ErrNothingToCommit — в рабочем дереве нечего коммитить.
 	ErrNothingToCommit = domain.ErrNothingToCommit
 
-	// ErrGHNotFound — GitHub CLI (gh) не установлен; нужен для создания pull request'ов.
+	// ErrGHNotFound — GitHub CLI (gh) не установлен; нужен для pull request'ов.
 	ErrGHNotFound = errors.New("git: GitHub CLI (gh) не найден — нужен для создания pull request")
 
 	// ErrNotGitRepo — директория не является рабочим деревом git
@@ -125,7 +125,7 @@ func (g *GitManager) HasCommits() bool {
 
 // workplaceDir — служебный каталог workplace (сессии, логи, кэш).
 // Не участвует в изоляции: это локальные артефакты, а не код пользователя;
-// stash/pop на них спотыкался бы о пересоздание во время работы файлы.
+// stash/pop на них спотыкался бы о пересозданные во время работы файлы.
 const workplaceDir = ".workplace"
 
 // repoWithoutWorkplace — pathspec «весь репозиторий, кроме служебных каталогов».
@@ -160,24 +160,29 @@ func (g *GitManager) StashPush(message string) (string, error) {
 	return g.run("rev-parse", "--verify", "stash@{0}")
 }
 
-// StashPop применяет и удаляет stash с указанным OID. Поиск по позиции,
-// а не по OID: поверх за время работы мог быть добавлен чужой stash.
+// StashPop применяет и удаляет stash с указанным OID. Поиск по OID, а не
+// по позиции: поверх за время работы мог быть добавлен чужой stash.
 // Пустой ref — no-op; отсутствующий stash — ErrStashNotFound.
 func (g *GitManager) StashPop(ref string) error {
-	if ref == "" {
+	if strings.TrimSpace(ref) == "" {
 		return nil
 	}
-	idx, err := g.run("stash", "list", "--format=%H")
-	_ = idx
+	out, err := g.run("stash", "list", "--format=%H")
 	if err != nil {
 		return err
 	}
-	out, err := g.run("stash", "pop", ref)
-	if err != nil {
+	idx := -1
+	for i, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) == ref {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
 		return fmt.Errorf("%w: %s", ErrStashNotFound, ref)
 	}
-	_ = out
-	return nil
+	_, err = g.run("stash", "pop", fmt.Sprintf("stash@{%d}", idx))
+	return err
 }
 
 // DeleteBranch удаляет ветку; force — удалить и неслитую (-D).
@@ -206,15 +211,13 @@ func (g *GitManager) Merge(branch string) error {
 
 // MergeAbort отменяет незавершённое слияние (git merge --abort).
 func (g *GitManager) MergeAbort() error {
-	if _, err := g.run("merge", "--abort"); err != nil {
-		return err
-	}
-	return nil
+	_, err := g.run("merge", "--abort")
+	return err
 }
 
-// CommitAll индексирует все файлы (git add -A) и создаёт коммит.
-// Чистое дерево — ErrNothingToCommit. Служебный каталог .workplace не
-// коммитится.
+// CommitAll индексирует все изменения (git add -A) и коммитит их.
+// Чистое дерево — ErrNothingToCommit. Служебный каталог .workplace
+// не коммитится.
 func (g *GitManager) CommitAll(message string) error {
 	if err := g.ensureCommittable(); err != nil {
 		return err
@@ -238,25 +241,23 @@ func (g *GitManager) CommitAll(message string) error {
 // предварительно сохранены в stash.
 func (g *GitManager) DiscardAll() error {
 	// git restore с пустым набором путей завершается ошибкой — сначала проверка.
-	if _, err := g.run("diff", "--quiet", "HEAD"); err != nil {
-		args := append([]string{"restore", "--source=HEAD", "--staged", "--worktree", ":/"}, repoWithoutWorkplace...)
+	if _, err := g.run(append([]string{"diff", "--quiet", "HEAD", "--"}, repoWithoutWorkplace...)...); err != nil {
+		args := append([]string{"restore", "--source=HEAD", "--staged", "--worktree", "--"}, repoWithoutWorkplace...)
 		if _, err := g.run(args...); err != nil {
 			return err
 		}
 	}
-	if _, err := g.run("clean", "-fd", "-e", workplaceDir, "--"); err != nil {
-		return err
-	}
-	return nil
+	_, err := g.run(append([]string{"clean", "-fd", "-e", workplaceDir, "--"}, repoWithoutWorkplace...)...)
+	return err
 }
 
 // HasNewCommits сообщает, есть ли в branch коммиты, которых нет в base.
 func (g *GitManager) HasNewCommits(base, branch string) (bool, error) {
-	_, err := g.run("rev-list", "--count", base+".."+branch)
+	out, err := g.run("rev-list", "--count", base+".."+branch)
 	if err != nil {
 		return false, err
 	}
-	return true, nil
+	return strings.TrimSpace(out) != "0", nil
 }
 
 // Commit добавляет файлы в индекс и создаёт коммит.
@@ -403,8 +404,8 @@ func parsePullRequestURL(rawURL, title string) *PullRequest {
 // Проверяет локальный user.email; если не задан — выставляет
 // значения по умолчанию только для этого репозитория.
 func (g *GitManager) ensureIdentity() error {
-	email, err := g.run("config", "user.email")
-	if err == nil && strings.TrimSpace(email) != "" {
+	out, err := g.run("config", "user.email")
+	if err == nil && strings.TrimSpace(out) != "" {
 		return nil // автор уже настроен
 	}
 
@@ -481,7 +482,7 @@ func classifyError(op string, err error, diagnostic string) error {
 	}
 
 	// Нечего коммитить — fallback по тексту сообщения (основная проверка
-	// в Commit — «git diff --cached --quiet», не зависящая от локали git).
+	// в Commit — «git diff --cached --quiet», не зависящая от локали).
 	// Английский и русский варианты (зависят от локали git).
 	if strings.Contains(lower, "nothing to commit") ||
 		strings.Contains(diagnostic, "нечего коммитить") {
