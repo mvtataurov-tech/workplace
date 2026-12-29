@@ -128,6 +128,14 @@ func (g *CodeGenerator) codeGenPrompt() string {
 //
 // Замечания линтеров не прерывают генерацию (код уже написан и
 // закоммичен): смотрите LastReport.
+//
+// Prompt injection: всё содержимое артефактов и файлов проекта приходит
+// в промпт через BuildForStory — системный промпт содержит инструкцию
+// изоляции данных (guardInstruction), а сами данные обёрнуты в
+// <project_files>…</project_files>. Инструкция генерации (codeGenPrompt)
+// — доверенная часть генератора, а не пользовательские данные, поэтому
+// добавляется последним сообщением без обёртки. Ответ LLM защищён отдельно:
+// parseCodeBlocksFor + safeJoin (path traversal, ErrPathTraversal).
 func (g *CodeGenerator) GenerateCode(storyID string) error {
 	g.report = ValidationReport{Language: g.config.Language}
 
@@ -136,13 +144,15 @@ func (g *CodeGenerator) GenerateCode(storyID string) error {
 		return err
 	}
 
-	// 1. Контекст из артефактов проекта.
+	// 1. Контекст из артефактов проекта (guard-разделители и инструкция
+	//    изоляции данных добавлены ContextBuilder).
 	messages, err := g.builder.BuildForStory(storyID)
 	if err != nil {
 		return err
 	}
 
-	// 2. Инструкция генерации для языка проекта — последним сообщением.
+	// 2. Инструкция генерации для языка проекта — доверенная инструкция
+	//    (не данные), последним сообщением.
 	messages = append(messages, llm.Message{Role: "user", Content: g.codeGenPrompt()})
 
 	// 3. Запрос к LLM.
@@ -292,7 +302,7 @@ func toGeneratedFile(lines []string, index int, lang domain.Language) (f Generat
 var commentPrefixes = []string{"//", "#", "/*", "<!--", "--"}
 
 // extractFilenameDirective ищет в строке директиву «// filename: X»
-// (также «# filename: X», «/* filename: X */»).
+// (также «# filename: X», «/* filename: X */»). 
 func extractFilenameDirective(line string) (string, bool) {
 	rest := strings.TrimSpace(line)
 	matched := false
