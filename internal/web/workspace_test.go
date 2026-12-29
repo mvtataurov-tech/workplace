@@ -6,8 +6,8 @@ package web
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -57,7 +57,12 @@ func newWorkspaceEnv(t *testing.T, withManager bool) (*env, *app.WorkspaceManage
 // переключения дерева).
 func seedFeature(t *testing.T, store *storage.TaskStore, id, title string) {
 	t.Helper()
-	require.NoError(t, store.SaveFeature(&domain.Feature{ID: id, Title: title}))
+	require.NoError(t, store.SaveFeature(&domain.Feature{
+		ID:       id,
+		Title:    title,
+		Status:   domain.TaskDraft,
+		Priority: domain.PriorityMedium,
+	}))
 }
 
 func TestWorkspaceNotConfigured(t *testing.T) {
@@ -75,25 +80,27 @@ func TestWorkspaceCurrentAndSwitch(t *testing.T) {
 	// Начальный каталог.
 	r, body := e.do(t, "GET", "/api/v1/workspace/current", "")
 	require.Equal(t, http.StatusOK, r.StatusCode, body)
-	assert.Contains(t, body, `"dir":"`+strings.ReplaceAll(dirA, `/`, `\\/`)+`"`)
+	assert.Contains(t, body, `"dir":"`+dirA+`"`)
 
 	// Переключение на проект B.
 	r, body = e.do(t, "POST", "/api/v1/workspace/switch",
-		`{"path":"`+strings.ReplaceAll(dirB, `/`, `\\/`)+`"}`)
+		`{"path":"`+dirB+`"}`)
 	require.Equal(t, http.StatusOK, r.StatusCode, body)
 	assert.Contains(t, body, `"ok":true`)
-	assert.Contains(t, body, strings.ReplaceAll(dirB, `/`, `\\/`))
+	assert.Contains(t, body, dirB)
 
 	// Состояние обновилось: текущий каталог и /api/state.
 	r, _ = e.do(t, "GET", "/api/v1/workspace/current", "")
+	require.Equal(t, http.StatusOK, r.StatusCode)
 	assert.Equal(t, dirB, wm.Dir())
+
 	r, body = e.do(t, "GET", "/api/state", "")
 	require.Equal(t, http.StatusOK, r.StatusCode, body)
-	assert.Contains(t, body, strings.ReplaceAll(dirB, `/`, `\\/`),
+	assert.Contains(t, body, `"workspace_dir":"`+dirB+`"`,
 		"workspace_dir в /api/state отражает новый воркспейс")
 }
 
-// Критерий приемки: UI-данные (дерево задач) после переключения — из нового
+// Критерий приемки: данные UI (дерево задач) после переключения — из нового
 // проекта; кэш дерева инвалидирован слушателем OnSwitch.
 func TestWorkspaceSwitchShowsNewProjectData(t *testing.T) {
 	e, wm, dirA, dirB := newWorkspaceEnv(t, true)
@@ -109,7 +116,7 @@ func TestWorkspaceSwitchShowsNewProjectData(t *testing.T) {
 	assert.NotContains(t, body, "feat-b")
 
 	r, body := e.do(t, "POST", "/api/v1/workspace/switch",
-		`{"path":"`+strings.ReplaceAll(dirB, `/`, `\\/`)+`"}`)
+		`{"path":"`+dirB+`"}`)
 	require.Equal(t, http.StatusOK, r.StatusCode, body)
 
 	_, body = e.do(t, "GET", "/api/tasks/tree", "")
@@ -126,13 +133,13 @@ func TestWorkspaceSwitchValidation(t *testing.T) {
 	e, _, dirA, _ := newWorkspaceEnv(t, true)
 
 	file := filepath.Join(t.TempDir(), "file.txt")
-	require.NoError(t, writeFileWS(t, file, "x"))
+	require.NoError(t, os.WriteFile(file, []byte("x"), 0o644))
 
 	cases := []struct{ name, body, want string }{
 		{"пустой path", `{"path":""}`, "пустой path"},
-		{"не существует", `{"path":"` + strings.ReplaceAll(filepath.Join(dirA, "нет"), `/`, `\\/`) + `"}`, "не существует"},
-		{"не директория", `{"path":"` + strings.ReplaceAll(file, `/`, `\\/`) + `"}`, "не директория"},
-		{"неизвестное поле", `{"path":"` + strings.ReplaceAll(dirA, `/`, `\\/`) + `","extra":1}`, "некорректный JSON"},
+		{"не существует", `{"path":"` + filepath.Join(dirA, "нет-такого") + `"}`, "не существует"},
+		{"не директория", `{"path":"` + file + `"}`, "не директория"},
+		{"неизвестное поле", `{"path":"` + dirA + `","extra":1}`, "некорректный JSON"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -147,9 +154,4 @@ func TestWorkspaceSwitchValidation(t *testing.T) {
 	assert.Equal(t, http.StatusMethodNotAllowed, r.StatusCode)
 	r, _ = e.do(t, "POST", "/api/v1/workspace/current", `{}`)
 	assert.Equal(t, http.StatusMethodNotAllowed, r.StatusCode)
-}
-
-func writeFileWS(t *testing.T, path, content string) error {
-	t.Helper()
-	return writeFileHelper(path, []byte(content))
 }

@@ -12,6 +12,7 @@ package integration
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -34,7 +35,7 @@ import (
 	"github.com/mvtataurov-tech/workplace/internal/web"
 )
 
-// wsDeps — менеджер воркспейсов поверх двух директорий-проектов с настоящими
+// wsDeps — менеджер воркспейсов поверх директории-проекта с настоящими
 // хранилищами.
 func wsDeps(t *testing.T, dirA string) (*app.WorkspaceManager, *git.GitManager,
 	*storage.FileStore, *storage.TaskStore) {
@@ -190,9 +191,12 @@ func TestWorkspaceSwitchProjectDataAndLeaks(t *testing.T) {
 	wm, gm, _, taskStore := wsDeps(t, dirA)
 
 	// Данные проектов: фичи в .workplace каждой директории.
-	require.NoError(t, taskStore.SaveFeature(&domain.Feature{ID: "feat-a", Title: "Фича A"}))
-	require.NoError(t, storage.NewTaskStore(filepath.Join(dirB, storage.DefaultDir)).
-		SaveFeature(&domain.Feature{ID: "feat-b", Title: "Фича B"}))
+	require.NoError(t, taskStore.SaveFeature(&domain.Feature{
+		ID: "feat-a", Title: "Фича A", Status: domain.TaskDraft, Priority: domain.PriorityMedium,
+	}))
+	require.NoError(t, storage.NewTaskStore(filepath.Join(dirB, storage.DefaultDir)).SaveFeature(
+		&domain.Feature{ID: "feat-b", Title: "Фича B", Status: domain.TaskDraft, Priority: domain.PriorityMedium},
+	))
 
 	taskSvc := app.NewTaskService(taskStore, gm)
 	ts := wsNewServer(t, web.Options{
@@ -201,20 +205,20 @@ func TestWorkspaceSwitchProjectDataAndLeaks(t *testing.T) {
 		Workspace:  wm,
 	})
 
-	treeJSON := func() string {
+	treeBody := func() string {
 		resp, err := http.Get(ts.URL + "/api/tasks/tree")
 		require.NoError(t, err)
 		defer resp.Body.Close()
-		var buf strings.Builder
-		_, _ = copyFrom(resp.Body, &buf)
-		return buf.String()
+		data, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return string(data)
 	}
 
-	assert.Contains(t, treeJSON(), "feat-a")
+	assert.Contains(t, treeBody(), "feat-a")
 
 	wsSwitch(t, ts, dirB)
 
-	body := treeJSON()
+	body := treeBody()
 	assert.Contains(t, body, "feat-b", "дерево задач — нового проекта")
 	assert.NotContains(t, body, "feat-a", "данные старого проекта исчезли")
 
@@ -232,19 +236,4 @@ func TestWorkspaceSwitchProjectDataAndLeaks(t *testing.T) {
 	after := runtime.NumGoroutine()
 	assert.LessOrEqual(t, after, baseline+5,
 		"после 20 переключений горутин не должно накапливаться (было %d, стало %d)", baseline, after)
-}
-
-func copyFrom(src interface{ Read([]byte) (int, error) }, dst *strings.Builder) (int, error) {
-	buf := make([]byte, 4096)
-	total := 0
-	for {
-		n, err := src.Read(buf)
-		if n > 0 {
-			dst.Write(buf[:n])
-			total += n
-		}
-		if err != nil {
-			return total, err
-		}
-	}
 }
