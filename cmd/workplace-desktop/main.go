@@ -20,6 +20,14 @@
 // старт в OnStartup, Stop() после возврата wails.Run — без висячих процессов
 // `ollama serve` в системе пользователя.
 //
+// Встроенный бинарник Ollama: если сборка выполнена через
+// make build-desktop-wails-{linux,windows,macos}, Makefile заранее скачал
+// бинарник в assets/ollama/, а //go:embed (ollama_bundle.go) впёк его в
+// приложение. На старте extractBundledOllama распаковывает его в
+// .workplace/bin/ — провижинер видит установленным и пропускает скачивание
+// ~1 GB. В сборке без этих целей (go build / go run) распаковка — no-op,
+// и бинарник скачивается провижинером как раньше.
+//
 // Запуск:
 //
 //	go run -tags production ./cmd/workplace-desktop            # окно 1200x800, порт — эфемерный
@@ -95,7 +103,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:0",
 		"адрес прослушивания (host:port; порт 0 — свободный выбирает ОС)")
 	configPath := flag.String("config", defaultConfigPath,
-		"JSON-файл настроек LLM (его редактирует окно «Настройки")
+		"JSON-файл настроек LLM (его редактирует окно «Настройки\")")
 	historyPath := flag.String("history", defaultHistoryPath,
 		"файл истории чата (пустая строка — не сохранять между запусками)")
 	projectDir := flag.String("dir", ".",
@@ -149,8 +157,8 @@ func main() {
 
 	// Кэш ответов, журнал ошибок и секция llm из .workplace/config.yaml.
 	project, warns := llm.OpenDefaultProject()
-	// OpenDefaultProject при фатальной ошибке может вернуть nil Project —
-	// defer без проверки привёл бы к панике при выходе из main.
+	// OpenDefaultProject при фатальной ошибке инициализации может вернуть
+	// nil Project — defer без проверки привёл бы к панике при выходе из main.
 	if project != nil {
 		defer project.Close()
 	}
@@ -162,7 +170,7 @@ func main() {
 	if *debugAddr != "" {
 		srv, dErr := observability.Start(*debugAddr)
 		if dErr != nil {
-			fmt.Fprintf(os.Stderr, "предупреждение: debug-сервер %s: %v\n", *debugAddr, dErr)
+			warns = append(warns, fmt.Errorf("observability: debug-сервер %s: %w", *debugAddr, dErr))
 		} else {
 			defer func() { _ = srv.Shutdown(context.Background()) }()
 		}
@@ -373,6 +381,17 @@ func ensureLocalLLM(appCtxCh <-chan context.Context, provCtx context.Context,
 		return
 	}
 	emit := func(name string, payload any) { runtime.EventsEmit(wctx, name, payload) }
+
+	// Встроенный бинарник (make build-desktop-wails-*, см. ollama_bundle.go):
+	// распаковываем в .workplace/bin ДО провижининга — затем EnsureBinary
+	// видит установленным и пропускает скачивание ~1 GB с GitHub. В сборке
+	// без цели make (go build / go run) встроенного бинарника нет — это
+	// no-op, и провижинер скачает его сам. Ошибка распаковки тоже не фатальна:
+	// провижинер повторит установку下载-путём.
+	if _, err := extractBundledOllama(workDir); err != nil {
+		fmt.Fprintf(os.Stderr,
+			"workplace-desktop: распаковка встроенной Ollama: %v (скачаю с GitHub)\n", err)
+	}
 
 	prov := desktop.NewOllamaProvisioner(desktop.ProvisionOptions{
 		// Общий экземпляр менеджера: EnsureOllamaReady выполняет полный цикл
