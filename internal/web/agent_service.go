@@ -366,7 +366,7 @@ func (s *AgentService) provider() agent.LLMProvider {
 // SetRootContext задаёт корневой сигнальный контекст приложения: его отмена
 // (SIGINT/SIGTERM из точки входа — signal.NotifyContext) отменяет все
 // активные сессии агента: горутины ReAct-цикла и shell-процессы внутри
-// инструментов.,nil игнорируется.
+// инструментов. nil игнорируется.
 func (s *AgentService) SetRootContext(ctx context.Context) {
 	if ctx != nil {
 		s.rootCtx = ctx
