@@ -468,13 +468,13 @@ func writeExtracted(root, rel string, r io.Reader, mode os.FileMode) error {
 func extractZip(src, root string) error {
 	f, err := os.Open(src)
 	if err != nil {
-		return err
+		return fmt.Errorf("открытие архива: %w", err)
 	}
 	defer f.Close()
 
 	zr, err := zip.NewReader(f, f.Size())
 	if err != nil {
-		return fmt.Errorf("открытие zip: %w", err)
+		return fmt.Errorf("чтение zip: %w", err)
 	}
 	for _, zf := range zr.File {
 		rel, isBin, ok := installTarget(zf.Name)
@@ -497,13 +497,13 @@ func extractZip(src, root string) error {
 func extractTgz(src, root string) error {
 	f, err := os.Open(src)
 	if err != nil {
-		return err
+		return fmt.Errorf("открытие архива: %w", err)
 	}
 	defer f.Close()
 
 	gr, err := gzip.NewReader(f)
 	if err != nil {
-		return fmt.Errorf("открытие gzip: %w", err)
+		return fmt.Errorf("чтение gzip: %w", err)
 	}
 	defer gr.Close()
 
@@ -638,7 +638,7 @@ func (p *OllamaProvisioner) pullModel(ctx context.Context, base, model string) e
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 4096), 1<<20) // строки со слоями бывают длинными
 
-	lastPct, lastStatus := -1, ""
+	lastPct, lastStatus := -1.0, ""
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -654,10 +654,10 @@ func (p *OllamaProvisioner) pullModel(ctx context.Context, base, model string) e
 
 		pct := lastPct // события верификации приходят без total
 		if ev.Total > 0 {
-			pct = int(ev.Completed * 100 / ev.Total)
+			pct = float64(ev.Completed) / float64(ev.Total) * 100
 		}
 		if ev.Status != lastStatus || pct-lastPct >= 1 {
-			p.report(float64(pct), ev.Status)
+			p.report(pct, ev.Status)
 			lastPct, lastStatus = pct, ev.Status
 		}
 	}
@@ -743,14 +743,14 @@ func (p *OllamaProvisioner) logf(format string, args ...any) {
 
 // humanBytes — человекочитаемый размер для сообщений прогресса.
 func humanBytes(n int64) string {
+	if n <= 0 {
+		return "?"
+	}
 	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
+	units := []string{"B", "KB", "MB", "GB"}
+	v := float64(n)
+	for i := 1; i < len(units) && v >= unit; i++ {
+		v /= unit
 	}
-	div, exp := int64(unit), 0
-	for v := n / unit; v >= unit; v /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMGTPE"[exp])
+	return fmt.Sprintf("%.1f %s", v, units[i])
 }
