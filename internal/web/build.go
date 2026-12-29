@@ -2,6 +2,11 @@
 // stdout/stderr в SSE-hub (типы событий build_stdout / build_stderr /
 // build_done), отмена операции и статус. Статус сборки зеркалится в
 // SessionManager, чтобы его видел и TUI, и снапшот /api/session.
+//
+// Интеграция с воркспейсами: контекст сборки производный от поколения
+// фоновых задач app.WorkspaceManager — переключение проекта отменяет
+// активную сборку (context canceled → статус cancelled), а сам pump
+// регистрируется через Track, чтобы SwitchWorkspace дождал её завершения.
 package web
 
 import (
@@ -47,13 +52,14 @@ type runningBuild struct {
 
 // BuildService управляет единственной активной сборкой.
 type BuildService struct {
-	mu       sync.Mutex
-	runner   shell.ErrorShellRunner
-	hub      *Hub
-	sessions *app.SessionManager
-	workDir  string
-	cur      *runningBuild
-	last     *buildResult
+	mu        sync.Mutex
+	runner    shell.ErrorShellRunner
+	hub       *Hub
+	sessions  *app.SessionManager
+	workDir   string
+	cur       *runningBuild
+	last      *buildResult
+	workspace *app.WorkspaceManager // nil — изоляция воркспейсов выключена
 }
 
 // NewBuildService создаёт сервис. runner может быть nil — тогда запуск
@@ -64,6 +70,10 @@ func NewBuildService(runner shell.ErrorShellRunner, hub *Hub, sessions *app.Sess
 
 // SetWorkDir задаёт рабочую директорию команд сборки.
 func (b *BuildService) SetWorkDir(dir string) { b.workDir = dir }
+
+// SetWorkspace включает управление воркспейсом: контекст сборок производный
+// от поколения фоновых задач менеджера, pump регистрируется через Track.
+func (b *BuildService) SetWorkspace(w *app.WorkspaceManager) { b.workspace = w }
 
 // Start запускает команду сборки; строки вывода транслируются в hub.
 func (b *BuildService) Start(command, sessionID string) (*buildInfo, error) {
@@ -79,7 +89,12 @@ func (b *BuildService) Start(command, sessionID string) (*buildInfo, error) {
 	}
 
 	id := newSessionID()
+	// Контекст сборки производный от поколения воркспейса: переключение
+	// проекта отменяет активную сборку (context canceled).
 	ctx, cancel := context.WithCancel(context.Background())
+	if b.workspace != nil {
+		ctx, cancel = context.WithCancel(b.workspace.BackgroundContext())
+	}
 	stdout, stderr, done, err := b.runner.StreamEx(ctx, command, b.workDir)
 	if err != nil {
 		cancel()
@@ -108,7 +123,18 @@ func (b *BuildService) Start(command, sessionID string) (*buildInfo, error) {
 		"op_id": id, "command": command,
 	}})
 
-	go b.pump(op, stdout, stderr, done)
+	// Pump регистрируется в менеджере воркспейсов: SwitchWorkspace ждёт
+	// его завершения (с таймаутом), прежде чем перепривязывать сервисы.
+	var bgDone func()
+	if b.workspace != nil {
+		bgDone = b.workspace.Track()
+	}
+	go func() {
+		if bgDone != nil {
+			defer bgDone()
+		}
+		b.pump(op, stdout, stderr, done)
+	}()
 	cp := op.info
 	return &cp, nil
 }
@@ -163,11 +189,11 @@ func (b *BuildService) pump(op *runningBuild, stdout, stderr <-chan string, done
 
 	if b.sessions != nil {
 		b.sessions.SetBuildState(op.session, app.BuildState{
-			Status:    status,
-			Command:   op.info.Command,
-			ExitCode:  exitCode,
-			OpID:      op.info.ID,
-			StartedAt: op.info.StartedAt,
+			Status:     status,
+			Command:    op.info.Command,
+			ExitCode:   exitCode,
+			OpID:       op.info.ID,
+			StartedAt:  op.info.StartedAt,
 		})
 	}
 	b.hub.Publish(Event{Type: "build_done", Data: map[string]any{

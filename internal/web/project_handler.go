@@ -8,7 +8,11 @@
 //	POST   /api/projects/{id}/init   — создание папки + git init + select
 //
 // Бизнес-логика — в app.ProjectManager; контроллер сериализует запросы
-// и маппит ошибки хранилища на HTTP-статусы.
+// и маппит ошибки хранилища на HTTP-статусы. Если настроен менеджер
+// воркспейсов (Options.Workspace), успешный select дополнительно переключает
+// контекст приложения на репозиторий проекта через WorkspaceManager.
+// SwitchWorkspace (отмена фоновых задач, ожидание 5 секунд, перепривязка
+// сервисов); сбой переключения не ломает select — возвращается предупреждение.
 package web
 
 import (
@@ -184,6 +188,9 @@ func (s *Server) handleProjectDelete(w http.ResponseWriter, id string) {
 
 // handleProjectSelect — POST /api/projects/{id}/select (init=true —
 // POST /api/projects/{id}/init: создать папку, git init, затем select).
+// При настроенном менеджере воркспейсов репозиторий проекта дополнительно
+// становится активным контекстом приложения (SwitchWorkspace); сбой
+// переключения возвращается как workspace_warning, не ломая select.
 func (s *Server) handleProjectSelect(w http.ResponseWriter, id string, init bool) {
 	var res *app.SelectResult
 	var err error
@@ -200,12 +207,22 @@ func (s *Server) handleProjectSelect(w http.ResponseWriter, id string, init bool
 		writeError(w, status, err.Error())
 		return
 	}
+
+	workspaceWarning := ""
+	if s.workspace != nil && !res.NeedsInit {
+		if werr := s.workspace.SwitchWorkspace(res.Project.RepositoryPath); werr != nil {
+			workspaceWarning = "воркспейс не переключён: " + werr.Error()
+		}
+	}
 	if !res.NeedsInit {
 		s.hub.Publish(Event{Type: "project_selected", Data: map[string]any{
 			"id": id, "mode": string(res.Project.Mode),
 		}})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "project": res.Project, "needs_init": res.NeedsInit,
+		"ok":                true,
+		"project":           res.Project,
+		"needs_init":        res.NeedsInit,
+		"workspace_warning": workspaceWarning,
 	})
 }
