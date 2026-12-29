@@ -102,6 +102,14 @@ func firstLine(s string) string {
 // *SuspiciousCommandError — TUI показывает диалог подтверждения, а после
 // «да» выполняет команду через RunConfirmed (или раннер с
 // WithoutCommandGuard).
+//
+// Два уровня защиты:
+//  1. Blocklist (по умолчанию): базовые suspiciousPatterns + дополнительные
+//     guardPatterns (base64-конвейеры, вложенные sh -c, альтернативные
+//     операторы, экранирование через backslash/кавычки).
+//  2. Строгий whitelist (опция WithAllowedPrefixes): если задан, разрешаются
+//     только команды, каждый сегмент которых начинается с разрешённого
+//     префикса; blocklist при этом игнорируется.
 
 // ErrSuspiciousCommand — команда совпала с опасным паттерном и не была
 // запущена без явного подтверждения пользователя.
@@ -127,9 +135,10 @@ func IsSuspiciousCommandErr(err error) bool {
 	return errors.As(err, &target)
 }
 
-// suspiciousPatterns — опасные паттерны в shell-командах. Проверка идёт
-// по всей строке (инъекция может прятаться после «;», «&&» и т.п.), а не
-// только по префиксу.
+// suspiciousPatterns — базовые опасные паттерны в shell-командах. Проверка
+// идёт по всей строке (инъекция может прятаться после «;», «&&» и т.п.),
+// а не только по префиксу. Паттерны НЕ удаляются усилением guard'а — они
+// дополняются guardPatterns и нормализацией команды.
 var suspiciousPatterns = []struct {
 	re   *regexp.Regexp
 	name string
@@ -140,15 +149,71 @@ var suspiciousPatterns = []struct {
 	{regexp.MustCompile(`(?i)\bmkfs(\.\w+)?\b`), "создание файловой системы (mkfs)"},
 }
 
-// SuspiciousReason возвращает название паттерна, под который попала команда,
-// или пустую строку, если команда чистая.
-func SuspiciousReason(command string) string {
-	for _, p := range suspiciousPatterns {
-		if p.re.MatchString(command) {
-			return p.name
+// guardPatterns — дополнительные строгие проверки, закрывающие известные
+// векторы обхода базового blocklist:
+//
+//   - декодер (base64/xxd/openssl) в конвейере с shell-интерпретатором:
+//     «echo cm0… | base64 -d | sh»;
+//   - длинный base64-подобный blob, скормленный shell (напрямую или через
+//     декодер);
+//   - вложенный вызов интерпретатора с флагом -c: «sh -c "…"», «bash -lc»;
+//   - heredoc, скормленный shell-интерпретатору: «bash <<EOF … EOF»;
+//   - загрузка и выполнение через альтернативные операторы («;», «&&», «||»)
+//     или редирект во временный файл: «curl … > /tmp/x && bash /tmp/x».
+var guardPatterns = []struct {
+	re   *regexp.Regexp
+	name string
+}{
+	{regexp.MustCompile(`(?i)\b(?:base64|uudecode|xxd(?:\s+-r)?|openssl\s+(?:enc|base64|dec)\b)[^|;&\n]*\|\s*(?:sudo\s+)?(?:ba|z|k|da)?sh\b`), "конвейер декодера в shell (base64/xxd/openssl → sh)"},
+	{regexp.MustCompile(`(?i)[A-Za-z0-9+/]{24,}={0,2}[^|;&\n]*(?:\|\s*(?:base64|uudecode)[^|;&\n]*)?\|\s*(?:sudo\s+)?(?:ba|z|k|da)?sh\b`), "base64-подобный blob, скормленный shell"},
+	{regexp.MustCompile(`(?i)(?:^|[\s;&|(])(?:(?:/[\w.@-]+)+/)?(?:ba|z|k|da)?sh\s+(?:-{1,2}[a-zA-Z]+\s+)*-{1,2}[a-zA-Z]*c[a-zA-Z]*\b`), "вложенный вызов интерпретатора (sh/bash … -c)"},
+	{regexp.MustCompile(`(?i)(?:^|[\s;&|])(?:ba|z|k|da)?sh\s+<<-?\s*['"]?\w`), "heredoc, скормленный shell-интерпретатору"},
+	{regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^;&\n]*?(?:&&|\|\||;)\s*(?:sudo\s+)?(?:ba|z|k|da)?sh\b`), "загрузка и выполнение через оператор (curl/wget … && … sh)"},
+}
+
+// guardNormalizer — «нормализация» команды против обхода паттернов через
+// экранирование и кавычки: /bin/sh удаляет backslash перед любым
+// не-специальным символом и склеивает кавычечные фрагменты в одно слово,
+// поэтому «r\m -rf /», «'r'm -rf /» и «rm -rf /» выполняются одинаково.
+// Проверка идёт по обоим вариантам: исходной строке и нормализованной.
+var guardNormalizer = strings.NewReplacer(`\`, "", `'`, "", `"`, "")
+
+// normalizeForGuard — нормализованный вариант команды для повторной
+// проверки паттернами (снятие backslash-экранирования и кавычек).
+func normalizeForGuard(command string) string {
+	return guardNormalizer.Replace(command)
+}
+
+// reasonInVariants — первый сработавший паттерн из patterns по любому из
+// вариантов команды (оригинал + нормализованная копия).
+func reasonInVariants(patterns []struct {
+	re   *regexp.Regexp
+	name string
+}, variants []string) string {
+	for _, p := range patterns {
+		for _, v := range variants {
+			if p.re.MatchString(v) {
+				return p.name
+			}
 		}
 	}
 	return ""
+}
+
+// SuspiciousReason возвращает название паттерна, под который попала команда,
+// или пустую строку, если команда чистая. Проверяются базовые паттерны
+// (suspiciousPatterns), дополнительные строгие паттерны (guardPatterns) —
+// каждый по исходной строке и по нормализованной копии (без backslash и
+// кавычек), чтобы не пропустить обход через «r\m», «'r'm» и т.п.
+func SuspiciousReason(command string) string {
+	variants := []string{command}
+	if normalized := normalizeForGuard(command); normalized != command {
+		variants = append(variants, normalized)
+	}
+	if reason := reasonInVariants(suspiciousPatterns, variants); reason != "" {
+		return reason
+	}
+	return reasonInVariants(guardPatterns, variants)
 }
 
 // IsSuspiciousCommand проверяет, требует ли команда подтверждения.
@@ -172,16 +237,34 @@ func WithoutCommandGuard() Option {
 	return func(r *Runner) { r.noGuard = true }
 }
 
+// WithAllowedPrefixes включает строгий whitelist: если список непустой,
+// разрешаются только команды, каждый сегмент которых (часть между
+// shell-операторами ; && || | ( ) и переводом строки) начинается с одного
+// из разрешённых префиксов — например, []string{"go", "make", "npm"}.
+// Сегмент, начинающийся с «cd», разрешается всегда (безобидная смена
+// каталога, поддерживает сценарий «cd dir && make build»). Префикс может
+// быть командой («go») или путём («/usr/bin/make» — совпадает по имени
+// бинарника). При заданном whitelist'е blocklist игнорируется: проверка
+// идёт только по префиксам. По умолчанию опция выключена (пустой список),
+// работает только blocklist — обратная совместимость сохранена.
+func WithAllowedPrefixes(prefixes []string) Option {
+	return func(r *Runner) {
+		r.allowedPrefixes = append([]string(nil), prefixes...)
+	}
+}
+
 // --- Runner ---------------------------------------------------------------
 
 // Runner — реализация ShellRunner на базе os/exec:
 //   - команда выполняется через /bin/sh -c (unix) или cmd /C (windows);
 //   - таймаут и отмена — через context (exec.CommandContext убивает процесс);
 //   - стриминг — построчный, stdout и stderr в отдельных каналах;
-//   - guard — блокировка подозрительных команд до запуска процесса.
+//   - guard — блокировка подозрительных команд до запуска процесса
+//     (blocklist паттернов либо строгий whitelist префиксов).
 type Runner struct {
-	timeout time.Duration
-	noGuard bool // guard отключён опцией WithoutCommandGuard
+	timeout         time.Duration
+	noGuard         bool     // guard отключён опцией WithoutCommandGuard
+	allowedPrefixes []string // строгий whitelist (опция WithAllowedPrefixes)
 }
 
 var _ ErrorShellRunner = (*Runner)(nil)
@@ -227,14 +310,114 @@ func shellCommand(command string) (string, []string) {
 // checkGuard — guard команд: *SuspiciousCommandError, если команда совпала
 // с опасным паттерном и запуск не подтверждён (guarded) либо guard раннера
 // не отключён.
+//
+// При заданном строгом whitelist'е (WithAllowedPrefixes) проверяются только
+// префиксы сегментов — blocklist игнорируется. Иначе проверяется blocklist.
+// В обоих случаях ошибка — *SuspiciousCommandError (errors.Is →
+// ErrSuspiciousCommand), чтобы TUI показывал диалог подтверждения.
 func (r *Runner) checkGuard(command string, guarded bool) error {
 	if !guarded || r.noGuard {
 		return nil
+	}
+	if len(r.allowedPrefixes) > 0 {
+		if reason := r.strictWhitelistReason(command); reason != "" {
+			return &SuspiciousCommandError{Command: command, Reason: reason}
+		}
+		return nil // строгий whitelist задан и пройден — blocklist не проверяется
 	}
 	if reason := SuspiciousReason(command); reason != "" {
 		return &SuspiciousCommandError{Command: command, Reason: reason}
 	}
 	return nil
+}
+
+// strictWhitelistReason — проверка строгого whitelist'а: каждый сегмент
+// команды (часть между shell-операторами) должен начинаться с разрешённого
+// префикса либо с «cd». Пустая строка — команда допущена.
+func (r *Runner) strictWhitelistReason(command string) string {
+	for _, seg := range splitSegments(command) {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		word := firstWord(seg)
+		if word == "cd" {
+			continue // смена каталога безобидна: «cd dir && make build»
+		}
+		if r.prefixAllowed(word) {
+			continue
+		}
+		return fmt.Sprintf("строгий whitelist: сегмент %q начинается не с разрешённого префикса (разрешены: %s)", word, strings.Join(r.allowedPrefixes, ", "))
+	}
+	return ""
+}
+
+// prefixAllowed — разрешён ли первый токен сегмента. Префикс совпадает, если
+// равен токену («go») или является именем бинарника по пути («/usr/bin/go»).
+func (r *Runner) prefixAllowed(word string) bool {
+	for _, p := range r.allowedPrefixes {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if word == p || strings.HasSuffix(word, "/"+p) {
+			return true
+		}
+	}
+	return false
+}
+
+// splitSegments режет команду на сегменты по shell-операторам ; && || | ( )
+// и переводу строки. Операторы внутри кавычек и экранированные символы
+// игнорируются. Используется строгим whitelist'ом.
+func splitSegments(command string) []string {
+	var (
+		segments []string
+		cur      strings.Builder
+		quote    rune // активная кавычка (' или ") либо 0
+	)
+	runes := []rune(command)
+	for i := 0; i < len(runes); i++ {
+		c := runes[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+			cur.WriteRune(c)
+		case c == '\'' || c == '"':
+			quote = c
+			cur.WriteRune(c)
+		case c == '\\':
+			cur.WriteRune(c)
+			if i+1 < len(runes) {
+				i++
+				cur.WriteRune(runes[i])
+			}
+		case c == '\n' || c == ';' || c == '(' || c == ')':
+			segments = append(segments, cur.String())
+			cur.Reset()
+		case c == '&' || c == '|':
+			if i+1 < len(runes) && runes[i+1] == c {
+				i++ // && или || — один оператор
+			}
+			segments = append(segments, cur.String())
+			cur.Reset()
+		default:
+			cur.WriteRune(c)
+		}
+	}
+	segments = append(segments, cur.String())
+	return segments
+}
+
+// firstWord — первое слово сегмента (имя команды).
+func firstWord(segment string) string {
+	fields := strings.Fields(segment)
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
 }
 
 // classify интерпретирует ошибку cmd.Wait(): таймаут, отмена,
@@ -266,9 +449,9 @@ func (r *Runner) Run(ctx context.Context, command, workDir string) (*ShellResult
 	return r.run(ctx, command, workDir, true)
 }
 
-// RunConfirmed — как Run, но пропускает guard подозрительных команд:
-// вызывать после явного подтверждения пользователя (диалог TUI, catch
-// *SuspiciousCommandError через IsSuspiciousCommandErr).
+// RunConfirmed — как Run, но пропускает guard подозрительных команд
+// (и строгий whitelist): вызывать после явного подтверждения пользователя
+// (диалог TUI, catch *SuspiciousCommandError через IsSuspiciousCommandErr).
 func (r *Runner) RunConfirmed(ctx context.Context, command, workDir string) (*ShellResult, error) {
 	return r.run(ctx, command, workDir, false)
 }
