@@ -10,7 +10,8 @@
 // grace-периода.
 //
 // Тип не зависит от Wails runtime и GUI — проверяется обычным go test -race:
-// бинарный путь, хост и логгер инжектируются через OllamaOptions.
+// бинарный путь, хост и логгер инжектируются через OllamaOptions. Платформенные
+// атрибуты запуска вынесены в ollama_exec_{windows,unix}.go (build tags).
 package desktop
 
 import (
@@ -127,6 +128,9 @@ func (m *OllamaManager) Start(ctx context.Context, workDir string) error {
 	}
 
 	cmd := exec.Command(binPath, "serve")
+	// CREATE_NO_WINDOW на Windows (ollama_exec_windows.go): без него у субпроцесса
+	// GUI-приложения мигает консольное окно при каждом старте движка.
+	setPlatformProcAttr(cmd)
 	cmd.Env = append(os.Environ(),
 		"OLLAMA_HOST="+m.opts.Host,
 		"OLLAMA_MODELS="+modelsDir,
@@ -188,8 +192,9 @@ func (m *OllamaManager) Start(ctx context.Context, workDir string) error {
 	m.logf("serve запущен (pid %d, models=%s)", cmd.Process.Pid, modelsDir)
 
 	if err := m.waitReady(ctx, done); err != nil {
-		// Движок не поднялся — не оставляем сироту после нас.
-		m.kill()
+		// Движок не поднялся — убиваем сироту и сбрасываем состояние,
+		// чтобы менеджер остался пригодным к повторному Start.
+		m.abortStart()
 		return err
 	}
 	m.logf("готов: %s", m.BaseURL())
@@ -312,16 +317,19 @@ func (m *OllamaManager) pump(r *os.File) {
 	}
 }
 
-// kill — жёсткая остановка процесса без ожидания grace (неудачный старт,
-// эскалация в Stop). Ошибку «уже мёртв» игнорируем.
-func (m *OllamaManager) kill() {
+// abortStart — убивает процесс провалившегося Start и сбрасывает состояние
+// менеджера: после неудачного запуска менеджер обязан быть пригодным к
+// повторному использованию. Wait-горутина reaped'ит процесс сама; done
+// закроется, но ссылающихся на него уже нет.
+func (m *OllamaManager) abortStart() {
 	m.mu.Lock()
 	cmd := m.cmd
+	m.cmd, m.done = nil, nil
 	m.mu.Unlock()
-	if cmd == nil || cmd.Process == nil {
-		return
+
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill() // «уже мёртв» здесь не ошибка
 	}
-	_ = cmd.Process.Kill()
 }
 
 // logf — вывод в логгер приложения.
