@@ -194,8 +194,9 @@ func (s *TaskService) notifyStatus(st *domain.Story) {
 }
 
 // recalcAncestorStatuses best-effort пересчитывает статусы предков истории
-// из её детей (TT-03) с фоново-аполняемым контекстом. См.
-// recalcAncestorStatusesCtx.
+// из её детей (TT-03): фича выводится из историй, эпик — из фич. Вызывается
+// после успешного SaveStory; контекст — context.Background() (см.
+// recalcAncestorStatusesCtx для отменяемого варианта).
 func (s *TaskService) recalcAncestorStatuses(storyID string) {
 	s.recalcAncestorStatusesCtx(context.Background(), storyID)
 }
@@ -253,8 +254,8 @@ func (s *TaskService) SetFeatureStatus(id string, status domain.TaskStatus) erro
 }
 
 // CreateStory создаёт историю: проверяет, что родительская фича есть,
-// создаёт feature-ветку (feature/<id>), возвращает рабочее дерево
-// на исходную ветку и сохраняет историю с именем ветки.
+// создаёт feature-ветку (feature/<id>), возвращает репозиторий на
+// исходную ветку и сохраняет историю с именем ветки.
 //
 // Ветку создаём до записи файла: если git недоступен — история не
 // появляется «наполовину». Если файл не удалось записать, ветка
