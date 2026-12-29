@@ -13,6 +13,13 @@
 // поэтому проверяется go test -race. Здесь остаётся только сборка зависимостей
 // и обвязка к runtime.Quit / runtime.WindowExecJS.
 //
+// Локальный LLM-движок: desktop.OllamaManager (тот же пакет internal/desktop)
+// запускает `ollama serve` на 127.0.0.1:11435 с изолированными моделями
+// (.workplace/ollama_models), а OllamaProvisioner при первом запуске скачивает
+// бинарник и тянет лёгкую модель. Жизненный цикл привязан к окну: асинхронный
+// старт в OnStartup, Stop() после возврата wails.Run — без висячих процессов
+// `ollama serve` в системе пользователя.
+//
 // Запуск:
 //
 //	go run -tags production ./cmd/workplace-desktop            # окно 1200x800, порт — эфемерный
@@ -31,7 +38,8 @@
 //
 // Завершение: закрытие окна или Ctrl+C/SIGTERM → graceful shutdown
 // HTTP-сервера (окно — до 2 секунд, чтобы не подвисать в GUI-потоке;
-// активные SSE-стримы и сборки отменяются сигнальным контекстом сразу).
+// активные SSE-стримы и сборки отменяются сигнальным контекстом сразу),
+// затем остановка Ollama (SIGINT/Kill с grace-периодом).
 //
 // Системные требования:
 //
@@ -256,24 +264,194 @@ func main() {
 		},
 	})
 
+	// ── Локальный LLM-движок (Ollama) ─────────────────────────────────────────
+	//
+	// Менеджер создаётся до wails.Run и владеет субпроцессом `ollama serve`
+	// (127.0.0.1:11435, модели в .workplace/ollama_models). Тот же экземпляр
+	// передаётся провижинеру через ProvisionOptions.Manager — это шов, чтобы
+	// EnsureOllamaReady запускал именно наш менеджер, а Stop() после возврата
+	// из wails.Run останавливал тот же процесс (а не сироту от внутреннего
+	// экземпляра провижинера).
+	ollamaMgr := desktop.NewOllamaManager(desktop.OllamaOptions{Logf: ollamaLogf})
+
+	// provCtx управляет только провижинингом (polling готовности, pull модели,
+	// ретраи): его отмена прерывает ожидание, но не убивает движок — жизненным
+	// циклом процесса владеет менеджер (Stop). Контекст создан здесь, а не в
+	// OnStartup, чтобы последовательность остановки была детерминированной,
+	// даже если окно умрёт раньше колбэка.
+	ollamaCtx, cancelOllama := context.WithCancel(context.Background())
+	defer cancelOllama()
+
+	// appCtxCh доставляет Wails-контекст из OnStartup в горутину провижининга:
+	// runtime.EventsEmit требует ctx с встроенным RuntimeContext (голый
+	// context.Background() для событий не подходит).
+	appCtxCh := make(chan context.Context, 1)
+
+	// Провижининг асинхронный: первый запуск скачивает бинарник (~1 GB) и тянет
+	// модель — блокировать OnStartup (и создание окна) нельзя. Ошибки внутри
+	// не фатальны: см. ensureLocalLLM.
+	ollamaDone := make(chan struct{})
+	go func() {
+		defer close(ollamaDone)
+		ensureLocalLLM(appCtxCh, ollamaCtx, ollamaMgr, *projectDir, *configPath)
+	}()
+
 	// wails.Run блокирует main-поток до закрытия окна (требование GTK/Cocoa).
-	if err := wails.Run(&options.App{
+	runErr := wails.Run(&options.App{
 		Title:            windowTitle,
 		Width:            *winWidth,
 		Height:           *winHeight,
 		BackgroundColour: &options.RGBA{R: bgR, G: bgG, B: bgB, A: 255},
 		AssetServer:      &assetserver.Options{Assets: assets},
-		OnStartup:        d.Startup,
-		OnDomReady:       func(ctx context.Context) { d.DomReady(ctx) },
+		OnStartup: func(ctx context.Context) {
+			d.Startup(ctx)
+			// Отдаём Wails-контекст горутине провижининга для событий UI
+			// (буферизованный канал + default — не блокируем GUI-поток).
+			select {
+			case appCtxCh <- ctx:
+			default:
+			}
+		},
+		OnDomReady: func(ctx context.Context) { d.DomReady(ctx) },
 		OnBeforeClose:    d.BeforeClose,
 		// Debug-опции игнорируются в релизной сборке (тег production):
 		// DevTools и хоткеи F12/Ctrl+Shift+I в ней отключены самим Wails.
 		Debug: options.Debug{OpenInspectorOnStartup: *devtools},
-	}); err != nil {
-		fmt.Fprintf(os.Stderr, "ошибка окна: %v\n", err)
+	})
+
+	// ── Остановка Ollama ──────────────────────────────────────────────────────
+	//
+	// Окно закрылось (или wails.Run вернул ошибку) — гасим движок до выхода,
+	// чтобы не оставлять висячий `ollama serve` в системе пользователя:
+	//
+	//  1. cancelOllama() — прерываем pull модели и polling готовности;
+	//  2. <-ollamaDone   — ждём завершения горутины провижининга, чтобы Stop()
+	//     не пересёкся с параллельным Start внутри EnsureOllamaReady (отмена
+	//     provCtx гарантированно разблокирует и waitReady, и ретраи);
+	//  3. Stop()         — SIGINT на Unix / Kill на Windows, grace до 5 секунд
+	//     с эскалацией до SIGKILL; идемпотентен (Stop без Start — no-op).
+	//
+	// OnBeforeClose здесь не используется: он вызывается из GUI-потока и гасит
+	// только HTTP-сервер, а Stop с grace-периодом не должен подвисать в нём.
+	cancelOllama()
+	<-ollamaDone
+	if err := ollamaMgr.Stop(); err != nil {
+		fmt.Fprintf(os.Stderr, "workplace-desktop: остановка Ollama: %v\n", err)
+	}
+
+	if runErr != nil {
+		fmt.Fprintf(os.Stderr, "ошибка окна: %v\n", runErr)
 		os.Exit(1)
 	}
 	fmt.Fprintln(os.Stderr, "workplace-desktop: остановлен")
+}
+
+// ── Инициализация локального LLM-движка ─────────────────────────────────────
+
+// ensureLocalLLM — подготовка Ollama на этапе инициализации приложения.
+// Выполняется в отдельной горутине, чтобы создание окна не ждало скачивание
+// бинарника и загрузку модели.
+//
+// appCtxCh — Wails-контекст из OnStartup (нужен для runtime.EventsEmit);
+// provCtx  — отмена провижининга: закрытие окна / Ctrl+C прерывает pull и polling.
+//
+// Отказ не роняет приложение, а деградирует его:
+//
+//   - движок жив, но модель не докачалась → событие "ollama:degraded"
+//     (движок пригоден: сработает любая загруженная модель);
+//   - движок не поднялся вовсе (например, порт 11435 занят чужим процессом)
+//     → fallback на облачный провайдер, если он настроен, иначе понятное
+//     сообщение в логе и событие "ollama:failed" для UI.
+func ensureLocalLLM(appCtxCh <-chan context.Context, provCtx context.Context,
+	mgr *desktop.OllamaManager, workDir, configPath string) {
+
+	// Ждём Wails-контекст; если окно умерло до OnStartup — provCtx уже отменён.
+	var wctx context.Context
+	select {
+	case wctx = <-appCtxCh:
+	case <-provCtx.Done():
+		return
+	}
+	emit := func(name string, payload any) { runtime.EventsEmit(wctx, name, payload) }
+
+	prov := desktop.NewOllamaProvisioner(desktop.ProvisionOptions{
+		// Общий экземпляр менеджера: EnsureOllamaReady выполняет полный цикл
+		// идемпотентно — бинарник → mgr.Start (порт 11435) → pull модели.
+		Manager: mgr,
+		Logf:    ollamaLogf,
+		OnProgress: func(pct float64, msg string) {
+			emit("ollama:progress", map[string]any{"percent": pct, "message": msg})
+		},
+	})
+
+	if err := prov.EnsureOllamaReady(provCtx, workDir); err != nil {
+		fmt.Fprintf(os.Stderr, "workplace-desktop: локальный Ollama недоступен: %v\n", err)
+
+		switch {
+		case mgr.Running():
+			// Сервер поднялся, но не прошёл шаг модели (например, оборвалась
+			// сеть на /api/pull): движок пригоден к работе как есть.
+			emit("ollama:degraded", map[string]any{
+				"error": err.Error(),
+				"message": fmt.Sprintf(
+					"Ollama запущена (%s), но модель %s не загружена — проверьте сеть",
+					mgr.BaseURL(), desktop.DefaultOllamaModel),
+			})
+
+		default:
+			// Движок не поднялся (порт занят, побитый бинарник и т.п.).
+			// Пробуем резервного облачного провайдера.
+			if ep, model, ok := cloudLLMFallback(configPath); ok {
+				fmt.Fprintf(os.Stderr,
+					"workplace-desktop: переключаю LLM на облачный провайдер %s (модель: %s)\n", ep, model)
+				emit("ollama:failed", map[string]any{
+					"error":    err.Error(),
+					"fallback": ep,
+					"message": fmt.Sprintf(
+						"Локальный Ollama недоступен (%v) — используется облачный провайдер %s", err, ep),
+				})
+			} else {
+				// Резервного провайдера нет: приложение продолжает работать,
+				// пользователь видит понятную причину в логе и UI.
+				msg := fmt.Sprintf("локальный Ollama не запустился: %v. "+
+					"Освободите порт %s или настройте облачный провайдер в окне «Настройки».",
+					err, desktop.DefaultOllamaHost)
+				fmt.Fprintf(os.Stderr, "workplace-desktop: %s\n", msg)
+				emit("ollama:failed", map[string]any{"error": err.Error(), "message": msg})
+			}
+		}
+		return
+	}
+
+	emit("ollama:ready", map[string]any{"url": mgr.BaseURL()})
+}
+
+// cloudLLMFallback — настроен ли резервный облачный провайдер LLM.
+//
+// Источники (в порядке приоритета, как в llm.LoadConfig):
+//  1. WORKPLACE_LLM_ENDPOINT / WORKPLACE_LLM_MODEL из окружения;
+//  2. endpoint из llm.json (читается только файл — без env и дефолтов,
+//     иначе пустой файл всегда «давал» бы OpenAI по умолчанию).
+//
+// ok == false, если всё указывает на localhost: тогда переключаться некуда
+// и остаётся понятное сообщение. Замечание: если облачный провайдер уже
+// прописан в llm.json, чат и агент работают через него без каких-либо
+// правок файла — здесь только детекция и уведомление UI.
+func cloudLLMFallback(configPath string) (endpoint, model string, ok bool) {
+	if ep := os.Getenv(llm.EnvEndpoint); ep != "" && !llm.IsLocalEndpoint(ep) {
+		return ep, os.Getenv(llm.EnvModel), true
+	}
+	cfg, err := llm.ReadFileConfig(configPath)
+	if err == nil && cfg.Endpoint != "" && !llm.IsLocalEndpoint(cfg.Endpoint) {
+		return cfg.Endpoint, cfg.Model, true
+	}
+	return "", "", false
+}
+
+// ollamaLogf — единый логгер OllamaManager и провижинера (stderr с префиксом,
+// чтобы вывод субпроцесса `ollama serve` не смешивался с stdout приложения).
+func ollamaLogf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "[OLLAMA] "+format+"\n", args...)
 }
 
 func historyLabel(p string) string {

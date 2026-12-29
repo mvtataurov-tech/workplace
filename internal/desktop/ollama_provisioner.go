@@ -186,7 +186,7 @@ func (p *OllamaProvisioner) EnsureOllamaReady(ctx context.Context, workDir strin
 // EnsureOllamaReady — пакетная обёртка с дефолтами для тонкой точки входа.
 // Метод на провижинере предпочтительнее: даёт доступ к Manager() для Stop().
 func EnsureOllamaReady(ctx context.Context, workDir string) error {
-	return NewOllamaProvisioner(OllamaOptions{}).EnsureOllamaReady(ctx, workDir)
+	return NewOllamaProvisioner(ProvisionOptions{}).EnsureOllamaReady(ctx, workDir)
 }
 
 // Manager — менеджер движка (переданный через Options или запущенный
