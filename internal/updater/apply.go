@@ -98,10 +98,13 @@ func (u *Updater) ApplyUpdate(release *ReleaseInfo) error {
 
 // selectAssets выбирает ассет бинарника для текущей ОС/архитектуры и парный
 // файл подписи. Соглашение об именах ассетов релиза:
-// <имя бинарника>-<os>-<arch>[.exe] и <имя ассета>.minisig.
+// <имя бинарника>-<os>-<arch>[.exe] и <имя ассета>.minisig. Бинарник может
+// называться и коротко (workplace-web), и как скачанный ассет
+// (workplace-web-linux-amd64): суффикс платформы не удваивается.
 func selectAssets(release *ReleaseInfo, target string) (bin, sig *Asset, err error) {
 	base := strings.TrimSuffix(filepath.Base(target), ".exe")
-	want := fmt.Sprintf("%s-%s-%s", base, runtime.GOOS, runtime.GOARCH)
+	platform := fmt.Sprintf("-%s-%s", runtime.GOOS, runtime.GOARCH)
+	want := strings.TrimSuffix(base, platform) + platform
 	if runtime.GOOS == "windows" {
 		want += ".exe"
 	}
