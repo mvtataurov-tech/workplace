@@ -45,6 +45,23 @@ type batchPRStater interface {
 	PullRequestStates(branches []string) (map[string]string, error)
 }
 
+// ctxBatchPRStater — необязательный интерфейс git: batch-состояния PR с
+// контекстом отмены (git.GitManager.PullRequestStatesCtx: gh pr list
+// запускается через exec.CommandContext и убивается при cancel).
+// Предпочитается batchPRStater.
+type ctxBatchPRStater interface {
+	PullRequestStatesCtx(ctx context.Context, branches []string) (map[string]string, error)
+}
+
+// ctxPullRequestStater — необязательный интерфейс git: состояние PR одной
+// ветки с контекстом отмены (git.GitManager.PullRequestStateCtx: процесс
+// `gh pr view` убивается exec.CommandContext при cancel). queryPRStatesPerBranch
+// использует его при наличии; без него fallback-путь отменяется только до
+// старта запроса (legacy PullRequestState блокирующего контекста не знает).
+type ctxPullRequestStater interface {
+	PullRequestStateCtx(ctx context.Context, branch string) (string, error)
+}
+
 // parentStatusRecalculator — необязательный интерфейс хранилища задач:
 // пересчёт статусов предков из статусов их детей (TT-03: статус фичи
 // выводится из историй, статус эпика — из фич). Реализует
@@ -178,14 +195,23 @@ func (s *TaskService) notifyStatus(st *domain.Story) {
 
 // recalcAncestorStatuses best-effort пересчитывает статусы предков истории
 // из её детей (TT-03): фича выводится из историй, эпик — из фич. Вызывается
-// после успешного SaveStory. Ошибка намеренно игнорируется: статус истории
-// уже сохранён, а отображаемый статус фичи в любом случае выводится
-// in-memory (domain.FeatureNode.EffectiveStatus) — пересчёт в БД лишь
-// держит хранилище и UI-дерево согласованными. Хранилище без реализации
-// интерфейса (файловый TaskStore) отбрасывается type assertion'ом.
+// после успешного SaveStory; контекст — context.Background() (см.
+// recalcAncestorStatusesCtx для отменяемого варианта).
 func (s *TaskService) recalcAncestorStatuses(storyID string) {
+	s.recalcAncestorStatusesCtx(context.Background(), storyID)
+}
+
+// recalcAncestorStatusesCtx — recalcAncestorStatuses под контекстом
+// вызывающего (SyncStatuses прокидывает свой ctx, чтобы отмена
+// синхронизации гасила и пересчёт в хранилище). Ошибка намеренно
+// игнорируется: статус истории уже сохранён, а отображаемый статус фичи
+// в любом случае выводится in-memory (domain.FeatureNode.EffectiveStatus)
+// — пересчёт в БД лишь держит хранилище и UI-дерево согласованными.
+// Хранилище без реализации интерфейса (файловый TaskStore) отбрасывается
+// type assertion'ом.
+func (s *TaskService) recalcAncestorStatusesCtx(ctx context.Context, storyID string) {
 	if rs, ok := s.store.(parentStatusRecalculator); ok {
-		_ = rs.RecalculateParentStatuses(context.Background(), storyID)
+		_ = rs.RecalculateParentStatuses(ctx, storyID)
 	}
 }
 
@@ -333,6 +359,14 @@ func (s *TaskService) SyncStatusesAsync() <-chan SyncResult {
 }
 
 // SyncStatuses синхронизирует статусы историй с pull request'ами их
+// веток (внешняя точка входа; контекст — context.Background()).
+// Отменяемый вариант — syncStatuses(ctx): его используют вызывающие
+// с собственным контекстом (закрытие приложения, таймаут сессии).
+func (s *TaskService) SyncStatuses() ([]string, error) {
+	return s.syncStatuses(context.Background())
+}
+
+// syncStatuses синхронизирует статусы историй с pull request'ами их
 // веток: MERGED → done, OPEN → in_progress (только из draft).
 // Закрытый без слияния PR статус не меняет. Возвращает ID изменённых
 // историй; ошибки по отдельным историям не прерывают проход и
@@ -341,14 +375,20 @@ func (s *TaskService) SyncStatusesAsync() <-chan SyncResult {
 // Выполняется в две фазы:
 //
 //  1. Состояния PR запрашиваются одним из двух путей:
-//     • batch — git реализует batchPRStater (gh pr list: ОДИН внешний
-//     процесс на все ветки); при ошибке batch-запроса — откат;
-//     • fallback — конкурентные gh pr view (errgroup с лимитом
-//     syncParallelism), результаты пишутся в разные ячейки среза.
+//     • batch — git реализует ctxBatchPRStater/batchPRStater (gh pr list:
+//     ОДИН внешний процесс на все ветки); при ошибке batch-запроса — откат;
+//     • fallback — конкурентные gh pr view (errgroup.WithContext +
+//     SetLimit(syncParallelism)), результаты пишутся в разные ячейки среза.
 //  2. Статусы применяются ПОСЛЕДОВАТЕЛЬНО в порядке историй: порядок
 //     changed и объединённых ошибок, вызовы SaveStory и хука статуса —
 //     детерминированные, как при полностью последовательной реализации.
-func (s *TaskService) SyncStatuses() ([]string, error) {
+//
+// Отмена: ctx прокидывается в оба пути запроса (PullRequestStateCtx /
+// PullRequestStatesCtx — gh-процессы убиваются exec.CommandContext) и в
+// пересчёт статусов предков; горутины, не успевшие стартовать под
+// лимитом, коротко замыкаются на ctx.Err(), а фаза 2 собирает ошибки
+// отменённых историй в общий результат.
+func (s *TaskService) syncStatuses(ctx context.Context) ([]string, error) {
 	start := time.Now()
 	defer func() { metrics.ObserveOp("tasks.sync_statuses", time.Since(start)) }()
 
@@ -376,21 +416,20 @@ func (s *TaskService) SyncStatuses() ([]string, error) {
 	}
 
 	// Фаза 1: batch-путь (один gh pr list), иначе конкурентный fallback.
-	if bs, ok := s.git.(batchPRStater); ok && len(candidates) > 0 {
+	if len(candidates) > 0 {
 		branches := make([]string, len(candidates))
 		for j, i := range candidates {
 			branches[j] = stories[i].Branch
 		}
-		states, berr := bs.PullRequestStates(branches)
-		if berr == nil {
+		if states, berr := queryBatchPRStates(ctx, s.git, branches); berr == nil {
 			for _, i := range candidates {
 				results[i] = prQuery{state: states[stories[i].Branch]}
 			}
 		} else {
-			queryPRStatesPerBranch(s.git, stories, candidates, results)
+			queryPRStatesPerBranch(ctx, s.git, stories, candidates, results)
 		}
 	} else {
-		queryPRStatesPerBranch(s.git, stories, candidates, results)
+		queryPRStatesPerBranch(ctx, s.git, stories, candidates, results)
 	}
 
 	// Фаза 2: применение статусов в исходном порядке историй.
@@ -423,22 +462,62 @@ func (s *TaskService) SyncStatuses() ([]string, error) {
 			errs = append(errs, fmt.Errorf("%s: %w", st.ID, err))
 			continue
 		}
-		s.recalcAncestorStatuses(st.ID) // TT-03: статус фичи/эпика — из детей
+		s.recalcAncestorStatusesCtx(ctx, st.ID) // TT-03: статус фичи/эпика — из детей
 		s.notifyStatus(st)
 		changed = append(changed, st.ID)
 	}
 	return changed, errors.Join(errs...)
 }
 
+// errNoBatchPR — git не реализует ни один из batch-интерфейсов
+// состояний PR (batchPRStater/ctxBatchPRStater).
+var errNoBatchPR = errors.New("app: tasks: git не поддерживает batch-запрос состояний PR")
+
+// queryBatchPRStates — batch-состояния одним вызовом: ctx-вариант
+// (PullRequestStatesCtx: gh-процесс убивается при отмене) предпочитается
+// legacy batchPRStater; ни одного реализатора нет — errNoBatchPR
+// (вызывающий откатывается на поштучные запросы).
+func queryBatchPRStates(ctx context.Context, git taskGit, branches []string) (map[string]string, error) {
+	if cs, ok := git.(ctxBatchPRStater); ok {
+		return cs.PullRequestStatesCtx(ctx, branches)
+	}
+	if bs, ok := git.(batchPRStater); ok {
+		return bs.PullRequestStates(branches)
+	}
+	return nil, errNoBatchPR
+}
+
 // queryPRStatesPerBranch — fallback-путь фазы 1: конкурентные запросы
-// состояния PR поштучно (errgroup с лимитом syncParallelism).
-func queryPRStatesPerBranch(git taskGit, stories []*domain.Story, candidates []int, results []prQuery) {
-	g, _ := errgroup.WithContext(context.Background())
+// состояния PR поштучно. errgroup.WithContext(parentCtx) +
+// SetLimit(syncParallelism): при отмене ctx прерываются все горутины —
+// запросы к git уходят через PullRequestStateCtx (процесс gh убивается
+// exec.CommandContext), а не стартовавшие горутины коротко замыкаются
+// на ctx.Err(). Ошибки отдельных историй не прерывают проход — они
+// пишутся в results и обрабатываются фазой 2.
+func queryPRStatesPerBranch(ctx context.Context, git taskGit, stories []*domain.Story, candidates []int, results []prQuery) {
+	g, ctx := errgroup.WithContext(ctx)
 	g.SetLimit(syncParallelism)
+
+	cs, hasCtxAPI := git.(ctxPullRequestStater)
 	for _, i := range candidates {
 		i, branch := i, stories[i].Branch // захват для горутины (go 1.21)
 		g.Go(func() error {
-			state, err := git.PullRequestState(branch)
+			// Контекст уже отменён — не стартовали: фиксируем ошибку
+			// истории, фаза 2 соберёт её в общий результат.
+			if err := ctx.Err(); err != nil {
+				results[i] = prQuery{err: err}
+				return nil
+			}
+
+			var state string
+			var err error
+			if hasCtxAPI {
+				state, err = cs.PullRequestStateCtx(ctx, branch)
+			} else {
+				// Legacy git без контекста: отмена срабатывает до
+				// старта запроса; сам вызов не прерывается.
+				state, err = git.PullRequestState(branch)
+			}
 			results[i] = prQuery{state: state, err: err}
 			// Ошибка отдельной истории не прерывает проход — она
 			// сохраняется в results и обрабатывается в фазе 2.

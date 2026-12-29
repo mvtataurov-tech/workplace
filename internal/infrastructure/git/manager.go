@@ -2,6 +2,7 @@ package git
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -499,9 +500,21 @@ func classifyError(op string, err error, diagnostic string) error {
 // «OPEN», «MERGED» или «CLOSED». Если PR для ветки ещё нет — пустая
 // строка без ошибки. Нужен таск-трекеру для синхронизации статусов.
 //
+// Делегирует PullRequestStateCtx с context.Background().
+//
 // Результаты кэшируются на prStateTTL: TUI может запрашивать состояния
 // на каждой перерисовке, а gh pr view — внешний процесс (~100–300 мс).
 func (g *GitManager) PullRequestState(branch string) (string, error) {
+	return g.PullRequestStateCtx(context.Background(), branch)
+}
+
+// PullRequestStateCtx — PullRequestState с контекстом отмены: процесс gh
+// запускается через exec.CommandContext и убивается по cancel, а ошибка
+// нормализуется к ctx.Err(). Таск-трекер (app.taskGit через необязательный
+// интерфейс ctxPullRequestStater) использует этот вариант, чтобы
+// конкурентная синхронизация статусов не зависала на gh-процессах при
+// закрытии приложения.
+func (g *GitManager) PullRequestStateCtx(ctx context.Context, branch string) (string, error) {
 	if strings.TrimSpace(branch) == "" {
 		return "", fmt.Errorf("git: пустое имя ветки")
 	}
@@ -514,7 +527,7 @@ func (g *GitManager) PullRequestState(branch string) (string, error) {
 
 	g.logCommand(fmt.Sprintf("gh pr view %s --json state", branch))
 
-	cmd := exec.Command("gh", "pr", "view", branch, "--json", "state", "-q", ".state")
+	cmd := exec.CommandContext(ctx, "gh", "pr", "view", branch, "--json", "state", "-q", ".state")
 	cmd.Dir = g.path
 
 	var stdout, stderr bytes.Buffer
@@ -526,6 +539,13 @@ func (g *GitManager) PullRequestState(branch string) (string, error) {
 	metrics.ObserveOp("git.pr_view", time.Since(start))
 
 	if err != nil {
+		// Отмена во время выполнения: gh-процесс уже убит
+		// exec.CommandContext — возвращаем ошибку контекста, а не
+		// «signal: killed» от убитого процесса.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			metrics.IncErrors("git.pr_view", "canceled")
+			return "", ctxErr
+		}
 		var execErr *exec.Error
 		if errors.As(err, &execErr) && errors.Is(execErr.Err, exec.ErrNotFound) {
 			metrics.IncErrors("git.pr_view", "not_found")
@@ -564,10 +584,20 @@ func (g *GitManager) InvalidatePRCache() {
 // gh pr list (batch-режим вместо N процессов gh pr view). В ответе — только
 // запрошенные ветки; у ветки без PR значение «».
 //
+// Делегирует PullRequestStatesCtx с context.Background().
+//
 // Реализует необязательный интерфейс batchPRStater, который проверяет
 // TaskService.SyncStatuses через type assertion: синхронизация 50 веток
 // превращается из 50 внешних процессов в один (~1–2 с вместо ~10–15 с).
 func (g *GitManager) PullRequestStates(branches []string) (map[string]string, error) {
+	return g.PullRequestStatesCtx(context.Background(), branches)
+}
+
+// PullRequestStatesCtx — PullRequestStates с контекстом отмены: gh pr list
+// запускается через exec.CommandContext и убивается по cancel. app-слой
+// находит этот вариант через необязательный интерфейс ctxBatchPRStater
+// (предпочитается legacy batchPRStater).
+func (g *GitManager) PullRequestStatesCtx(ctx context.Context, branches []string) (map[string]string, error) {
 	out := make(map[string]string, len(branches))
 
 	var misses []string
@@ -590,7 +620,7 @@ func (g *GitManager) PullRequestStates(branches []string) (map[string]string, er
 
 	g.logCommand("gh pr list --state all --json headRefName,state")
 
-	cmd := exec.Command("gh", "pr", "list",
+	cmd := exec.CommandContext(ctx, "gh", "pr", "list",
 		"--state", "all",
 		"--json", "headRefName,state",
 		"--limit", "1000",
@@ -605,6 +635,11 @@ func (g *GitManager) PullRequestStates(branches []string) (map[string]string, er
 	err := cmd.Run()
 	metrics.ObserveOp("git.pr_list", time.Since(start))
 	if err != nil {
+		// Отмена: gh-процесс убит exec.CommandContext.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			metrics.IncErrors("git.pr_list", "canceled")
+			return nil, ctxErr
+		}
 		var execErr *exec.Error
 		if errors.As(err, &execErr) && errors.Is(execErr.Err, exec.ErrNotFound) {
 			metrics.IncErrors("git.pr_list", "not_found")
