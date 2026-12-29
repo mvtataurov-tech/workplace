@@ -41,9 +41,10 @@ func TestBuildForStalkerChat(t *testing.T) {
 	assert.Contains(t, msgs[0].Content, "Сталкер")
 
 	// История — в конце и в хронологическом порядке, без system-сообщений.
+	// Сообщения чата — данные: обёрнуты в <user_data> (prompt injection guard).
 	assert.Equal(t, "user", msgs[len(msgs)-2].Role)
-	assert.Equal(t, history[1].Content, msgs[len(msgs)-2].Content)
-	assert.Equal(t, history[2].Content, msgs[len(msgs)-1].Content)
+	assert.Equal(t, wrapUserData(history[1].Content), msgs[len(msgs)-2].Content)
+	assert.Equal(t, wrapUserData(history[2].Content), msgs[len(msgs)-1].Content)
 	assert.NotContains(t, joinMessages(msgs), "служебное")
 
 	// Файлы проекта включены; упомянутый main.go идёт раньше other.go.
@@ -60,7 +61,9 @@ func TestBuildForStalkerChat(t *testing.T) {
 
 func TestBuildForStalkerChatBudget(t *testing.T) {
 	b := NewContextBuilder(nil)
-	b.SetMaxTokens(400)
+	// Бюджет пересчитан под guard-инструкцию и обёртку <user_data>
+	// в системном промпте и сообщениях чата.
+	b.SetMaxTokens(600)
 	long := strings.Repeat("слово ", 100) // заведомо больше бюджета истории
 	history := []llm.Message{
 		{Role: "user", Content: long},
@@ -70,7 +73,7 @@ func TestBuildForStalkerChatBudget(t *testing.T) {
 	require.NoError(t, err)
 
 	// Последнее сообщение включается всегда; старое отброшено бюджетом.
-	assert.Equal(t, "короткий ответ", msgs[len(msgs)-1].Content)
+	assert.Equal(t, wrapUserData("короткий ответ"), msgs[len(msgs)-1].Content)
 	for _, m := range msgs {
 		assert.NotEqual(t, long, m.Content)
 	}
@@ -80,12 +83,12 @@ func TestBuildForStalkerChatBudget(t *testing.T) {
 	for _, m := range msgs {
 		total += RuneTokenizer{}.Count(m.Content)
 	}
-	assert.LessOrEqual(t, total, 400)
+	assert.LessOrEqual(t, total, 600)
 }
 
 func TestBuildForStalkerChatLastMessageTruncated(t *testing.T) {
 	b := NewContextBuilder(nil)
-	b.SetMaxTokens(300) // системный промпт съедает почти весь бюджет
+	b.SetMaxTokens(600) // системный промпт (с guard-инструкцией) съедает почти весь бюджет
 	history := []llm.Message{{Role: "user", Content: strings.Repeat("длинный текст ", 50)}}
 	msgs, err := b.BuildForStalkerChat(history, t.TempDir())
 	require.NoError(t, err)

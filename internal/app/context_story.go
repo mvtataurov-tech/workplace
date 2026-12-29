@@ -142,6 +142,12 @@ func (b *ContextBuilder) SetTokenizer(tk Tokenizer) {
 // BuildForStory собирает контекст реализации истории:
 // системный промпт + Story + Architecture + Requirements + код.
 //
+// Защита от prompt injection: системный промпт содержит инструкцию
+// изоляции данных (guardInstruction), а всё содержимое из ArtifactStore
+// и файловой системы (история, требования, архитектура, код) оборачивается
+// в контейнер <project_files>…</project_files>. Стоимость обёрток учтена
+// в бюджете (fixed и заголовки fitText/fitCode).
+//
 // Алгоритм (детерминированный):
 //  1. Story и системный промпт включаются полностью и вычитаются из
 //     бюджета; не помещаются — ErrStoryTooLarge.
@@ -192,7 +198,10 @@ func (b *ContextBuilder) BuildForStory(storyID string, opts ...ContextOptions) (
 			"\nUse this map to understand where to place new code or which functions to call.\n\n" +
 			system
 	}
-	storyMsg := renderSection("История: "+story.Title, b.content(story))
+	// Инструкция изоляции данных — в системный промпт; история из
+	// ArtifactStore — данные в контейнере <project_files>.
+	system = guardSystemPrompt(system)
+	storyMsg := wrapProjectFiles(renderSection("История: "+story.Title, b.content(story)))
 
 	fixed := b.tokenizer.Count(system) + b.tokenizer.Count(storyMsg)
 	if fixed > maxTokens {
@@ -430,7 +439,8 @@ func (b *ContextBuilder) allocate(order []ContextPriority, in contextInputs, bud
 				res.sections = append(res.sections, SectionReport{Name: c.String(), Mode: ModeOmitted})
 				continue
 			}
-			msg := renderSection(title, content)
+			// Артефакты этапа — данные: контейнер <project_files>.
+			msg := wrapProjectFiles(renderSection(title, content))
 			cost := b.tokenizer.Count(msg)
 			budget -= cost
 			res.messages = append(res.messages, llm.Message{Role: "user", Content: msg})
@@ -454,13 +464,14 @@ func (b *ContextBuilder) allocate(order []ContextPriority, in contextInputs, bud
 
 // fitText вписывает текстовую секцию в бюджет: целиком → краткое
 // содержание → обрезка. Пустая строка — секция не поместилась.
+// Заголовок считается вместе с обёрткой <project_files>.
 func (b *ContextBuilder) fitText(title, text string, budget int) (string, string) {
-	header := b.tokenizer.Count(renderSection(title, ""))
+	header := b.tokenizer.Count(wrapProjectFiles(renderSection(title, "")))
 	bodyBudget := budget - header
 	if bodyBudget <= 0 {
 		return "", ModeOmitted
 	}
-	if b.tokenizer.Count(renderSection(title, text)) <= budget {
+	if b.tokenizer.Count(wrapProjectFiles(renderSection(title, text))) <= budget {
 		return text, ModeFull
 	}
 
@@ -475,14 +486,15 @@ func (b *ContextBuilder) fitText(title, text string, budget int) (string, string
 	return cut, ModeTruncated
 }
 
-// fitCode вписывает файлы кода в бюджет (см. BuildForStory).
+// fitCode вписывает файлы кода в бюджет (см. BuildForStory). Секция
+// оборачивается в <project_files> — код из файловой системы это данные.
 func (b *ContextBuilder) fitCode(files []rankedFile, budget int) (string, string, []FileReport) {
 	var reports []FileReport
 	if len(files) == 0 {
 		return "", ModeOmitted, nil
 	}
 
-	header := b.tokenizer.Count(renderSection("Исходный код", ""))
+	header := b.tokenizer.Count(wrapProjectFiles(renderSection("Исходный код", "")))
 	avail := budget - header
 
 	var sb strings.Builder
@@ -538,12 +550,12 @@ func (b *ContextBuilder) fitCode(files []rankedFile, budget int) (string, string
 	if included == 0 {
 		return "", ModeOmitted, reports
 	}
-	return renderSection("Исходный код", sb.String()), mode, reports
+	return wrapProjectFiles(renderSection("Исходный код", sb.String())), mode, reports
 }
 
 // truncateToTokens обрезает текст так, чтобы вместе с маркером он
-// укладывался в budget токенов. Режет по рунам (бинарным поиском) и,
-// если во второй половине префикса есть перевод строки, — по строке.
+// укладывался в budget токенов. Режет по рунам (бинарным поиском) и, если
+// во второй половине префикса есть перевод строки, — по строке.
 func (b *ContextBuilder) truncateToTokens(text string, budget int, marker string) string {
 	if b.tokenizer.Count(text) <= budget {
 		return text

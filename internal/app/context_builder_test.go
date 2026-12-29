@@ -136,7 +136,9 @@ func TestContextBuilderTokenLimit(t *testing.T) {
 	}
 
 	builder := NewContextBuilder(store)
-	builder.SetMaxTokens(250) // жёсткий лимит (истории и заголовкам остаётся мало места)
+	// Жёсткий лимит (истории, guard-инструкции и обёртка <project_files>
+	// остаётся мало места): бюджет пересчитан под контейнеры данных.
+	builder.SetMaxTokens(500)
 
 	messages, err := builder.BuildForStory("story_001")
 	require.NoError(t, err)

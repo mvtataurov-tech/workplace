@@ -371,13 +371,14 @@ func TestContextBuilder_BuildForStory_FileRelevance(t *testing.T) {
 		t.Parallel()
 		b := NewContextBuilder(storyMocks(story, nil, nil))
 		b.SetSourceDir(dir)
-		// Бюджет: история + система + ровно место под небольшой код.
-		messages, err := b.BuildForStory(story.ID, ContextOptions{MaxTokens: 330})
+		// Бюджет: история + система (с guard-инструкцией) + обёртка
+		// <project_files> + ровно место под небольшой код.
+		messages, err := b.BuildForStory(story.ID, ContextOptions{MaxTokens: 750})
 		require.NoError(t, err)
 		all := joinMessageContents(messages)
 		assert.Contains(t, all, "func main()", "первый упомянутый файл включён")
 		assert.NotContains(t, all, "func Other()", "нерелевантный файл не попал в контекст")
-		assert.LessOrEqual(t, b.LastReport().UsedTokens, 330)
+		assert.LessOrEqual(t, b.LastReport().UsedTokens, 750)
 	})
 
 	t.Run("расширения Python", func(t *testing.T) {

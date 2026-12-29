@@ -207,10 +207,12 @@ func TestBuildForStoryRelevantFilesWinUnderPressure(t *testing.T) {
 	builder := NewContextBuilder(store)
 	builder.SetSourceDir(dir)
 
-	// Бюджета хватает на main.go целиком и на небольшую часть следующего.
-	messages, err := builder.BuildForStory("story_001", ContextOptions{MaxTokens: 330})
+	// Бюджета хватает на main.go целиком и на небольшую часть следующего
+	// (с учётом guard-инструкции в системном промпте и обёртки
+	// <project_files> вокруг секций).
+	messages, err := builder.BuildForStory("story_001", ContextOptions{MaxTokens: 560})
 	require.NoError(t, err)
-	assert.LessOrEqual(t, countAll(RuneTokenizer{}, messages), 330)
+	assert.LessOrEqual(t, countAll(RuneTokenizer{}, messages), 560)
 
 	all := joinMessageContents(messages)
 	assert.Contains(t, all, "// MAIN", "упомянутый файл включён первым и целиком")
@@ -251,7 +253,7 @@ func TestBuildForStoryCustomPriorityCodeFirst(t *testing.T) {
 
 	// Код важнее архитектуры и требований: он получает бюджет первым.
 	messages, err := builder.BuildForStory("story_001", ContextOptions{
-		MaxTokens: 250,
+		MaxTokens: 500,
 		Priority:  []ContextPriority{Story, Code, Architecture, Requirements},
 	})
 	require.NoError(t, err)
