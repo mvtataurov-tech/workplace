@@ -309,6 +309,13 @@ type AgentService struct {
 	notifier   *agent.Notifier
 	fileTools  []tools.RootSetter // файловые инструменты для перепривязки корня (RebindDir)
 
+	// rootCtx — корневой сигнальный контекст приложения (SIGINT/SIGTERM из
+	// точки входа, SetRootContext): его отмена отменяет все активные сессии —
+	// горутины ReAct-цикла и shell-процессы внутри инструментов, — чтобы
+	// фоновые задачи не выживали после остановки сервера.
+	// nil → context.Background() (обратная совместимость).
+	rootCtx context.Context
+
 	// projectMode — режим активного проекта (nil — ModeProduction).
 	// В режиме «Сталкер» порог автоподтверждения опускается до RiskSafe:
 	// чтение/поиск выполняются без запроса, запись файлов и shell-команды
@@ -323,8 +330,8 @@ type AgentService struct {
 	activeWS string     // сессия, владеющая workspace ("" — свободен)
 
 	// workspace — менеджер воркспейсов (nil — выключен): контекст сессии
-	// производный от его поколения фоновых задач (переключение проекта
-	// отменяет активные сессии с context canceled), а сама сессия
+	// дополнительно производный от его поколения фоновых задач (переключение
+	// проекта отменяет активные сессии с context canceled), а сама сессия
 	// регистрируется через Track, чтобы SwitchWorkspace дождал её завершения.
 	workspace *app.WorkspaceManager
 
@@ -354,6 +361,16 @@ func (s *AgentService) provider() agent.LLMProvider {
 		return s.llmSource()
 	}
 	return s.llm
+}
+
+// SetRootContext задаёт корневой сигнальный контекст приложения: его отмена
+// (SIGINT/SIGTERM из точки входа — signal.NotifyContext) отменяет все
+// активные сессии агента: горутины ReAct-цикла и shell-процессы внутри
+// инструментов.,nil игнорируется.
+func (s *AgentService) SetRootContext(ctx context.Context) {
+	if ctx != nil {
+		s.rootCtx = ctx
+	}
 }
 
 // SetProjectModeProvider задаёт источник режима активного проекта
@@ -430,14 +447,23 @@ func (s *AgentService) Run(req AgentRunRequest) (*webAgentSession, error) {
 	id := newSessionID()
 	s.log.Info("agent: запуск сессии", "session", id, "mode", string(mode))
 	sess := newWebAgentSession(id, task)
-	// Контекст сессии производный от поколения фоновых задач воркспейса:
+	// Контекст сессии: корневой сигнальный контекст приложения (отмена
+	// SIGINT/SIGTERM из точки входа гасит горутину агента и shell-процессы
+	// внутри инструментов) плюс, при воркспейсах, поколение фоновых задач:
 	// переключение проекта отменяет активные сессии (context canceled).
-	baseCtx := context.Background()
-	if s.workspace != nil {
-		baseCtx = s.workspace.BackgroundContext()
+	baseCtx := s.rootCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
 	}
 	ctx, cancel := context.WithCancel(baseCtx)
 	sess.cancel = cancel
+	if s.workspace != nil {
+		// Второй источник отмены: SwitchWorkspace отменяет поколение.
+		// Наблюдатель освобождается при завершении сессии, чтобы не держать
+		// контекст воркспейса (context.AfterFunc — Go 1.21+).
+		stopWatch := context.AfterFunc(s.workspace.BackgroundContext(), cancel)
+		_ = context.AfterFunc(ctx, stopWatch)
+	}
 	usage := agent.NewUsageGuard(sec.MaxTokensPerSession, sec.MaxCostUSD)
 
 	// Колбэки вызываются последовательно из одной горутины агента.
