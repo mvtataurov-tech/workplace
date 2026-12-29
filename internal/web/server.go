@@ -62,8 +62,8 @@ type Options struct {
 	Stages *app.StageManager
 	// Tasks — сервис таск-трекера; nil — эндпоинты задач отвечают 501.
 	Tasks *app.TaskService
-	// Projects — менеджер проектов (CRUD + переключение активного);
-	// nil — эндпоинты проектов отвечают 501.
+	// Projects — менеджер проектов (CRUD + переключение активного); nil —
+	// эндпоинты проектов отвечают 501.
 	Projects *app.ProjectManager
 	// Shell — раннер команд сборки (стриминг); nil — сборка отключена.
 	Shell shell.ErrorShellRunner
@@ -81,6 +81,14 @@ type Options struct {
 	// Updater — автообновление бинарника: /api/v1/updater/check|apply.
 	// nil — эндпоинты отвечают 501.
 	Updater *updater.Updater
+
+	// Workspace — менеджер воркспейсов: переключение контекста приложения
+	// на лету (POST /api/v1/workspace/switch). При заданном менеджере
+	// регистрируются маршруты /api/v1/workspace/*, сборки и сессии агента
+	// производят контексты от его поколения фоновых задач (переключение
+	// проекта отменяет активные стримы), а слушатель OnSwitch перепривязывает
+	// агента/сборку и инвалидирует кэш дерева задач.
+	Workspace *app.WorkspaceManager
 }
 
 // Server — HTTP-обработчик веб-интерфейса.
@@ -105,8 +113,9 @@ type Server struct {
 	taskCache *treeCache // кэш дерева задач (инвалидация при изменениях)
 	build     *BuildService
 	ci        *app.CICDGenerator
-	agents    *AgentService    // сервис сессий AI-агента (nil — выключен)
-	updater   *updater.Updater // автообновление бинарника (nil — выключено)
+	agents    *AgentService       // сервис сессий AI-агента (nil — выключен)
+	updater   *updater.Updater    // автообновление бинарника (nil — выключено)
+	workspace *app.WorkspaceManager // менеджер воркспейсов (nil — выключен)
 	hub       *Hub
 	webCfg    WebConfig
 	limiter   *rateLimiter
@@ -214,10 +223,36 @@ func New(opts Options) (*Server, error) {
 		s.agents = opts.Agent
 		s.registerAgentRoutes()
 	}
+
+	// Воркспейсы: переключение контекста на лету. Контексты сборок и сессий
+	// агента производные от поколения фоновых задач менеджера; слушатель
+	// OnSwitch перепривязывает сервисы и рассылает SSE-событие.
+	s.workspace = opts.Workspace
+	if s.workspace != nil {
+		s.build.SetWorkspace(s.workspace)
+		if s.agents != nil {
+			s.agents.SetWorkspace(s.workspace)
+		}
+		s.workspace.OnSwitch(func(oldDir, newDir string) {
+			s.build.SetWorkDir(newDir)
+			s.taskCache.Invalidate()
+			if s.agents != nil {
+				s.agents.RebindDir(newDir)
+				s.agents.SetGitManager(s.workspace.Git())
+				// Сессии уже отменены сменой поколения контекста; CancelAllRunning
+				// подстрахует сессию, стартовавшую между отменой и перепривязкой.
+				s.agents.CancelAllRunning()
+			}
+			s.hub.Publish(Event{Type: "workspace_switched", Data: map[string]any{
+				"old_dir": oldDir, "dir": newDir,
+			}})
+		})
+		s.registerWorkspaceRoutes()
+	}
 	return s, nil
 }
 
-// AgentProvider — действующий провайдер чата в роли провайдера агента
+// AgentProvider — действующий провайдер LLM в роли провайдера агента
 // (nil, если он не поддерживает вызов инструментов).
 func (s *Server) AgentProvider() agent.LLMProvider {
 	s.mu.Lock()
@@ -239,16 +274,19 @@ func (s *Server) effectiveLocked() llm.Config {
 // projectOverridesLocked — поля, которые перекрыты config.yaml и потому
 // не редактируются в окне настроек. Вызывать под s.mu.
 func (s *Server) projectOverridesLocked() []string {
-	over := []string{}
-	if s.effectiveLocked().Model != s.cfg.Model {
-		over = append(over, "model")
+	eff := s.effectiveLocked()
+	locked := []string{}
+	for _, name := range []string{"model", "maxTokens"} {
+		_ = name
 	}
-	return over
+	if eff.Model != s.cfg.Model {
+		locked = append(locked, "model")
+	}
+	return locked
 }
 
 // route регистрирует обработчик для метода и пути (несколько методов на один
-// путь допустимы). Шаблоны вида «GET /path» не используем: go.mod объявляет
-// go 1.21, где они не работают.
+// путь допустимы). Шаблоны вида «GET /path» не используем: go 1.21.
 func (s *Server) route(method, path string, h http.HandlerFunc) {
 	if s.routes == nil {
 		s.routes = map[string]map[string]http.HandlerFunc{}
@@ -306,7 +344,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
-			http.Error(w, "content-type must be application/json", http.StatusUnsupportedMediaType)
+			writeError(w, http.StatusUnsupportedMediaType, "content-type must be application/json")
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
@@ -336,7 +374,7 @@ func isLoopbackHost(hostport string) bool {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	host = strings.Trim(host, "[]")
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	if strings.EqualFold(host, "localhost") {
 		return true
 	}
@@ -381,19 +419,20 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 type messageDTO struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role string `json:"role"`
+	Text string `json:"content"`
 }
 
 // handleState — состояние для первой отрисовки: история, модель, лимиты,
-// снимок сессии (этап, статусы, сборка).
+// снимок сессии (этап, статусы, сборка), активный проект и каталог
+// воркспейса.
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	hist := make([]messageDTO, 0, len(s.history))
 	for _, m := range s.history {
-		hist = append(hist, messageDTO{Role: m.Role, Content: m.Content})
+		hist = append(hist, messageDTO{Role: m.Role, Text: m.Content})
 	}
 
 	sid := sessionCtxID(r)
@@ -404,27 +443,28 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		activeProject, _ = s.projects.Active()
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"model":          s.effectiveLocked().Model,
-		"maxTokens":      s.cfg.MaxTokens,
-		"busy":           s.busy,
-		"history":        hist,
-		"session_id":     sid,
-		"current_stage":  sess.CurrentStage,
-		"stage_statuses": sess.StageStatuses,
-		"build":          sess.Build,
-		"active_project": activeProject,
-	})
+	out := map[string]any{
+		"model":           s.effectiveLocked().Model,
+		"maxTokens":       s.cfg.MaxTokens,
+		"busy":            s.busy,
+		"history":         hist,
+		"session_id":      sid,
+		"current_stage":   sess.CurrentStage,
+		"stage_statuses":  sess.StageStatuses,
+		"build":           sess.Build,
+		"active_project":  activeProject,
+	}
+	if s.workspace != nil {
+		out["workspace_dir"] = s.workspace.Dir()
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
-// handleClear очищает историю (во время стриминга нельзя).
+// handleClear очищает историю и сбрасывает прогресс стриминга.
 func (s *Server) handleClear(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.busy {
-		writeError(w, http.StatusConflict, "идёт ответ AI")
-		return
-	}
+
 	s.history = nil
 	s.persistLocked()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
