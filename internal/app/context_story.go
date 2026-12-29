@@ -61,6 +61,15 @@ type ContextOptions struct {
 	// загружается только из содержащих их файлов. Требует
 	// SetCodeAnalyzer и SetSourceDir; иначе молча отключается.
 	EnableASTAnalysis bool
+
+	// MaxFilesToScan — максимум файлов проекта, попадающих в срез
+	// fileList до чтения их содержимого (0 → maxFilesToScan). В срез
+	// сначала включаются файлы, явно упомянутые в истории (в порядке
+	// упоминания), затем остальные по алфавиту; избыток не читается с
+	// диска и не занимает память. Защита от OOM на репозиториях с
+	// десятками тысяч файлов: ограничение применяется ПОСЛЕ ранжирования,
+	// поэтому логику приоритетов (упоминание → путь) не меняет.
+	MaxFilesToScan int
 }
 
 // ErrStoryTooLarge — история (вместе с системным промптом) не помещается
@@ -76,6 +85,16 @@ const (
 
 	// maxContextFiles — максимум файлов кода в контексте.
 	maxContextFiles = 20
+
+	// maxFilesToScan — максимум файлов в срезе fileList, попадающем
+	// под чтение и оценку (BuildForStory/BuildForStalkerChat). На
+	// репозиториях с десятками тысяч файлов этот предел не даёт
+	// загрузить содержимое ВСЕХ файлов в память до начала усечения
+	// (защита от OOM): срез заполняется сначала файлами, явно упомянутыми
+	// в истории (в порядке упоминания), затем остальными по алфавиту, а
+	// остаток не читается вовсе. Переопределяется через
+	// ContextOptions.MaxFilesToScan.
+	maxFilesToScan = 2000
 
 	summaryMarker = "\n…(кратко)"
 	codeMarker    = "\n// …(обрезано)"
@@ -157,8 +176,11 @@ func (b *ContextBuilder) SetTokenizer(tk Tokenizer) {
 //     содержанием (заголовки + первый абзац раздела), а если и оно
 //     велико — обрезаются до бюджета.
 //  4. Файлы кода ранжируются: упомянутые в истории (в порядке
-//     упоминания), затем остальные по пути. Файл включается целиком,
-//     иначе — частично (если остаток ≥ minPartialTokens), иначе пропускается.
+//     упоминания), затем остальные по пути. Список fileList ограничивается
+//     maxFilesToScan (ContextOptions.MaxFilesToScan) ЕЩЁ ДО чтения
+//     содержимого — защита от OOM на репозиториях с десятками тысяч
+//     файлов. Файл включается целиком, иначе — частично (если остаток
+//     ≥ minPartialTokens), иначе пропускается.
 //
 // Итоговая сумма токенов проверяется токенизатором и не превышает лимит.
 //
@@ -209,7 +231,7 @@ func (b *ContextBuilder) BuildForStory(storyID string, opts ...ContextOptions) (
 	}
 
 	// Исходные данные компонентов (читаются один раз).
-	in := b.gatherInputs(order, story, astMap)
+	in := b.gatherInputs(order, story, astMap, o.MaxFilesToScan)
 
 	// Сборка; при расхождении оценки и фактического подсчёта (токенизатор
 	// не аддитивен) бюджет уменьшается на перерасход и сборка повторяется.
@@ -272,7 +294,10 @@ type rankedFile struct {
 	relevant bool
 }
 
-func (b *ContextBuilder) gatherInputs(order []ContextPriority, story *domain.Artifact, astMap *parser.ProjectMap) contextInputs {
+// gatherInputs подготавливает данные компонентов. scanLimit — предел
+// размера среза fileList, читаемого с диска (0 → maxFilesToScan);
+// прокидывается из ContextOptions.MaxFilesToScan.
+func (b *ContextBuilder) gatherInputs(order []ContextPriority, story *domain.Artifact, astMap *parser.ProjectMap, scanLimit int) contextInputs {
 	var in contextInputs
 	in.storyText = story.Title + "\n" + story.Content // поиск файлов — по локальному тексту
 
@@ -287,7 +312,7 @@ func (b *ContextBuilder) gatherInputs(order []ContextPriority, story *domain.Art
 				in.req = joinArtifactContents(b.withExternal(list))
 			}
 		case Code:
-			in.files = b.rankFiles(in.storyText)
+			in.files = b.rankFilesInWithLimit(b.sourceDir, in.storyText, scanLimit)
 			// Умный отбор по AST-карте: если история упоминает имена
 			// функций/типов, в контекст попадают только их файлы.
 			if astMap != nil {
@@ -299,14 +324,29 @@ func (b *ContextBuilder) gatherInputs(order []ContextPriority, story *domain.Art
 }
 
 // rankFiles возвращает файлы с расширениями sourceExts (по умолчанию *.go) из sourceDir в порядке релевантности:
-// сначала упомянутые в истории, затем остальные по пути.
+// сначала упомянутые в истории, затем остальные по пути. Ограничение сканирования — maxFilesToScan.
 func (b *ContextBuilder) rankFiles(storyText string) []rankedFile {
 	return b.rankFilesIn(b.sourceDir, storyText)
 }
 
 // rankFilesIn — rankFiles для произвольной директории (режим «Сталкер»
 // передаёт текущий каталог чата, а не sourceDir проекта).
+// Предел сканирования — по умолчанию (maxFilesToScan).
 func (b *ContextBuilder) rankFilesIn(dir, storyText string) []rankedFile {
+	return b.rankFilesInWithLimit(dir, storyText, 0)
+}
+
+// rankFilesInWithLimit — ранжирование файлов с явным пределом среза
+// fileList, попадающего под чтение и оценку (scanLimit ≤ 0 →
+// maxFilesToScan).
+//
+// Предел применяется ПОСЛЕ ранжирования (упомянутые в истории — первыми,
+// затем остальные по алфавиту), поэтому не нарушает логику приоритетов:
+// компоненты сохраняют относительный порядок, теряется лишь «хвост».
+// Содержимое файлов (cache.count / os.ReadFile в fitCode) читается только
+// для файлов усечённого среза — это и есть защита от OOM на репозиториях
+// с десятками тысяч файлов.
+func (b *ContextBuilder) rankFilesInWithLimit(dir, storyText string, scanLimit int) []rankedFile {
 	if dir == "" {
 		return nil
 	}
@@ -340,6 +380,15 @@ func (b *ContextBuilder) rankFilesIn(dir, storyText string) []rankedFile {
 		if !isRel[m] {
 			ranked = append(ranked, rankedFile{path: m})
 		}
+	}
+
+	// Ленивая загрузка: обрезаем fileList до чтения содержимого —
+	// сначала упомянутые в истории, затем остальные по алфавиту.
+	if scanLimit <= 0 {
+		scanLimit = maxFilesToScan
+	}
+	if len(ranked) > scanLimit {
+		ranked = ranked[:scanLimit]
 	}
 	if len(ranked) > maxContextFiles {
 		ranked = ranked[:maxContextFiles]
@@ -488,6 +537,7 @@ func (b *ContextBuilder) fitText(title, text string, budget int) (string, string
 
 // fitCode вписывает файлы кода в бюджет (см. BuildForStory). Секция
 // оборачивается в <project_files> — код из файловой системы это данные.
+// Читает с диска только файлы усечённого (≤ maxFilesToScan) списка.
 func (b *ContextBuilder) fitCode(files []rankedFile, budget int) (string, string, []FileReport) {
 	var reports []FileReport
 	if len(files) == 0 {

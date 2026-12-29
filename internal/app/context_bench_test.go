@@ -2,6 +2,9 @@ package app
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -99,4 +102,62 @@ func BenchmarkContextBuilder_Tiktoken(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// BenchmarkContextBuilder_LargeRepository — «большой» репозиторий: 10 000
+// файлов по ~3 KiB (~30 МБ на диске). Срез fileList ограничивается
+// maxFilesToScan ещё до чтения содержимого, поэтому содержимое в память
+// попадает только у файлов усечённого списка: потребление heap стабильно
+// (критерий приёмки: ≤ 50–100 МБ независимо от числа файлов в репозитории).
+//
+// Запуск: go test ./internal/app -run '^$' -bench LargeRepository -benchmem
+func BenchmarkContextBuilder_LargeRepository(b *testing.B) {
+	const fileCount = 10_000
+
+	dir := b.TempDir()
+	body := []byte("package bench\n\n// " + strings.Repeat("заполнитель строки кода. ", 90) + "\n")
+	for i := 0; i < fileCount; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("file_%05d.go", i))
+		if err := os.WriteFile(p, body, 0o644); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	// История упоминает два файла — они должны войти в контекст первыми.
+	store := &benchContextStore{arts: []*domain.Artifact{{
+		ID:     "story_001",
+		Type:   domain.ArtifactStory,
+		Title:  "Большая история",
+		Status: domain.Draft,
+		Content: "Реализуй механизм авторизации. См. file_00002.go " +
+			"и file_00007.go. Остальные файлы репозитория — справочные.\n",
+	}}}
+	cb := NewContextBuilder(store)
+	cb.SetSourceDir(dir)
+	cb.SetMaxTokens(DefaultMaxTokens)
+
+	runtime.GC()
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := cb.BuildForStory("story_001"); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.StopTimer()
+
+	// Память, удерживаемая после сборки: fileList ограничен,
+	// содержимое читается только для файлов усечённого среза.
+	runtime.GC()
+	var after runtime.MemStats
+	runtime.ReadMemStats(&after)
+
+	retainedMB := float64(after.HeapAlloc-before.HeapAlloc) / (1 << 20)
+	b.ReportMetric(retainedMB, "retained-MB")
+	b.ReportMetric(float64(after.TotalAlloc-before.TotalAlloc)/(1<<20), "total-alloc-MB")
+	b.Logf("heap: %.1f МБ до сборки → %.1f МБ после (10 000 файлов по %d Б)",
+		float64(before.HeapAlloc)/(1<<20), float64(after.HeapAlloc)/(1<<20), len(body))
 }
