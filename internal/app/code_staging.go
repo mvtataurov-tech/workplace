@@ -149,8 +149,15 @@ func (g *CodeGenerator) UpdateStagedFile(path, content string) error {
 	}
 
 	// Membership-проверка: файл обязан входить в pending-набор.
+	// safeJoin может вернуть абсолютный путь (после разрешения symlink),
+	// поэтому извлекаем относительный от корня staging-зоны.
 	p := g.Pending()
-	rel := normalizeRelPath(path)
+	root := g.stagingRoot()
+	rel, relErr := filepath.Rel(root, path)
+	if relErr != nil {
+		rel = path
+	}
+	rel = normalizeRelPath(rel)
 	found := false
 	for _, f := range p.Files {
 		if normalizeRelPath(f) == rel {

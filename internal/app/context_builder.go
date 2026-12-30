@@ -147,10 +147,12 @@ func (b *ContextBuilder) BuildForStage(stage domain.Stage) ([]llm.Message, error
 	// Предварительная обрезка по оценке (title+content); финальная проверка
 	// выполняется ниже по фактическому числу токенов сообщения — BPE-счётчик
 	// не аддитивен, оценка может отличаться на несколько токенов заголовка.
-	// Бюджет резервирует стоимость обёрток <project_files> на каждую секцию,
-	// чтобы теги учитывались токенами truncatePartsWith.
+	// Бюджет резервирует стоимость обёрток <project_files> и заголовка
+	// «### title\n\n» на каждую секцию, чтобы итоговые сообщения не превысили
+	// лимит даже с учётом токенов обёрток.
 	wrapOverhead := count(wrapProjectFiles(""))
-	budget := b.maxTokens - count(system) - wrapOverhead*len(parts)
+	titleOverhead := count("### \n\n")
+	budget := b.maxTokens - count(system) - wrapOverhead*len(parts) - titleOverhead*len(parts)
 	truncated := truncatePartsWith(count, parts, budget)
 
 	messages := make([]llm.Message, 0, len(truncated)+1)

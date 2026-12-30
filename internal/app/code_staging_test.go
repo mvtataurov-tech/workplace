@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/mvtataurov-tech/workplace/internal/domain"
 )
 
 // stagingGit — git-коммитер, записывающий коммиты (опционально — сбоем).
@@ -40,7 +42,13 @@ func newStagingGen(t *testing.T, response string) (*CodeGenerator, *stagingGit, 
 	t.Helper()
 	llmC := &mockCodeLLM{response: response}
 	g := &stagingGit{}
-	gen := NewCodeGenerator(llmC, newStoryStore(), g, ProjectConfig{SkipValidation: true})
+	store := newStoryStore()
+	// story_002 нужен для TestGenerateAndStage_ReplacesPreviousSet
+	store.artifacts[domain.StageStories] = append(store.artifacts[domain.StageStories], &domain.Artifact{
+		ID: "story_002", Type: domain.ArtifactStory, Title: "Вторая история",
+		Content: "# Вторая история", Status: domain.Draft,
+	})
+	gen := NewCodeGenerator(llmC, store, g, ProjectConfig{SkipValidation: true})
 	out := t.TempDir()
 	gen.SetOutputDir(out)
 	return gen, g, llmC, out
