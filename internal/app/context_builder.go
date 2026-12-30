@@ -54,6 +54,15 @@ type ContextBuilder struct {
 	// nil — анализ отключён; включается через ContextOptions.EnableASTAnalysis.
 	codeAnalyzer *CodeAnalyzerService
 
+	// depAnalyzer — анализатор зависимостей файлов для приоритизации
+	// контекста (DependencyAnalyzer). nil — по умолчанию
+	// RegexDependencyAnalyzer (лениво создаётся на каждый rootDir и
+	// кэшируется в depAnalyzers).
+	depAnalyzer DependencyAnalyzer
+
+	depMu        sync.Mutex
+	depAnalyzers map[string]DependencyAnalyzer // дефолтные анализаторы по rootDir
+
 	ext *externalState // внешний источник (Jira/Confluence), nil — отключён
 
 	tokenizer Tokenizer       // подсчёт токенов (по умолчанию RuneTokenizer)
@@ -106,6 +115,38 @@ func (b *ContextBuilder) SetSourceExtensions(exts []string) {
 // код загружается только из содержащего его файла.
 func (b *ContextBuilder) SetCodeAnalyzer(svc *CodeAnalyzerService) {
 	b.codeAnalyzer = svc
+}
+
+// SetDependencyAnalyzer задаёт анализатор зависимостей файлов, который
+// ContextBuilder использует для приоритизации кода в BuildForStory:
+// файлы, от которых зависят упомянутые в истории, включаются раньше
+// алфавитных «хвостов». nil — дефолтный RegexDependencyAnalyzer
+// (создаётся лениво на каждый rootDir).
+func (b *ContextBuilder) SetDependencyAnalyzer(a DependencyAnalyzer) {
+	b.depAnalyzer = a
+}
+
+// dependencyAnalyzerFor возвращает анализатор зависимостей для корня
+// проекта dir: пользовательский (SetDependencyAnalyzer) либо дефолтный
+// RegexDependencyAnalyzer, закэшированный по rootDir.
+func (b *ContextBuilder) dependencyAnalyzerFor(dir string) DependencyAnalyzer {
+	if b.depAnalyzer != nil {
+		return b.depAnalyzer
+	}
+	if dir == "" {
+		return nil
+	}
+	b.depMu.Lock()
+	defer b.depMu.Unlock()
+	if b.depAnalyzers == nil {
+		b.depAnalyzers = make(map[string]DependencyAnalyzer)
+	}
+	a, ok := b.depAnalyzers[dir]
+	if !ok {
+		a = NewRegexDependencyAnalyzer(dir)
+		b.depAnalyzers[dir] = a
+	}
+	return a
 }
 
 // BuildForStage собирает контекст для этапа: системный промпт +

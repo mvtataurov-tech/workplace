@@ -176,11 +176,13 @@ func (b *ContextBuilder) SetTokenizer(tk Tokenizer) {
 //     содержанием (заголовки + первый абзац раздела), а если и оно
 //     велико — обрезаются до бюджета.
 //  4. Файлы кода ранжируются: упомянутые в истории (в порядке
-//     упоминания), затем остальные по пути. Список fileList ограничивается
-//     maxFilesToScan (ContextOptions.MaxFilesToScan) ЕЩЁ ДО чтения
-//     содержимого — защита от OOM на репозиториях с десятками тысяч
-//     файлов. Файл включается целиком, иначе — частично (если остаток
-//     ≥ minPartialTokens), иначе пропускается.
+//     упоминания), затем их зависимости (BFS глубиной до
+//     maxDependencyDepth через DependencyAnalyzer — по умолчанию
+//     RegexDependencyAnalyzer), затем остальные по пути. Список fileList
+//     ограничивается maxFilesToScan (ContextOptions.MaxFilesToScan) ЕЩЁ ДО
+//     чтения содержимого — защита от OOM на репозиториях с десятками
+//     тысяч файлов. Файл включается целиком, иначе — частично (если
+//     остаток ≥ minPartialTokens), иначе пропускается.
 //
 // Итоговая сумма токенов проверяется токенизатором и не превышает лимит.
 //
@@ -340,12 +342,21 @@ func (b *ContextBuilder) rankFilesIn(dir, storyText string) []rankedFile {
 // fileList, попадающего под чтение и оценку (scanLimit ≤ 0 →
 // maxFilesToScan).
 //
-// Предел применяется ПОСЛЕ ранжирования (упомянутые в истории — первыми,
-// затем остальные по алфавиту), поэтому не нарушает логику приоритетов:
-// компоненты сохраняют относительный порядок, теряется лишь «хвост».
-// Содержимое файлов (cache.count / os.ReadFile в fitCode) читается только
-// для файлов усечённого среза — это и есть защита от OOM на репозиториях
-// с десятками тысяч файлов.
+// Порядок ранжирования (три шага):
+//
+//   - Шаг А: файлы, явно упомянутые в истории (в порядке упоминания);
+//   - Шаг Б: файлы, от которых зависят упомянутые файлы (BFS глубиной до
+//     maxDependencyDepth через DependencyAnalyzer — по умолчанию
+//     RegexDependencyAnalyzer с корнем dir). Ошибки анализа игнорируются,
+//     число парсингов ограничено maxDependencyParses;
+//   - Шаг В: остальные файлы по алфавиту (прежняя логика).
+//
+// Пределы (scanLimit, maxContextFiles) применяются ПОСЛЕ ранжирования,
+// поэтому не нарушают логику приоритетов: компоненты сохраняют
+// относительный порядок, теряется лишь «хвост». Содержимое файлов
+// (cache.count / os.ReadFile в fitCode) читается только для файлов
+// усечённого среза — это и есть защита от OOM на репозиториях с десятками
+// тысяч файлов.
 func (b *ContextBuilder) rankFilesInWithLimit(dir, storyText string, scanLimit int) []rankedFile {
 	if dir == "" {
 		return nil
@@ -373,11 +384,37 @@ func (b *ContextBuilder) rankFilesInWithLimit(dir, storyText string, scanLimit i
 	}
 
 	ranked := make([]rankedFile, 0, len(matches))
+
+	// Шаг А: файлы, явно упомянутые в истории.
 	for _, m := range mentioned {
 		ranked = append(ranked, rankedFile{path: m, relevant: true})
 	}
+
+	// Шаг Б: зависимости упомянутых файлов (BFS, глубина ≤ 2). Зависимый
+	// файл, уже присутствующий в общем списке matches, промоутится на эту
+	// позицию из алфавитного хвоста; known — только уже ранжированные
+	// (упомянутые) файлы.
+	mentionedSet := make(map[string]bool, len(mentioned))
+	for _, m := range mentioned {
+		mentionedSet[m] = true
+	}
+	var depAdded map[string]bool
+	if len(mentioned) > 0 {
+		if deps := expandDependencies(b.dependencyAnalyzerFor(dir), mentioned, exts, mentionedSet); len(deps) > 0 {
+			depAdded = make(map[string]bool, len(deps))
+			for _, rf := range deps {
+				if depAdded[rf.path] {
+					continue
+				}
+				depAdded[rf.path] = true
+				ranked = append(ranked, rf)
+			}
+		}
+	}
+
+	// Шаг В: остальные файлы по алфавиту (старая логика).
 	for _, m := range matches {
-		if !isRel[m] {
+		if !isRel[m] && (depAdded == nil || !depAdded[m]) {
 			ranked = append(ranked, rankedFile{path: m})
 		}
 	}

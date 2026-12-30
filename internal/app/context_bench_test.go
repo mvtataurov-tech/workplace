@@ -104,6 +104,90 @@ func BenchmarkContextBuilder_Tiktoken(b *testing.B) {
 	}
 }
 
+// noopDependencyAnalyzer — анализатор, не находящий зависимостей:
+// базовая линия для бенчмарка стоимости анализа (прежний порядок
+// «упоминания → алфавит»).
+type noopDependencyAnalyzer struct{}
+
+func (noopDependencyAnalyzer) ExtractDependencies(string) ([]string, error) { return nil, nil }
+
+// depBenchDir — репозиторий с явными зависимостями: 200 плоских файлов
+// плюс main.go, импортирующий 5 подкаталогов по 5 файлов.
+func depBenchDir(b *testing.B) string {
+	const fileCount = 200
+	dir := b.TempDir()
+	body := []byte("package bench\n\n// заполнитель строки кода.\nvar x = 1\n")
+	for i := 0; i < fileCount; i++ {
+		p := filepath.Join(dir, fmt.Sprintf("file_%05d.go", i))
+		if err := os.WriteFile(p, body, 0o644); err != nil {
+			b.Fatal(err)
+		}
+	}
+	var imports strings.Builder
+	imports.WriteString("package bench\n\nimport (\n")
+	for s := 0; s < 5; s++ {
+		sub := fmt.Sprintf("sub_%d", s)
+		imports.WriteString(fmt.Sprintf("\t\"./%s\"\n", sub))
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			b.Fatal(err)
+		}
+		for f := 0; f < 5; f++ {
+			p := filepath.Join(dir, sub, fmt.Sprintf("%s_%d.go", sub, f))
+			if err := os.WriteFile(p, []byte("package "+sub+"\n"), 0o644); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	imports.WriteString(")\n\nfunc main() {}\n")
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(imports.String()), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	return dir
+}
+
+// BenchmarkContextBuilder_DependencyAnalysis — BuildForStory на репозитории
+// с графом зависимостей: цена анализа (критерий приёмки — отсутствие
+// значимой деградации относительно прежней схемы «упоминания → алфавит»,
+// то есть подбенчмарков «без анализа» и «с анализом»).
+//
+// Запуск: go test ./internal/app -run '^$' -bench DependencyAnalysis -benchmem
+func BenchmarkContextBuilder_DependencyAnalysis(b *testing.B) {
+	dir := depBenchDir(b)
+	store := &benchContextStore{arts: []*domain.Artifact{{
+		ID: "story_001", Type: domain.ArtifactStory, Title: "История",
+		Status: domain.Draft, Content: "Измени main.go.\n",
+	}}}
+
+	b.Run("без анализа", func(b *testing.B) {
+		cb := NewContextBuilder(store)
+		cb.SetSourceDir(dir)
+		cb.SetDependencyAnalyzer(noopDependencyAnalyzer{})
+		cb.SetMaxTokens(DefaultMaxTokens)
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			if _, err := cb.BuildForStory("story_001"); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("с анализом зависимостей", func(b *testing.B) {
+		cb := NewContextBuilder(store)
+		cb.SetSourceDir(dir) // дефолтный RegexDependencyAnalyzer
+		cb.SetMaxTokens(DefaultMaxTokens)
+
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			if _, err := cb.BuildForStory("story_001"); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
 // BenchmarkContextBuilder_LargeRepository — «большой» репозиторий: 10 000
 // файлов по ~3 KiB (~30 МБ на диске). Срез fileList ограничивается
 // maxFilesToScan ещё до чтения содержимого, поэтому содержимое в память
