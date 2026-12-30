@@ -296,10 +296,12 @@ func TestSettingsRoundTripAndHotApply(t *testing.T) {
 	e := newEnv(t, f)
 	e.srv.opts.NewProvider = func(c llm.Config) llm.LLMProvider { built = append(built, c); return f }
 
-	// GET: ключ наружу не отдаётся.
+	// GET: ключ наружу не отдаётся; endpoint по умолчанию — встроенный
+	// Ollama, поэтому ключ подставлен автоматически (авторегистрация).
 	_, body := e.do(t, "GET", "/api/settings", "")
 	assert.NotContains(t, body, "apiKey\":\"")
-	assert.Contains(t, body, `"apiKeySet":false`)
+	assert.Contains(t, body, `"apiKeySet":true`)
+	assert.Contains(t, body, `"apiKeyAuto":true`)
 
 	put := `{"endpoint":"http://localhost:1234/v1","model":"local","apiKey":"sk-secret","maxTokens":512,
 	  "timeoutSeconds":30,"temperature":0.5,"systemPrompt":"будь краток","streamUsage":true}`

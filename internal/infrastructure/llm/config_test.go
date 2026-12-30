@@ -94,7 +94,8 @@ func TestLoadConfigCreatesDefaultFile(t *testing.T) {
 	assert.Equal(t, "http://127.0.0.1:11435/v1", cfg.Endpoint)
 	assert.Equal(t, "qwen2.5-coder:1.5b", cfg.Model)
 	assert.Equal(t, "ollama", cfg.Provider)
-	assert.Empty(t, cfg.APIKey)
+	// Авторегистрация в Ollama: пустой ключ из файла заменён дефолтным.
+	assert.Equal(t, DefaultOllamaAPIKey, cfg.APIKey)
 
 	// Файл должен появиться на диске.
 	data, err := os.ReadFile(path)
@@ -105,7 +106,7 @@ func TestLoadConfigCreatesDefaultFile(t *testing.T) {
 	assert.Equal(t, DefaultEndpoint, onDisk.Endpoint)
 	assert.Equal(t, DefaultModel, onDisk.Model)
 	assert.Equal(t, "ollama", onDisk.Provider)
-	assert.Empty(t, onDisk.APIKey) // пустой ключ не шифруется
+	assert.Empty(t, onDisk.APIKey) // пустой ключ не шифруется; авто-ключ на диск не пишется
 
 	// Повторная загрузка читает созданный файл и даёт тот же результат.
 	cfg2, err := LoadConfig(path)
@@ -144,4 +145,47 @@ func TestLoadConfigOptionalCreatesDefaultFile(t *testing.T) {
 
 	_, err = os.Stat(path)
 	require.NoError(t, err) // файл создан
+}
+
+// TestOllamaAutoAPIKey — авторегистрация приложения в Ollama: Ollama не
+// проверяет API-ключ, поэтому пустой ключ заменяется DefaultOllamaAPIKey,
+// если endpoint указывает на Ollama (порты 11434/11435). Явно заданный ключ
+// и чужие endpoint'ы (OpenAI, LM Studio) не затрагиваются.
+func TestOllamaAutoAPIKey(t *testing.T) {
+	// Детекция Ollama по порту.
+	for _, u := range []string{
+		"http://localhost:11434/v1", // системная Ollama
+		"http://127.0.0.1:11434/v1", // системная Ollama (loopback)
+		"http://127.0.0.1:11435/v1", // встроенный движок приложения
+		"http://[::1]:11435/v1",     // встроенный движок (IPv6)
+		"http://127.0.0.1:11435",    // без /v1 — порт всё равно решает
+	} {
+		assert.True(t, IsOllamaEndpoint(u), u)
+	}
+	for _, u := range []string{
+		"http://localhost:1234/v1",  // LM Studio
+		"https://api.openai.com/v1", // OpenAI
+		"http://ollama.local/v1",    // без порта Ollama не опознаётся
+		"not a url",                 // мусор
+	} {
+		assert.False(t, IsOllamaEndpoint(u), u)
+	}
+
+	// Пустой ключ + Ollama → подстановка дефолтного.
+	cfg := Config{Endpoint: "http://localhost:11434/v1"}.WithDefaults()
+	assert.Equal(t, DefaultOllamaAPIKey, cfg.APIKey)
+
+	// Пустой endpoint → дефолтный (встроенный Ollama) → ключ тоже подставится.
+	cfg = Config{}.WithDefaults()
+	assert.Equal(t, DefaultOllamaAPIKey, cfg.APIKey)
+
+	// Явно заданный ключ важнее авто-подстановки.
+	cfg = Config{Endpoint: "http://localhost:11434/v1", APIKey: "sk-real"}.WithDefaults()
+	assert.Equal(t, "sk-real", cfg.APIKey)
+
+	// Чужой endpoint — ключ не подставляется.
+	cfg = Config{Endpoint: "https://api.openai.com/v1"}.WithDefaults()
+	assert.Empty(t, cfg.APIKey)
+	cfg = Config{Endpoint: "http://localhost:1234/v1"}.WithDefaults()
+	assert.Empty(t, cfg.APIKey)
 }

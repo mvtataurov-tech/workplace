@@ -475,7 +475,9 @@ function fillSettings(s) {
   f.temperature.value = s.temperature == null ? '' : s.temperature;
   f.systemPrompt.value = s.systemPrompt || '';
   f.streamUsage.checked = !!s.streamUsage;
-  $('key-hint').textContent = s.apiKeySet ? 'Ключ задан. Оставьте пустым, чтобы не менять.' : 'Ключ не задан.';
+  $('key-hint').textContent = s.apiKeyAuto
+    ? 'Ключ задан автоматически для Ollama — вводить ничего не нужно.'
+    : s.apiKeySet ? 'Ключ задан. Оставьте пустым, чтобы не менять.' : 'Ключ не задан.';
   $('settings-path').textContent = 'Файл настроек: ' + s.configPath;
 
   const env = s.envOverrides || [];

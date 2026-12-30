@@ -52,6 +52,13 @@ const (
 	// DefaultModel — модель по умолчанию.
 	DefaultModel = "qwen2.5-coder:1.5b"
 
+	// DefaultOllamaAPIKey — ключ для авторегистрации приложения в Ollama.
+	// OpenAI-совместимый API Ollama ключ не проверяет, но клиенты и окно
+	// настроек ждут непустой API-ключ: WithDefaults подставляет его сам,
+	// если endpoint указывает на Ollama (см. IsOllamaEndpoint), а ключ не
+	// задан. На диск не пишется — вычисляется при каждом WithDefaults.
+	DefaultOllamaAPIKey = "ollama"
+
 	// DefaultTimeout — таймаут HTTP-запросов по умолчанию.
 	DefaultTimeout = 60 * time.Second
 
@@ -68,7 +75,8 @@ type Config struct {
 	Endpoint string `json:"endpoint"`
 
 	// APIKey — ключ API. Для локальных серверов (Ollama, LM Studio) можно
-	// оставить пустым.
+	// оставить пустым: для Ollama (порты 11434/11435) WithDefaults
+	// подставляет DefaultOllamaAPIKey автоматически (авторегистрация).
 	APIKey string `json:"apiKey"`
 
 	// Model — модель по умолчанию для запросов.
@@ -112,7 +120,8 @@ type Config struct {
 
 // DefaultConfig возвращает конфигурацию со значениями по умолчанию:
 // локальный Ollama (http://127.0.0.1:11435/v1, qwen2.5-coder:1.5b,
-// пустой ключ API, provider "ollama").
+// provider "ollama"; API-ключ подставляется автоматически —
+// см. DefaultOllamaAPIKey и IsOllamaEndpoint).
 func DefaultConfig() Config {
 	return Config{
 		Endpoint: DefaultEndpoint,
@@ -120,6 +129,23 @@ func DefaultConfig() Config {
 		Provider: DefaultProvider,
 		Timeout:  DefaultTimeout,
 	}
+}
+
+// ollamaPorts — порты Ollama: 11434 (системная установка пользователя)
+// и 11435 (движок, встроенный в приложение — desktop.DefaultOllamaHost).
+var ollamaPorts = map[string]struct{}{"11434": {}, "11435": {}}
+
+// IsOllamaEndpoint сообщает, указывает ли endpoint на Ollama: дефолтный
+// порт 11434 (системная установка) или 11435 (встроенный движок).
+// Используется для авторегистрации: Ollama не проверяет API-ключ, поэтому
+// WithDefaults подставляет DefaultOllamaAPIKey, если ключ не задан.
+func IsOllamaEndpoint(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return false
+	}
+	_, ok := ollamaPorts[u.Port()]
+	return ok
 }
 
 // WithDefaults нормализует конфиг, подставляя значения по умолчанию
@@ -133,6 +159,12 @@ func (c Config) WithDefaults() Config {
 	}
 	if c.Provider == "" {
 		c.Provider = DefaultProvider
+	}
+	// Авторегистрация в Ollama: ключ не проверяется сервером, но «ollama»
+	// подставляется, чтобы клиент и окно настроек видели готовый ключ.
+	// Явно заданный ключ (файл или окружение) всегда важнее.
+	if c.APIKey == "" && IsOllamaEndpoint(c.Endpoint) {
+		c.APIKey = DefaultOllamaAPIKey
 	}
 	if c.Timeout <= 0 {
 		if c.TimeoutSeconds > 0 {
@@ -152,8 +184,9 @@ func (c Config) WithDefaults() Config {
 //
 // Если файл отсутствует или пуст, он автоматически создаётся со значениями
 // по умолчанию (локальный Ollama: http://127.0.0.1:11435/v1,
-// qwen2.5-coder:1.5b, provider "ollama", пустой apiKey) — отсутствие файла
-// больше не ошибка. Некорректный JSON по-прежнему ошибка.
+// qwen2.5-coder:1.5b, provider "ollama"; ключ API для Ollama подставляется
+// автоматически) — отсутствие файла больше не ошибка. Некорректный JSON
+// по-прежнему ошибка.
 //
 // Параметры:
 //   - path — путь к JSON-файлу; если пуст, читается только окружение.

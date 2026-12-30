@@ -28,6 +28,7 @@ type settingsDTO struct {
 
 	// Только выход.
 	APIKeySet    bool     `json:"apiKeySet"`
+	APIKeyAuto   bool     `json:"apiKeyAuto"`   // ключ подставлен автоматически (Ollama)
 	EnvOverrides []string `json:"envOverrides"` // поля, заданные окружением
 	ConfigPath   string   `json:"configPath"`
 
@@ -58,6 +59,7 @@ func toDTO(base, eff llm.Config, path string) settingsDTO {
 		SystemPrompt:   cfg.SystemPrompt,
 		StreamUsage:    cfg.StreamUsage,
 		APIKeySet:      cfg.APIKey != "",
+		APIKeyAuto:     cfg.APIKey == llm.DefaultOllamaAPIKey && llm.IsOllamaEndpoint(cfg.Endpoint),
 		EnvOverrides:   env,
 		ConfigPath:     path,
 
