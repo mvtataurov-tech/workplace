@@ -50,6 +50,9 @@ func sse(w http.ResponseWriter, f http.Flusher, event string, data any) bool {
 // Отмена: закрытие соединения клиентом (AbortController) ИЛИ явный
 // POST /api/chat/cancel — оба отменяют контекст запроса: HTTP-соединение
 // к LLM закрывается. Уже полученный текст остаётся в истории.
+//
+// Серверные команды (/cache-stats, /clear-cache, /generate <story_id>)
+// отвечают тем же потоком и в историю чата не попадают.
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	var req chatRequest
 	if !decodeJSON(w, r, &req) {
@@ -97,6 +100,17 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if cmd, ok := chatCommand(text); ok && !req.Retry {
 		s.mu.Unlock()
 		s.serveChatCommand(w, flusher, cmd)
+		return
+	}
+	// «/generate <story_id>»: двухэтапная генерация в staging-зону; ответ
+	// идёт тем же SSE-потоком, а событие code_ready открывает панель Review.
+	if story, ok := codeGenerateCommand(text); ok && !req.Retry {
+		s.mu.Unlock()
+		if s.code == nil {
+			writeError(w, http.StatusNotImplemented, "генератор кода не подключён")
+			return
+		}
+		s.serveCodeGenerateCommand(w, flusher, r, story)
 		return
 	}
 

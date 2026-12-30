@@ -1,9 +1,10 @@
 // Package web — веб-интерфейс workplace: HTTP-сервер с чатом (стриминг
 // ответов LLM по SSE), редактором настроек, REST API этапов и таск-трекера,
 // управлением проектами (CRUD + переключение активного), стримингом сборки,
-// push-событиями, CI-генерацией, WebSocket-обновлениями задач и AI-агентом
-// (REST + SSE-стрим событий). Интерфейс — статические файлы, встроенные
-// в бинарник; зависимостей от TUI-пакета нет.
+// push-событиями, CI-генерацией, WebSocket-обновлениями задач, AI-агентом
+// (REST + SSE-стрим событий) и двухэтапной генерацией кода со staging-зоной
+// и панелью Review (Monaco Editor). Интерфейс — статические файлы,
+// встроенные в бинарник; зависимостей от TUI-пакета нет.
 package web
 
 import (
@@ -33,6 +34,10 @@ var staticFiles embed.FS
 
 // maxBodyBytes — максимальный размер тела запроса.
 const maxBodyBytes = 1 << 20
+
+// monacoCSPHost — хост CDN, с которого загружается Monaco Editor
+// (loader, editor.main.css/js, worker) в панели Review.
+const monacoCSPHost = "https://cdn.jsdelivr.net"
 
 // ProviderFactory создаёт LLM-провайдер по настройкам. Используется при
 // старте и при каждом сохранении настроек; в тестах подменяется моком.
@@ -89,6 +94,14 @@ type Options struct {
 	// проекта отменяет активные стримы), а слушатель OnSwitch перепривязывает
 	// агента/сборку и инвалидирует кэш дерева задач.
 	Workspace *app.WorkspaceManager
+
+	// --- Двухэтапная генерация кода (панель Review) -------------------------
+
+	// CodeGen — генератор кода: GenerateAndStage пишет файлы в staging-зону
+	// (.workplace/staging/), CommitPending применяет утверждённые и коммитит.
+	// Панель Review (Monaco) работает поверх /api/code/*. nil — эндпоинты
+	// /api/code/* отвечают 501, команда чата /generate — ошибкой подключения.
+	CodeGen *app.CodeGenerator
 }
 
 // Server — HTTP-обработчик веб-интерфейса.
@@ -114,6 +127,7 @@ type Server struct {
 	build     *BuildService
 	ci        *app.CICDGenerator
 	agents    *AgentService         // сервис сессий AI-агента (nil — выключен)
+	code      *app.CodeGenerator    // генератор кода со staging-зоной (nil — выключен)
 	updater   *updater.Updater      // автообновление бинарника (nil — выключено)
 	workspace *app.WorkspaceManager // менеджер воркспейсов (nil — выключен)
 	hub       *Hub
@@ -213,6 +227,10 @@ func New(opts Options) (*Server, error) {
 
 	// CI/CD.
 	s.route("POST", "/api/ci/generate", s.handleCIGenerate)
+
+	// Генерация кода: staging → панель Review (Monaco) → коммит.
+	s.code = opts.CodeGen
+	s.registerCodeRoutes()
 
 	// Автообновление бинарника.
 	s.updater = opts.Updater
@@ -316,10 +334,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Frame-Options", "DENY")
-	h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
+	// Monaco Editor в панели Review грузится с cdn.jsdelivr.net (script/style/
+	// font), воркеры создаются blob'-прокси (worker-src blob:) и читают шрифты
+	// как data:-URL.
+	h.Set("Content-Security-Policy", "default-src 'self'; "+
+		"style-src 'self' 'unsafe-inline" +" "+monacoCSPHost+"; "+
+		"script-src 'self' "+monacoCSPHost+"; "+
+		"img-src 'self' data:; "+
+		"font-src 'self' data: "+monacoCSPHost+"; "+
+		"worker-src 'self' blob:; "+
+		"connect-src 'self' "+monacoCSPHost+"; "+
+		"frame-ancestors 'none'")
 
-	// Защита от DNS rebinding: сервер на loopback отвечает только на
-	// localhost-имена.
+	// Защита от DNS rebinding: сервер на loopback отвечает только на localhost-имена.
 	if !s.opts.AllowAnyHost && !isLoopbackHost(r.Host) {
 		http.Error(w, "forbidden host", http.StatusForbidden)
 		return

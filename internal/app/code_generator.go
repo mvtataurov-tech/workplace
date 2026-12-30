@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mvtataurov-tech/workplace/internal/domain"
@@ -35,6 +36,12 @@ type codeValidator interface {
 // ContextBuilder, запрашивает LLM с промптом выбранного языка, парсит
 // code blocks из ответа, записывает файлы, запускает форматтеры и линтеры
 // и делает git-коммит.
+//
+// Двухэтапный режим (см. code_staging.go): GenerateAndStage пишет файлы
+// в staging-зону (.workplace/staging/) без коммита — пользователь проверяет
+// и правит их в панели Review (Monaco), а CommitPending применяет
+// утверждённые файлы в проект и коммитит. GenerateCode — классический
+// одноэтапный путь: сгенерировать и сразу закоммитить.
 type CodeGenerator struct {
 	builder   *ContextBuilder
 	llm       codeLLM
@@ -45,6 +52,10 @@ type CodeGenerator struct {
 	outputDir string             // директория для записи сгенерированных файлов
 	model     string             // модель LLM (пусто — из конфигурации клиента)
 	cacheSync *ArtifactCacheSync // инвалидация кэша LLM при изменении артефактов
+
+	stagingDir string // staging-директория GenerateAndStage (пусто — outputDir/.workplace/staging)
+	pendingMu  sync.Mutex
+	pending    *PendingSet // pending-набор последней генерации (nil — пуст)
 }
 
 // NewCodeGenerator создаёт генератор кода. store используется
@@ -77,6 +88,15 @@ func (g *CodeGenerator) Config() ProjectConfig { return g.config }
 func (g *CodeGenerator) SetOutputDir(dir string) {
 	if dir != "" {
 		g.outputDir = dir
+	}
+}
+
+// SetStagingDir задаёт staging-директорию для GenerateAndStage (по
+// умолчанию — DefaultStagingDir внутри outputDir). Относительный путь
+// разрешается от текущего каталога процесса.
+func (g *CodeGenerator) SetStagingDir(dir string) {
+	if dir != "" {
+		g.stagingDir = dir
 	}
 }
 
@@ -123,9 +143,9 @@ func (g *CodeGenerator) codeGenPrompt() string {
 	})
 }
 
-// GenerateCode генерирует код для истории storyID:
-// контекст → LLM → парсинг code blocks → запись файлов →
-// форматтеры и линтеры языка → git-коммит.
+// GenerateCode генерирует код для истории storyID (одноэтапный путь):
+// контекст → LLM → парсинг code blocks → запись файлов → форматтеры
+// и линтеры языка → git-коммит.
 //
 // Замечания линтеров не прерывают генерацию (код уже написан и
 // закоммичен): смотрите LastReport.
@@ -140,16 +160,40 @@ func (g *CodeGenerator) codeGenPrompt() string {
 func (g *CodeGenerator) GenerateCode(storyID string) error {
 	g.report = ValidationReport{Language: g.config.Language}
 
+	// 1–4. Контекст → LLM → code blocks.
+	files, err := g.generateFiles(storyID)
+	if err != nil {
+		return err
+	}
+
+	// 5. Запись файлов в проект.
+	paths, err := writeGeneratedFiles(g.outputDir, files)
+	if err != nil {
+		return err
+	}
+
+	// 6. Форматтеры и линтеры языка (форматтеры правят файлы до коммита).
+	g.runValidation(g.outputDir, paths)
+
+	// 7. Git-коммит сгенерированного кода.
+	return g.commitGenerated(storyID, paths)
+}
+
+// generateFiles выполняет шаги 0–4 генерации: синхронизация кэша LLM,
+// контекст истории (BuildForStory с guard-разделителями), запрос к LLM
+// и парсинг code blocks из ответа. Общий ядро GenerateCode и
+// GenerateAndStage.
+func (g *CodeGenerator) generateFiles(storyID string) ([]GeneratedFile, error) {
 	// 0. Кэш LLM актуален, только пока артефакты не менялись.
 	if _, _, err := g.cacheSync.Sync(); err != nil {
-		return err
+		return nil, err
 	}
 
 	// 1. Контекст из артефактов проекта (guard-разделители и инструкция
 	//    изоляции данных добавлены ContextBuilder).
 	messages, err := g.builder.BuildForStory(storyID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	// 2. Инструкция генерации для языка проекта — доверенная инструкция
@@ -162,45 +206,52 @@ func (g *CodeGenerator) GenerateCode(storyID string) error {
 		CacheTags: []string{StageTag(domain.StageStories)},
 	})
 	if err != nil {
-		return fmt.Errorf("app: запрос кода к LLM: %w", err)
+		return nil, fmt.Errorf("app: запрос кода к LLM: %w", err)
 	}
 
 	// 4. Парсинг code blocks из ответа.
-	files, err := parseCodeBlocksFor(resp.Content, g.config.Language)
-	if err != nil {
-		return err
-	}
+	return parseCodeBlocksFor(resp.Content, g.config.Language)
+}
 
-	// 5. Запись файлов в проект.
+// writeGeneratedFiles записывает файлы генерации в dir (safeJoin — защита
+// от path traversal в именах файлов, присланных LLM) и возвращает их
+// относительные пути в порядке ответа.
+func writeGeneratedFiles(dir string, files []GeneratedFile) ([]string, error) {
 	paths := make([]string, 0, len(files))
 	for _, f := range files {
-		path, err := safeJoin(g.outputDir, f.Filename)
+		path, err := safeJoin(dir, f.Filename)
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		// Создаём поддиректории (например, utils/helper.go).
-		if dir := filepath.Dir(path); dir != "." && dir != "" {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return fmt.Errorf("app: создание директории %q: %w", dir, err)
+		if d := filepath.Dir(path); d != "." && d != "" {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				return nil, fmt.Errorf("app: создание директории %q: %w", d, err)
 			}
 		}
 
 		if err := os.WriteFile(path, []byte(f.Content), 0o644); err != nil {
-			return fmt.Errorf("app: запись файла %q: %w", path, err)
+			return nil, fmt.Errorf("app: запись файла %q: %w", path, err)
 		}
 		paths = append(paths, f.Filename)
 	}
+	return paths, nil
+}
 
-	// 6. Форматтеры и линтеры языка (форматтеры правят файлы до коммита).
+// runValidation запускает форматтеры и линтеры языка для файлов в dir.
+// Замечания не прерывают генерацию — отчёт доступен через LastReport.
+func (g *CodeGenerator) runValidation(dir string, paths []string) {
 	if g.validator != nil && !g.config.SkipValidation {
-		g.report = g.validator.Validate(context.Background(), g.config.Language, g.outputDir, paths)
+		g.report = g.validator.Validate(context.Background(), g.config.Language, dir, paths)
 	}
+}
 
-	// 7. Git-коммит сгенерированного кода.
-	message := fmt.Sprintf("feat(%s): generated code", storyID)
-	// Повторная генерация с тем же результатом (например, из кэша LLM) даёт
-	// «нечего коммитить» — файлы уже зафиксированы, это не ошибка.
+// commitGenerated фиксирует сгенерированные файлы git-коммитом.
+// Повторная генерация с тем же результатом (например, из кэша LLM) даёт
+// «нечего коммитить» — файлы уже зафиксированы, это не ошибка.
+func (g *CodeGenerator) commitGenerated(storyID string, paths []string) error {
+	message := GeneratedCommitMessage(storyID)
 	if err := g.git.Commit(message, paths); err != nil && !errors.Is(err, domain.ErrNothingToCommit) {
 		return fmt.Errorf("app: git commit %q: %w", message, err)
 	}

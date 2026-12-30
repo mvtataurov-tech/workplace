@@ -1,7 +1,7 @@
 // Точка входа веб-версии workplace: чат со стримингом ответов (SSE),
 // REST API этапов и таск-трекера, REST API проектов (режимы Production /
-// Stalker), стриминг сборки, push-события, CI-генерация и редактор
-// настроек в браузере.
+// Stalker), стриминг сборки, push-события, CI-генерация, двухэтапная
+// генерация кода со staging-зоной и редактор настроек в браузере.
 //
 // Запуск:
 //
@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -48,6 +49,41 @@ const defaultConfigPath = ".workplace/llm.json"
 
 // defaultHistoryPath — файл истории чата по умолчанию.
 const defaultHistoryPath = ".workplace/chat-history.json"
+
+// codeGenLLM — LLM-клиент генератора кода: тот же провайдер, что и чат.
+// Провайдер строится из настроек внутри web.Server, поэтому генератор
+// получает его через Bind при создании сервера и при каждом сохранении
+// настроек (web.Options.NewProvider вызывается на каждый раз).
+type codeGenLLM struct {
+	mu sync.Mutex
+	p  llm.LLMProvider
+}
+
+func (h *codeGenLLM) Bind(p llm.LLMProvider) {
+	h.mu.Lock()
+	h.p = p
+	h.mu.Unlock()
+}
+
+func (h *codeGenLLM) Chat(ctx context.Context, messages []llm.Message, opts llm.ChatOptions) (*llm.Response, error) {
+	h.mu.Lock()
+	p := h.p
+	h.mu.Unlock()
+	if p == nil {
+		return nil, errors.New("workplace-web: LLM-провайдер ещё не привязан к генератору кода")
+	}
+	return p.Chat(ctx, messages, opts)
+}
+
+// newProjectProvider — LLM-клиент из конфигурации с учётом config.yaml
+// проекта (та же логика, что у дефолтной фабрики web.Options.NewProvider).
+func newProjectProvider(project *llm.Project, c llm.Config) llm.LLMProvider {
+	if project == nil {
+		return llm.NewLLMClient(c)
+	}
+	client, _ := project.NewClient(c) // ошибка config.yaml не мешает работе
+	return client
+}
 
 func main() {
 	addr := flag.String("addr", "", "адрес прослушивания (host:port; по умолчанию из web-конфига)")
@@ -138,6 +174,16 @@ func main() {
 	ciGen.SetOutputDir(*projectDir)
 	shellRunner := shell.NewShellRunner()
 
+	// Генератор кода (двухэтапный): GenerateAndStage пишет файлы в
+	// .workplace/staging/, панель Review (Monaco) правит их, а POST
+	// /api/code/commit (CommitPending) применяет и коммитит. LLM — тот же
+	// провайдер, что у чата: привязывается в NewProvider при создании
+	// сервера и при каждом сохранении настроек.
+	codeLLM := &codeGenLLM{}
+	codeGen := app.NewCodeGenerator(codeLLM, artifactStore, gitMgr, app.ProjectConfig{})
+	codeGen.SetOutputDir(*projectDir)
+	codeGen.SetSourceDir(*projectDir)
+
 	// Проекты и AI-агент — общая сборка с десктопной версией.
 	projectMgr, agentSvc := assembly.ProjectsAndAgent(assembly.Deps{
 		ProjectDir: *projectDir, Project: project, Git: gitMgr,
@@ -170,6 +216,12 @@ func main() {
 		Agent:        agentSvc,
 		Updater:      upd,
 		Workspace:    workspace,
+		CodeGen:      codeGen,
+		NewProvider: func(c llm.Config) llm.LLMProvider {
+			p := newProjectProvider(project, c)
+			codeLLM.Bind(p)
+			return p
+		},
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ошибка настройки: %v\n", err)

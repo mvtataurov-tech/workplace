@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Workplace</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/editor/editor.main.css">
+  <link rel="stylesheet" href="/review.css">
 </head>
 <body>
   <header class="topbar">
@@ -21,6 +23,7 @@
     <span id="project-loader" class="chip" hidden>⟳ Переключение…</span>
     <span id="model" class="chip" title="Модель LLM"></span>
     <button id="projects-btn" class="ghost" type="button" title="Управление проектами">Проекты</button>
+    <button id="review-btn" class="ghost" type="button" aria-pressed="false" title="Панель Review: проверка и правка сгенерированного кода (Monaco) перед коммитом">Review<span id="review-badge" class="badge" hidden>0</span></button>
     <span id="project-chip" class="chip" title="Активный проект"></span>
     <span class="spacer"></span>
     <button id="clear-btn" class="ghost" type="button">Очистить</button>
@@ -34,7 +37,7 @@
 
   <main class="chat">
     <div id="messages" class="messages" aria-live="polite">
-      <p id="empty" class="hint">Введите сообщение и нажмите Enter. Shift+Enter — новая строка, Esc — остановить ответ. Команды: <code>/cache-stats</code> — статистика кэша ответов, <code>/clear-cache</code> — очистить кэш.</p>
+      <p id="empty" class="hint">Введите сообщение и нажмите Enter. Shift+Enter — новая строка, Esc — остановить ответ. Команды: <code>/cache-stats</code> — статистика кэша ответов, <code>/clear-cache</code> — очистить кэш, <code>/generate &lt;story_id&gt;</code> — сгенерировать код в staging-зону.</p>
     </div>
 
     <section id="progress" class="progress" hidden>
@@ -104,6 +107,25 @@
     <h3 class="agent-history-title">История сессий</h3>
     <div id="agent-history" class="agent-history"></div>
   </main>
+
+  <!-- Панель Review: staged-код из .workplace/staging до git-коммита -->
+  <aside id="review-panel" class="review-panel" hidden aria-label="Панель Review">
+    <div class="review-toolbar">
+      <h2>Review</h2>
+      <span id="review-story" class="hint"></span>
+      <span class="spacer"></span>
+      <span id="review-status" class="hint" role="status"></span>
+      <button id="review-close" class="ghost" type="button" title="Закрыть панель">✕</button>
+    </div>
+    <div id="review-files" class="review-files" role="tablist" aria-label="Файлы"></div>
+    <div id="review-editor" class="review-editor"></div>
+    <div class="review-actions">
+      <span class="hint review-hint">Правьте код и нажмите «Применить и закоммитить» — файлы из staging попадут в git-коммит.</span>
+      <span class="spacer"></span>
+      <button id="review-discard" class="danger" type="button">Отменить</button>
+      <button id="review-commit" class="primary" type="button">Применить и закоммитить</button>
+    </div>
+  </aside>
 
   <!-- Детали задачи -->
   <dialog id="tt-details" class="settings tt-dialog">
@@ -233,5 +255,8 @@
   <script src="/tasks.js"></script>
   <script src="/projects.js"></script>
   <script src="/agent.js"></script>
+  <!-- Monaco Editor (панель Review): AMD-loader с CDN; CSP разрешает jsdelivr. -->
+  <script src="https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min/vs/loader.js"></script>
+  <script src="/review.js"></script>
 </body>
 </html>

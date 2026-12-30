@@ -1,0 +1,101 @@
+/* ---- Панель Review (Monaco Editor): staged-код до git-коммита ---------- */
+
+#review-btn .badge {
+  display: inline-block;
+  min-width: 1.2em;
+  margin-left: 0.4em;
+  padding: 0.1em 0.4em;
+  border-radius: 0.7em;
+  background: var(--accent, #4f7cff);
+  color: #fff;
+  font-size: 0.75em;
+  text-align: center;
+}
+
+.review-panel {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(760px, 94vw);
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg, #fff);
+  border-left: 1px solid var(--border, #ccc);
+  box-shadow: -10px 0 30px rgb(0 0 0 / 0.25);
+}
+
+.review-panel[hidden] { display: none; }
+
+.review-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 0.9rem;
+  border-bottom: 1px solid var(--border, #ccc);
+}
+
+.review-toolbar h2 { margin: 0; font-size: 1.05rem; }
+.review-toolbar .spacer { flex: 1; }
+
+.review-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding: 0.5rem 0.9rem;
+  border-bottom: 1px solid var(--border, #ccc);
+}
+
+.review-files button {
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--border, #ccc);
+  border-radius: 0.4rem;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.review-files button.active {
+  border-color: var(--accent, #4f7cff);
+  background: color-mix(in srgb, var(--accent, #4f7cff) 15%, transparent);
+}
+
+.review-files button.dirty::after {
+  content: ' \2022'; /* точка — несохранённые правки */
+  color: var(--accent, #4f7cff);
+  font-weight: bold;
+}
+
+.review-editor {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.review-fallback {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  resize: none;
+  background: transparent;
+  color: inherit;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+  padding: 0.6rem;
+  box-sizing: border-box;
+}
+
+.review-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 0.9rem;
+  border-top: 1px solid var(--border, #ccc);
+}
+
+.review-actions .spacer { flex: 1; }
+
+.review-hint { max-width: 45%; }
