@@ -252,13 +252,15 @@ async function* readEvents(resp) {
   }
 }
 
-const CMD_RE = /^\/(cache-stats|clear-cache)$/i;
+// Серверные команды: /generate <story_id> — двухэтапная генерация кода
+// в staging-зону (панель Review), остальное — без аргументов.
+const CMD_RE = /^\/(cache-stats|clear-cache|generate(?:\s+\S+)?)$/i;
 
 async function startChat(payload, userText) {
   if (stream.active) return;
   showNotice('');
 
-  // Серверные команды (/cache-stats, /clear-cache) не попадают в историю модели,
+  // Серверные команды (/cache-stats, /clear-cache, /generate) не попадают в историю модели,
   // поэтому их пузыри помечаются cmd и не считаются «последним вопросом» для повтора.
   const isCmd = !payload.retry && CMD_RE.test(userText.trim());
   if (payload.retry) removeLastExchange();
