@@ -338,7 +338,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// font), воркеры создаются blob'-прокси (worker-src blob:) и читают шрифты
 	// как data:-URL.
 	h.Set("Content-Security-Policy", "default-src 'self'; "+
-		"style-src 'self' 'unsafe-inline" +" "+monacoCSPHost+"; "+
+		"style-src 'self' 'unsafe-inline' "+monacoCSPHost+"; "+
 		"script-src 'self' "+monacoCSPHost+"; "+
 		"img-src 'self' data:; "+
 		"font-src 'self' data: "+monacoCSPHost+"; "+
