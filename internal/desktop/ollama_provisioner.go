@@ -362,6 +362,11 @@ func (p *OllamaProvisioner) downloadFile(ctx context.Context, url, dst string) e
 		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet)))
 	}
 
+	// Создаём родительскую директорию: .workplace/bin/ может не существовать.
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return fmt.Errorf("создание директории %s: %w", filepath.Dir(dst), err)
+	}
+
 	f, err := os.Create(dst)
 	if err != nil {
 		return fmt.Errorf("создание %s: %w", dst, err)
@@ -673,12 +678,16 @@ func (p *OllamaProvisioner) pullModel(ctx context.Context, base, model string) e
 	return nil
 }
 
-// modelMatches — совпадение имени модели с учётом суффикса :latest.
+// modelMatches — совпадение имени модели с учётом суффиксов :latest и -latest.
 func modelMatches(have, want string) bool {
 	if have == want {
 		return true
 	}
-	return strings.TrimSuffix(have, ":latest") == strings.TrimSuffix(want, ":latest")
+	have = strings.TrimSuffix(have, ":latest")
+	have = strings.TrimSuffix(have, "-latest")
+	want = strings.TrimSuffix(want, ":latest")
+	want = strings.TrimSuffix(want, "-latest")
+	return have == want
 }
 
 // retry выполняет fn до Retries попыток с экспоненциальной задержкой и джиттером.
