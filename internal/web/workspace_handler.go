@@ -16,7 +16,7 @@ import (
 )
 
 // registerWorkspaceRoutes регистрирует маршруты воркспейсов (вызывается
-// из New, если Options.Workspace задан).
+// из New всегда: если Options.Workspace не задан, обработчики отвечают 501).
 func (s *Server) registerWorkspaceRoutes() {
 	s.route("GET", "/api/v1/workspace/current", s.handleWorkspaceCurrent)
 	s.route("POST", "/api/v1/workspace/switch", s.handleWorkspaceSwitch)

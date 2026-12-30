@@ -139,7 +139,8 @@ func TestAppDoubleBeforeClose(t *testing.T) {
 	a.Startup(ctx)
 
 	assert.False(t, a.BeforeClose(ctx))
-	require.NoError(t, waitDone(t, a))
+	// Контракт Done(): результат Serve — http.ErrServerClosed после Shutdown.
+	require.ErrorIs(t, waitDone(t, a), http.ErrServerClosed)
 	assert.False(t, a.BeforeClose(ctx), "повторный вызов не должен падать")
 }
 

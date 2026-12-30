@@ -88,11 +88,12 @@ type Options struct {
 	Updater *updater.Updater
 
 	// Workspace — менеджер воркспейсов: переключение контекста приложения
-	// на лету (POST /api/v1/workspace/switch). При заданном менеджере
-	// регистрируются маршруты /api/v1/workspace/*, сборки и сессии агента
-	// производят контексты от его поколения фоновых задач (переключение
-	// проекта отменяет активные стримы), а слушатель OnSwitch перепривязывает
-	// агента/сборку и инвалидирует кэш дерева задач.
+	// на лету (POST /api/v1/workspace/switch). Маршруты /api/v1/workspace/*
+	// регистрируются всегда (без менеджера обработчики отвечают 501);
+	// при заданном менеджере сборки и сессии агента производят контексты
+	// от его поколения фоновых задач (переключение проекта отменяет
+	// активные стримы), а слушатель OnSwitch перепривязывает агента/сборку
+	// и инвалидирует кэш дерева задач.
 	Workspace *app.WorkspaceManager
 
 	// --- Двухэтапная генерация кода (панель Review) -------------------------
@@ -265,8 +266,10 @@ func New(opts Options) (*Server, error) {
 				"old_dir": oldDir, "dir": newDir,
 			}})
 		})
-		s.registerWorkspaceRoutes()
 	}
+	// Маршруты регистрируются всегда: без менеджера обработчики отвечают
+	// 501 «воркспейсы не настроены» (иначе UI получал бы 404 от mux).
+	s.registerWorkspaceRoutes()
 	return s, nil
 }
 
@@ -489,6 +492,14 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleClear(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	// Во время стриминга очистка обнулила бы историю, а завершившийся
+	// поток дописал бы частичный ответ поверх пустой — тот же guard,
+	// что у /api/chat и PUT /api/settings.
+	if s.busy {
+		writeError(w, http.StatusConflict, "предыдущий ответ ещё генерируется")
+		return
+	}
 
 	s.history = nil
 	s.persistLocked()

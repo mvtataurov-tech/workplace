@@ -347,6 +347,10 @@ func TestSettingsRoundTripAndHotApply(t *testing.T) {
 
 func TestSettingsValidation(t *testing.T) {
 	e := newEnv(t, &fakeLLM{})
+	// LoadConfig при старте создаёт файл со значениями по умолчанию,
+	// поэтому сверяем содержимое: неверные настройки на диск не пишутся.
+	before, err := os.ReadFile(e.path)
+	require.NoError(t, err)
 	for name, body := range map[string]string{
 		"endpoint":    `{"endpoint":"ftp://x"}`,
 		"negative":    `{"endpoint":"http://x/v1","maxTokens":-1}`,
@@ -356,8 +360,9 @@ func TestSettingsValidation(t *testing.T) {
 		r, resp := e.do(t, "PUT", "/api/settings", body)
 		assert.Equal(t, http.StatusUnprocessableEntity, r.StatusCode, name+": "+resp)
 	}
-	_, err := os.Stat(e.path)
-	assert.True(t, os.IsNotExist(err), "неверные настройки на диск не пишутся")
+	after, err := os.ReadFile(e.path)
+	require.NoError(t, err)
+	assert.Equal(t, string(before), string(after), "неверные настройки на диск не пишутся")
 }
 
 func TestSettingsEnvOverridesNotPersisted(t *testing.T) {
@@ -405,8 +410,11 @@ func TestSettingsConnectionTest(t *testing.T) {
 
 	r, _ := e.do(t, "POST", "/api/settings/test", `{"endpoint":"nope"}`)
 	assert.Equal(t, http.StatusUnprocessableEntity, r.StatusCode)
-	_, err := os.Stat(e.path)
-	assert.True(t, os.IsNotExist(err), "проверка ничего не сохраняет")
+	// Файл создан при старте со значениями по умолчанию; проверка
+	// соединения не должна ничего дописывать.
+	raw, err := os.ReadFile(e.path)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), `"nope"`, "проверка ничего не сохраняет")
 }
 
 // --- Безопасность и статика ---------------------------------------------------

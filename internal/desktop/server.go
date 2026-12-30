@@ -7,6 +7,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -14,7 +15,10 @@ import (
 type Server struct {
 	httpSrv *http.Server
 	url     string
-	done    chan error
+
+	mu      sync.Mutex
+	err     error         // результат Serve (под mu)
+	stopped chan struct{} // закрыт, когда Serve завершился
 }
 
 // Start запускает handler на listener ln в фоновой горутине. ln создаёт
@@ -29,10 +33,16 @@ func Start(ctx context.Context, ln net.Listener, handler http.Handler) *Server {
 			// WriteTimeout не задаём: SSE-ответ живёт столько, сколько генерируется.
 			BaseContext: func(net.Listener) context.Context { return ctx },
 		},
-		url:  listenURL(ln.Addr()),
-		done: make(chan error, 1),
+		url:     listenURL(ln.Addr()),
+		stopped: make(chan struct{}),
 	}
-	go func() { s.done <- s.httpSrv.Serve(ln) }()
+	go func() {
+		err := s.httpSrv.Serve(ln)
+		s.mu.Lock()
+		s.err = err
+		s.mu.Unlock()
+		close(s.stopped)
+	}()
 	return s
 }
 
@@ -40,8 +50,21 @@ func Start(ctx context.Context, ln net.Listener, handler http.Handler) *Server {
 func (s *Server) URL() string { return s.url }
 
 // Done — результат Serve: http.ErrServerClosed после Shutdown либо
-// неожиданная ошибка. Канал буферизован — горутина Serve не течёт.
-func (s *Server) Done() <-chan error { return s.done }
+// неожиданная ошибка. На каждый вызов возвращается новый буферизованный
+// канал: результат читают и watchdog App, и тесты, а общий канал с единственным
+// значением отдавали бы его первому пришедшему читателю, и второй (watchdog
+// либо waitDone) висел бы до таймаута.
+func (s *Server) Done() <-chan error {
+	out := make(chan error, 1)
+	go func() {
+		<-s.stopped
+		s.mu.Lock()
+		err := s.err
+		s.mu.Unlock()
+		out <- err
+	}()
+	return out
+}
 
 // Shutdown — graceful остановка: активные запросы получают timeout,
 // затем принудительное закрытие. Повторный вызов безопасен.

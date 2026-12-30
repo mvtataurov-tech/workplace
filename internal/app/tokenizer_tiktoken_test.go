@@ -237,13 +237,16 @@ func TestBuildForStageTruncatesToLimit(t *testing.T) {
 	}}
 
 	b := NewContextBuilder(store)
-	b.SetMaxTokens(200)
+	// 400, а не 200: системный промпт с guard-инструкцией изоляции данных
+	// (~290 рун при «1 руна ≈ 1 токен») сам по себе не помещается в 200 —
+	// бюджет секций уходил в минус, и UsedTokens превышал лимит.
+	b.SetMaxTokens(400)
 
 	_, err := b.BuildForStage(domain.StageRequirements)
 	require.NoError(t, err)
 
 	rep := b.LastReport()
-	assert.Equal(t, 200, rep.MaxTokens)
+	assert.Equal(t, 400, rep.MaxTokens)
 	assert.LessOrEqual(t, rep.UsedTokens, rep.MaxTokens,
 		"итоговый контекст не превышает лимит")
 	require.NotEmpty(t, rep.Sections)
