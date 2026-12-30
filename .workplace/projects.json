@@ -1,0 +1,11 @@
+[
+  {
+    "id": "proj_wp",
+    "name": "WP",
+    "repository_path": "/home/tataurov/workplace",
+    "description": "",
+    "is_active": false,
+    "mode": "production",
+    "created_at": "2026-12-30T08:55:01.840802307Z"
+  }
+]

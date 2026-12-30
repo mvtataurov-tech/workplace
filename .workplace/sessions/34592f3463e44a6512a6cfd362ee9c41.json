@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "session": {
+    "id": "34592f3463e44a6512a6cfd362ee9c41",
+    "current_stage": "epic",
+    "stage_statuses": {
+      "architecture": "draft",
+      "build": "draft",
+      "epic": "draft",
+      "features": "draft",
+      "implementation": "draft",
+      "requirements": "draft",
+      "stories": "draft"
+    },
+    "build": {
+      "status": "idle",
+      "exit_code": 0,
+      "started_at": "0001-01-01T00:00:00Z"
+    },
+    "created_at": "2026-12-30T14:37:47.064494481+03:00",
+    "last_activity": "2026-12-30T14:37:47.064554662+03:00"
+  }
+}
