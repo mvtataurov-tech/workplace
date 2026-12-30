@@ -75,6 +75,16 @@ func (h *codeGenLLM) Chat(ctx context.Context, messages []llm.Message, opts llm.
 	return p.Chat(ctx, messages, opts)
 }
 
+// newProjectProvider — LLM-клиент из конфигурации с учётом config.yaml
+// проекта (та же логика, что у дефолтной фабрики web.Options.NewProvider).
+func newProjectProvider(project *llm.Project, c llm.Config) llm.LLMProvider {
+	if project == nil {
+		return llm.NewLLMClient(c)
+	}
+	client, _ := project.NewClient(c) // ошибка config.yaml не мешает работе
+	return client
+}
+
 func main() {
 	addr := flag.String("addr", "", "адрес прослушивания (host:port; по умолчанию из web-конфига)")
 	configPath := flag.String("config", defaultConfigPath, "JSON-файл настроек LLM (его редактирует окно «Настройки»)")
@@ -92,12 +102,12 @@ func main() {
 	if st, err := upd.CheckStartup(); err != nil {
 		fmt.Fprintf(os.Stderr, "предупреждение: проверка обновления: %v\n", err)
 	} else if st != nil && st.RolledBack {
-		fmt.Fprintf(os.Stderr, "откат: версия %s не удалась (新版本 %s): восстановлена %s, перезапуск\n",
+		fmt.Fprintf(os.Stderr, "обновление до %s не удалось: восстановлена версия %s, перезапуск\n",
 			st.NewVersion, st.OldVersion)
 		if err := upd.Restart(); err != nil {
 			fmt.Fprintf(os.Stderr, "ошибка перезапуска после отката: %v\n", err)
+			os.Exit(1)
 		}
-		os.Exit(1)
 	}
 
 	// Конфигурация веб-сервера: файл + env override.
@@ -131,7 +141,7 @@ func main() {
 	if *debugAddr != "" {
 		srv, dErr := observability.Start(*debugAddr)
 		if dErr != nil {
-			fmt.Fprintf(os.Stderr, "предупреждение: %v\n", dErr)
+			fmt.Fprintf(os.Stderr, "предупреждение: debug-сервер %s: %v\n", *debugAddr, dErr)
 		} else {
 			defer func() { _ = srv.Shutdown(context.Background()) }()
 			fmt.Printf("workplace-web: pprof — http://%s/debug/pprof/ , метрики — http://%s/metrics\n",
@@ -216,7 +226,8 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ошибка настройки: %v\n", err)
 		if errors.Is(err, crypto.ErrDecryptionFailed) {
-			fmt.Fprintf(os.Stderr, "Ключ API в %s зашифрован другим мастер-паролем. Задайте верный пароль переменной окружения %s.\n", *configPath, llm.EnvMasterPassword)
+			fmt.Fprintf(os.Stderr, "Ключ API в %s зашифрован другим мастер-паролем. Задайте верный пароль переменной окружения %s.\n",
+				*configPath, llm.EnvMasterPassword)
 		}
 		os.Exit(1)
 	}
@@ -263,16 +274,6 @@ func main() {
 		fmt.Fprintf(os.Stderr, "ошибка сервера: %v\n", err)
 		os.Exit(1)
 	}
-}
-
-// newProjectProvider — LLM-клиент из конфигурации с учётом config.yaml
-// проекта (та же логика, что у дефолтной фабрики web.Options.NewProvider).
-func newProjectProvider(project *llm.Project, c llm.Config) llm.LLMProvider {
-	if project == nil {
-		return llm.NewLLMClient(c)
-	}
-	client, _ := project.NewClient(c) // ошибка config.yaml не мешает работе
-	return client
 }
 
 func historyLabel(p string) string {
